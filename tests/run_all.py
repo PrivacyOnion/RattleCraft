@@ -317,6 +317,12 @@ SUITES: Tuple[SuiteSpec, ...] = (
         notes="proofs of FEATURES.md sections 18, 19, 25 (excluded by --fast)",
     ),
     SuiteSpec(
+        name="test_proof_craft.py",
+        file="test_proof_craft.py",
+        kind="self_managed",
+        notes="proofs of FEATURES.md sections 8 to 12 (excluded by --fast)",
+    ),
+    SuiteSpec(
         name="test_v26_live_world.py",
         file="test_v26_live_world.py",
         kind="self_managed",

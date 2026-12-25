@@ -541,6 +541,35 @@ pub fn store_item(inventory: &mut Vec<(i16, u8, i16, i32)>, item: (i16, u8, i16,
     false
 }
 
+// Eau source dans la ligne de mire (le client 1.8 envoie alors face 255).
+pub fn water_in_sight(world: &World, dim: i32, at: (f64, f64, f64), yaw: f32, pitch: f32) -> bool {
+    let d = aim(yaw, pitch, 0.05);
+    let (mut x, mut y, mut z) = (at.0, at.1 + 1.62, at.2);
+    for _ in 0..100 {
+        x += d.0; y += d.1; z += d.2;
+        let state = block_at_dim(world, dim, block_coord(x), block_coord(y), block_coord(z));
+        if (state >> 4 == 8 || state >> 4 == 9) && state & 15 == 0 { return true; }
+        if is_solid_id(state >> 4) { return false; }
+    }
+    false
+}
+
+// La pile en main perd un objet et le joueur recoit le resultat (fiole, seau).
+pub fn trade_held(world: &World, inventory: &mut Vec<(i16, u8, i16, i32)>, inv_nbt: &mut Vec<Vec<u8>>,
+                  held: usize, result: i16, at: (f64, f64, f64), dim: i32) {
+    let slot = 36 + held;
+    let count = match inventory.get(slot) { Some(s) => s.1, None => return };
+    if count <= 1 {
+        if let Some(s) = inventory.get_mut(slot) { *s = (result, 1, 0, 0); }
+        if let Some(n) = inv_nbt.get_mut(slot) { *n = Vec::new(); }
+        return;
+    }
+    if let Some(s) = inventory.get_mut(slot) { s.1 = count - 1; }
+    if !store_item(inventory, (result, 1, 0, 0)) {
+        spawn_drop(world, result, block_coord(at.0), block_coord(at.1) + 1, block_coord(at.2), dim);
+    }
+}
+
 fn arrow_on_block(world: &World, dim: i32, block: (i32, i32, i32), _owner: i32) {
     // Bouton en bois : une fleche le declenche (BlockButtonWood).
     let state = block_at_dim(world, dim, block.0, block.1, block.2);

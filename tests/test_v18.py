@@ -55,6 +55,11 @@ def main():
     wins = [p for pid, p in a.events_since(mark) if pid == 0x2D]
     t.step("beacon fenetre minecraft:beacon",
            any(b"beacon" in p for p in wins), f"{wins}")
+    # 1.8.9 : aucun effet sans paiement (lingot) ni effet choisi (MC|Beacon).
+    t.creative_set(a, 36, 265, 1); time.sleep(0.2)
+    t.click(a, 9, 28); time.sleep(0.2)
+    t.click(a, 9, 0); time.sleep(0.2)
+    a.conn.send_packet(0x17, t.encode_varint(9) + b"MC|Beacon" + struct.pack(">ii", 1, 0)); time.sleep(0.4)
     a.close_window(9)
     a.send_chat("/gamemode 0")
     a.send_position(bx + 0.5, by + 2.0, bz - 3.5)

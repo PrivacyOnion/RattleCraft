@@ -24407,6 +24407,13 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                                 }
                             }
                         }
+                    } else if face == 255 && item == 374 {
+                        if survival::water_in_sight(&world, pdim, (px, py, pz), pyaw, ppitch) {
+                            if gamemode != 1 {
+                                survival::trade_held(&world, &mut inventory, &mut inv_nbt, held, 373, (px, py, pz), pdim);
+                                let _ = send_packet(&tx, true, 0x30, &window_items_payload_nbt(&inventory, &inv_nbt));
+                            }
+                        }
                     } else if face == 255 {
                         let held_meta_pre = held_slot.2;
                         if item == 395 {
@@ -24747,8 +24754,8 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                         let (new_lvl, ret_item, changed) = bridge::world::special_cauldron_interact(cur_lvl, item);
                         if changed {
                             set_block_dim(&world, pdim, x, y, z, (118 << 4) | (new_lvl as u16));
-                            if gamemode == 0 {
-                                if let Some(slot) = inventory.get_mut(36 + held) { *slot = (ret_item, 1, 0, 0); }
+                            if gamemode != 1 {
+                                survival::trade_held(&world, &mut inventory, &mut inv_nbt, held, ret_item, (px, py, pz), pdim);
                                 let _ = send_packet(&tx, true, 0x30, &window_items_payload(&inventory));
                             }
                             broadcast_dim(&world, pdim, -1, 0x29, &sound_payload("game.player.swim.splash", x as f64, y as f64, z as f64, 0.5, 100));
@@ -24843,7 +24850,9 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                             }
                             if picked > 0 {
                                 set_block_dim(&world, pdim, px_b, py_b, pz_b, 0);
-                                if let Some(slot) = inventory.get_mut(36 + held) { *slot = (picked, 1, 0, 0); }
+                                if gamemode != 1 {
+                                    survival::trade_held(&world, &mut inventory, &mut inv_nbt, held, picked, (px, py, pz), pdim);
+                                }
                                 let _ = send_packet(&tx, true, 0x30, &window_items_payload_nbt(&inventory, &inv_nbt));
                                 broadcast_dim(&world, pdim, -1, 0x29, &sound_payload("random.splash", px_b as f64, py_b as f64, pz_b as f64, 0.5, 100));
                             }
