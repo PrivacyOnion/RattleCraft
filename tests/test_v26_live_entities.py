@@ -29,8 +29,9 @@ import zlib
 
 HOST = "127.0.0.1"
 TIMEOUT = 6.0
-REPO_DIR = os.path.dirname(os.path.abspath(__file__))
-BIN_PATH = os.path.join(REPO_DIR, "target", "release", "aura_rattle")
+REPO_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+BIN_PATH = os.environ.get("RATTLECRAFT_BIN") or os.path.join(
+    REPO_DIR, "target", "release", "aura_rattle")
 PROOF_JSON = "/tmp/v26_proof_entities.json"
 
 

@@ -27,11 +27,12 @@ import sys
 import tempfile
 import time
 
-REPO_DIR = os.path.dirname(os.path.abspath(__file__))
-BINARY = os.path.join(REPO_DIR, "target", "release", "aura_rattle")
+REPO_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+BINARY = os.environ.get("RATTLECRAFT_BIN") or os.path.join(
+    REPO_DIR, "target", "release", "aura_rattle")
 OUT_JSON = "/tmp/v26_proof_gameplay.json"
 
-sys.path.insert(0, REPO_DIR)
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import test_v4 as t
 
 

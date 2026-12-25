@@ -24,8 +24,8 @@ from collections import Counter
 
 HOST = "127.0.0.1"
 PROTOCOL = 47
-BIN_PATH = os.path.abspath(
-    os.path.join(os.path.dirname(__file__), "target", "release", "aura_rattle")
+BIN_PATH = os.environ.get("RATTLECRAFT_BIN") or os.path.abspath(
+    os.path.join(os.path.dirname(__file__), "..", "target", "release", "aura_rattle")
 )
 PROOF_PATH = "/tmp/v26_proof_world.json"
 
@@ -328,6 +328,10 @@ class MCClient:
         self.dim = 0
         self.spawn = None
         self.pos = (8.5, 70.0, 8.5)
+        self.yaw = 0.0
+        self.pitch = 0.0
+        self.teleport_confirms = 0
+        self._pending_teleport_confirm = None
         self.health = 20.0
         self.food = 20
         self.xp_total = 0
@@ -445,6 +449,10 @@ class MCClient:
                     self.send(0x00, data)
                     continue
                 self._dispatch(pid, data)
+                pending = self._pending_teleport_confirm
+                if pending is not None:
+                    self._pending_teleport_confirm = None
+                    self.send(0x06, pending)
             except Exception:
                 if not self.closed:
                     break
@@ -481,8 +489,33 @@ class MCClient:
                     self.respawns.append(d)
                 elif pid == 0x08 and len(data) >= 24:
                     x, y, z = struct.unpack_from(">ddd", data, 0)
+                    yaw, pitch = (struct.unpack_from(">ff", data, 24)
+                                  if len(data) >= 32 else (self.yaw, self.pitch))
+                    flags = data[32] if len(data) >= 33 else 0
+                    # RC-10: a real 1.8.9 client answers Player Position
+                    # And Look (0x08) with its position; the server only
+                    # streams chunks after a movement packet, so without
+                    # this reply scans ran on an empty chunk set. Flags
+                    # mark relative fields (x/y/z/yaw/pitch = bits 0..4).
+                    if flags & 0x01:
+                        x += self.pos[0]
+                    if flags & 0x02:
+                        y += self.pos[1]
+                    if flags & 0x04:
+                        z += self.pos[2]
+                    if flags & 0x08:
+                        yaw += self.yaw
+                    if flags & 0x10:
+                        pitch += self.pitch
                     self.pos = (x, y, z)
+                    self.yaw, self.pitch = yaw, pitch
                     self.pos_corrections.append((x, y, z))
+                    # on_ground=False: the client has not landed yet.
+                    # (The server should also reset fall distance on
+                    # teleport; that is server-side, out of scope here.)
+                    self._pending_teleport_confirm = struct.pack(
+                        ">dddffB", x, y, z, yaw, pitch, 0)
+                    self.teleport_confirms += 1
                 elif pid == 0x0E:
                     self.spawned_objects.append(parse_spawn_object(data))
                 elif pid == 0x0F:
@@ -698,6 +731,11 @@ def run_all():
             a.clear_chunks()
             a.chat(f"/tp V26Alice {x} {y} {z}")
             a.wait_until(lambda c: len(c.chunks) >= wait_chunks, 8.0)
+            if not a.chunks:
+                raise RuntimeError(
+                    f"scan_at({x}, {y}, {z}) received no chunks: "
+                    "refusing to report zero blocks on an empty chunk set "
+                    "(RC-10)")
             cnt = Counter()
             for ch in list(a.chunks.values()):
                 cnt.update(chunk_block_ids(ch))
