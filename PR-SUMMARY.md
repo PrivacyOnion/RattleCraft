@@ -1,10 +1,10 @@
-# 02-physics v2 — Briquet sur TNT sans feu parasite (RC-20)
+# 04-perf v2 — `ent_mirror_sync_locked` : fin du O(n²) sur y_fix
 
 ## Changement
-`src/main.rt`, branche briquet (item 259) : si le bloc visé est de la TNT (id 46), on amorce (mèche 80 ticks via `mech_bridge` mode 5, inchangé) **sans** poser de bloc de feu (51) au-dessus et sans tenter d'allumer un portail. Vanilla 1.8.9 amorce sans poser de feu (rapport 02-physics §4, bug de fidélité identifié).
+`src/main.rt` : la boucle qui réécrit le Y corrigé dans le store appelait `store.index_of(eid)` (scan linéaire) pour chaque entité corrigée. Remplacé par un `HashMap<i32, usize>` eid→index construit une fois (premier index conservé en cas de doublon, comme `index_of`). Correctif 1 du rapport 05-perf-tick. Aucun changement de gameplay.
 
-## Risque
-Faible : une condition ajoutée, comportement inchangé pour tout autre bloc visé.
+## Risque / limites
+Faible. Ne traite pas les autres goulots du rapport (clone `g.edits` 2×/tick RC-41, boucle mobs O(n²)) : volontairement chirurgical. Gain non mesuré (pas de build dispo) — à mesurer TPS avant/après.
 
 ## Provenance / honnêteté
 - Agent Mistral (mistral-5-nano) lancé comme prévu, mais quota hebdomadaire Vibe épuisé (reset 2027-01-01 11:52 UTC) : aucun changement produit. Correctif minimal fait manuellement en fallback, d'après le rapport d'agent du sujet.
