@@ -13606,7 +13606,11 @@ fn parse_rule_line(line: &str, lineno: usize) -> Option<PlRule> {
         return None;
     }
     if w(0) == "command" && w(1).starts_with('/') {
-        let name = &w(1)[1..];
+        // RC-52: le dispatch lowercasait la commande tapee mais pas le
+        // nom declare -> `command /Kit` ne matchait jamais (rapport 07
+        // §1.2). Normaliser ici, avant aussi le check builtin.
+        let name_owned = w(1)[1..].to_lowercase();
+        let name = name_owned.as_str();
         if !valid_name(name) || builtin_command(name) { return None; }
         let perm = if words.len() == 2 {
             String::new()
