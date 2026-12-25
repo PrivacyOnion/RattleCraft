@@ -353,7 +353,13 @@ SUITES: Tuple[SuiteSpec, ...] = (
         name="test_proof_mobs.py",
         file="test_proof_mobs.py",
         kind="self_managed",
-        notes="proofs for the mobs (excluded by --fast)",
+        notes="proofs for the passive mobs (excluded by --fast)",
+    ),
+    SuiteSpec(
+        name="test_proof_hostiles.py",
+        file="test_proof_hostiles.py",
+        kind="self_managed",
+        notes="proofs for monsters and golems (excluded by --fast)",
     ),
     SuiteSpec(
         name="test_v26_live_world.py",

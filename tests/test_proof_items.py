@@ -143,7 +143,7 @@ def tool_speed():
     with arena() as w:
         a = w.a; a.tp(8.5, Y, 9.5); out = []
         def takes(block, tool, seconds):
-            a.cmd("/gamemode 1", 0.1); a.cmd("/kill @e[type=Item]", 0.05); a.setblock(8, Y, 11, block)
+            a.cmd("/gamemode 1", 0.1); a.cmd("/clear Anna", 0.05); a.cmd("/kill @e[type=Item]", 0.05); a.setblock(8, Y, 11, block)
             if tool: a.give(36, tool)
             else: a.put(36, EMPTY)
             a.hold(0); a.survive(); a.look_at(8.5, Y + 0.5, 11.5); since = time.monotonic()

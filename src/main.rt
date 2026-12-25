@@ -4217,7 +4217,12 @@ fn ent_apply_events(world: &World, events: Vec<(i32, i32, i32, i32, i32)>) {
                 } else {
                     // Poison (araignee des cavernes) ou wither (squelette).
                     let effect_id: u8 = if kind == 59 { 19 } else { 20 };
-                    let _ = survival::mob_melee(world, eid, dim, (mx, my, mz), a as f32,
+                    // Vanilla : facile min(n/2+1, n), difficile 1,5 n.
+                    let normal = a as f32;
+                    let level = world.lock().difficulty;
+                    let dmg = if level == 1 { (normal / 2.0 + 1.0).min(normal) }
+                        else if level >= 3 { normal * 1.5 } else { normal };
+                    let _ = survival::mob_melee(world, eid, dim, (mx, my, mz), dmg,
                                                 if b > 0 { Some((effect_id, b)) } else { None });
                 }
             }
@@ -4261,7 +4266,9 @@ fn ent_apply_events(world: &World, events: Vec<(i32, i32, i32, i32, i32)>) {
                             5 => (66, 0.7),   // skull wither
                             _ => (60, 1.6),
                         };
+                        // Les boules de feu volent droit sur le corps vise.
                         let vy = if b == 0 { 0.12 }
+                            else if b == 1 || b == 2 || b == 5 { (ty2 + 0.9 - (my + 1.6)) / dist * pspeed }
                             else { (ty2 - my) / dist * pspeed * 0.5 };
                         spawn_projectile(world, pkind, mx, my + 1.6, mz,
                                          dx / dist * pspeed, vy,
@@ -4413,8 +4420,15 @@ fn ent_apply_events(world: &World, events: Vec<(i32, i32, i32, i32, i32)>) {
             }
             22 | 23 | 25 | 26 => {
                 if code == 25 {
-                    spawn_drop_meta(world, 38, 0, block_coord(mx), block_coord(my),
-                                    block_coord(mz), dim);
+                    // Le golem tend un coquelicot (statut 11) quand un
+                    // villageois est tout pres.
+                    let near = world.lock().mobs.iter().any(|m| m.kind == 120 && m.dim == dim
+                        && (m.x - mx).abs() <= 6.0 && (m.z - mz).abs() <= 6.0);
+                    if near {
+                        let mut p = eid.to_be_bytes().to_vec();
+                        p.push(11);
+                        broadcast_dim(world, dim, -1, 0x1A, &p);
+                    }
                 } else {
                     broadcast_dim(world, dim, -1, 0x2A,
                                   &particle_payload(8, mx, my + 1.0, mz, 6));
@@ -8353,6 +8367,13 @@ fn rc24_pick_candidate_y(dim: i32, edits: &ChunkEdits,
                 return Some(sy);
             }
         }
+        // De nuit, sur le dessus d'une construction (vanilla : tout sol plein).
+        if let Some(ry) = roof {
+            if ry > surf && sky_dark >= 8 && bridge::world::v25_rng_int(rng, 2) == 0
+                && rc24_space_and_floor_ok(0, edits, bx, ry + 1, bz, kind, surf) {
+                return Some(ry + 1);
+            }
+        }
         // Check directly under any edited opaque roof (player-built darkrooms above or below ground).
         if let Some(ry) = roof {
             let mut off = 2;
@@ -8587,6 +8608,43 @@ fn passive_spawn_tick(world: &World) {
         g.world_rng = rng;
     }
     for (kind, x, y, z) in spawns { spawn_mob(world, kind, x, y, z, 0); }
+}
+
+// Une citrouille posee sur deux blocs de neige, ou sur un T de fer, donne
+// un golem (vanilla).
+fn build_golem(world: &World, dim: i32, x: i32, y: i32, z: i32) {
+    let id = |dx: i32, dy: i32, dz: i32| -> u16 { block_at_dim(world, dim, x + dx, y + dy, z + dz) >> 4 };
+    let mut used: Vec<(i32, i32, i32)> = vec![(0, 0, 0), (0, -1, 0), (0, -2, 0)];
+    let kind = if id(0, -1, 0) == 80 && id(0, -2, 0) == 80 {
+        97
+    } else if id(0, -1, 0) == 42 && id(0, -2, 0) == 42 {
+        let (ax, az) = if id(1, -1, 0) == 42 && id(-1, -1, 0) == 42 { (1, 0) }
+            else if id(0, -1, 1) == 42 && id(0, -1, -1) == 42 { (0, 1) }
+            else { return };
+        used.push((ax, -1, az));
+        used.push((-ax, -1, -az));
+        99
+    } else {
+        return;
+    };
+    for (dx, dy, dz) in used { set_block_dim(world, dim, x + dx, y + dy, z + dz, 0); }
+    spawn_mob(world, kind, x as f64 + 0.5, (y - 2) as f64, z as f64 + 0.5, dim);
+}
+
+// Le golem de neige laisse une couche derriere lui dans les biomes froids.
+fn snow_golem_trail(world: &World) {
+    let spots: Vec<(i32, i32, i32)> = {
+        let g = world.lock();
+        g.mobs.iter().filter(|m| m.kind == 97 && m.dim == 0)
+            .map(|m| (block_coord(m.x), m.y.floor() as i32, block_coord(m.z)))
+            .filter(|p| biome_is_cold(gl_biome_at(p.0, p.2)))
+            .collect()
+    };
+    for (x, y, z) in spots {
+        if block_at_dim(world, 0, x, y, z) == 0 && is_solid_id(block_at_dim(world, 0, x, y - 1, z) >> 4) {
+            set_block_dim(world, 0, x, y, z, 78 << 4);
+        }
+    }
 }
 
 fn rc24_hostile_spawn_tick(world: &World, _counter: u64) {
@@ -8870,6 +8928,7 @@ fn world_tick(world: World, queue: LogQueue) {
         survival::eye_tick(&world, counter);
         if counter % 20 == 0 { daylight_tick(&world); }
         if counter % 400 == 200 { passive_spawn_tick(&world); }
+        if counter % 4 == 0 { snow_golem_trail(&world); }
         v26_elder_guardian_tick(&world, counter);
         v26_zombie_cure_tick(&world);
         // v26: foudre 0x2C pendant orage (weather == 2) + transformation mobs
@@ -16148,13 +16207,14 @@ fn ent_melee_attr(kind: u8, variant: i32) -> i32 {
 
 fn ent_melee_damage(kind: u8, variant: i32, difficulty: i32, rng: &mut u64) -> i32 {
     if difficulty <= 0 { return 0; }
+    // Contre un joueur la valeur rendue est celle du mode normal : le
+    // traitement de l'evenement l'ajuste a la difficulte (demi-points).
     if kind == 99 {
         // iron golem : 7..21 en normal, scale approx difficulte
         let base = ent_rng_range(rng, 7, 21);
         if difficulty == 1 { base * 3 / 4 } else if difficulty >= 3 { base * 3 / 2 } else { base }
     } else {
-        ent_damage_by_difficulty(ent_melee_attr(kind, variant).max(0) as u32,
-                             difficulty.max(0) as u32) as i32
+        ent_melee_attr(kind, variant).max(0)
     }
 }
 
@@ -17071,7 +17131,8 @@ impl EntStore {
             let follow = ent_mob_stats(kind, variant).4 as f32;
             let mut aggro = false;
             if player_alive && !player_creative && difficulty > 0 && dist <= follow {
-                if cat == 2 || cat == 3 { aggro = true; }
+                // L'araignee est hostile dans le noir seulement.
+                if cat == 2 || cat == 3 || kind == 52 { aggro = true; }
                 if kind == 52 && light >= 12 && ent_get_i32(&self.anger, i) <= 0 {
                     aggro = false; // araignee neutre a la lumiere
                 }
@@ -25108,6 +25169,7 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                             match placed {
                                 Some((sx, sy, sz, state)) => {
                                     if state >> 4 == 137 { admin_cmdblock_place(&world, pdim, sx, sy, sz); }
+                                    if state >> 4 == 86 || state >> 4 == 91 { build_golem(&world, pdim, sx, sy, sz); }
                                     if state >> 4 == 63 || state >> 4 == 68 {
                                         let _ = send_packet(&tx, true, 0x36, &encode_pos(sx, sy, sz).to_be_bytes());
                                     }

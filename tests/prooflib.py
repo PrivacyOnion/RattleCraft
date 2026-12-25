@@ -404,6 +404,46 @@ class Player(base.MCClient):
 FLOOR = 100
 
 
+# ---------------------------------------------------------------- watching mobs
+def pen(a, x0=2, z0=2, x1=14, z1=14, h=2, block=1):
+    """Walls that keep mobs in sight."""
+    for y in range(FLOOR + 1, FLOOR + 1 + h):
+        a.fill((x0, y, z0), (x1, y, z0), block); a.fill((x0, y, z1), (x1, y, z1), block)
+        a.fill((x0, y, z0), (x0, y, z1), block); a.fill((x1, y, z0), (x1, y, z1), block)
+
+
+def path(a, eid, seconds, every=0.25):
+    """Positions of an entity over time."""
+    out = []; end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        e = a.ents.get(eid)
+        if e is None or "gone" in e: break
+        out.append((e["x"], e["y"], e["z"])); time.sleep(every)
+    return out
+
+
+def roamed(points):
+    if not points: return 0.0
+    return max(math.hypot(p[0] - points[0][0], p[2] - points[0][2]) for p in points)
+
+
+def hits_to_kill(a, ent, most=40):
+    eid = ent["eid"]; a.cmd("/gamemode 0", 0.3)
+    for n in range(1, most + 1):
+        e = a.ents.get(eid)
+        if e is None or "gone" in e: return n - 1
+        a.tp(round(e["x"] + 1.2, 2), FLOOR + 1, round(e["z"], 2), 0.05)
+        a.look_at(e["x"], e["y"] + 0.6, e["z"]); a.attack(eid); time.sleep(0.6)
+    return most
+
+
+def dropped(a, since):
+    with a.lock:
+        got = {e["meta"].get(10, EMPTY)[0] for e in list(a.ents.values())
+               if e.get("type") == "object" and e.get("kind") == 2 and e.get("t", 0) >= since}
+    return got | {s[0] for s in a.inv if s[0] > 0}
+
+
 class Arena:
     """A fresh server with a stone platform in the air, far from any terrain."""
 
