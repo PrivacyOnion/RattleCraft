@@ -1544,6 +1544,20 @@ struct Shared {
     mob_fire: HashMap<i32, i32>,
     proj_ench: HashMap<i32, (i32, i32, i32, i32)>,
     view_distance: i32,
+    // v27 server.properties vanilla 1.8.9 complet
+    allow_flight: bool,
+    spawn_protection: i32,
+    max_build_height: i32,
+    spawn_monsters: bool,
+    spawn_npcs: bool,
+    allow_nether: bool,
+    generate_structures: bool,
+    enable_command_block: bool,
+    network_compression_threshold: i32,
+    op_permission_level: i32,
+    level_name: String,
+    force_gamemode: bool,
+    player_idle_timeout: i32,
     tps: v24_entities_proto::TpsTracker,
     // --- v26 live world/entities state ---
     signs: HashMap<(i32, i32, i32, i32), Vec<String>>,
@@ -27105,6 +27119,57 @@ fn load_server_properties(world: &World) -> Option<u16> {
                         eprintln!("[config] sidecar auth-proxy configure sur {}:{} (loopback uniquement)", ap_cfg.host, ap_cfg.port);
                     }
                 }
+                // v27 server.properties vanilla 1.8.9 complet
+                "gamemode" => {
+                    if let Ok(n) = value.parse::<i32>() {
+                        g.default_gamemode = n.clamp(0, 3);
+                    }
+                }
+                "difficulty" => {
+                    // vanilla 1.8.9 accepte 0-3 ou peaceful/easy/normal/hard
+                    let d = match value.to_lowercase().as_str() {
+                        "peaceful" => 0,
+                        "easy" => 1,
+                        "normal" => 2,
+                        "hard" => 3,
+                        _ => value.parse::<i32>().unwrap_or(1).clamp(0, 3),
+                    };
+                    g.difficulty = d;
+                }
+                "white-list" => { g.whitelist_on = value == "true"; }
+                "allow-flight" => { g.allow_flight = value == "true"; }
+                "spawn-protection" => {
+                    if let Ok(n) = value.parse::<i32>() {
+                        g.spawn_protection = n.max(0);
+                    }
+                }
+                "max-build-height" => {
+                    if let Ok(n) = value.parse::<i32>() {
+                        g.max_build_height = n.clamp(1, 256);
+                    }
+                }
+                "spawn-monsters" => { g.spawn_monsters = value != "false"; }
+                "spawn-npcs" => { g.spawn_npcs = value != "false"; }
+                "allow-nether" => { g.allow_nether = value != "false"; }
+                "generate-structures" => { g.generate_structures = value != "false"; }
+                "enable-command-block" => { g.enable_command_block = value == "true"; }
+                "network-compression-threshold" => {
+                    if let Ok(n) = value.parse::<i32>() {
+                        g.network_compression_threshold = n.clamp(-1, 1048576);
+                    }
+                }
+                "op-permission-level" => {
+                    if let Ok(n) = value.parse::<i32>() {
+                        g.op_permission_level = n.clamp(1, 4);
+                    }
+                }
+                "level-name" => { g.level_name = value.to_string(); }
+                "force-gamemode" => { g.force_gamemode = value == "true"; }
+                "player-idle-timeout" => {
+                    if let Ok(n) = value.parse::<i32>() {
+                        g.player_idle_timeout = n.max(0);
+                    }
+                }
                 _ => {}
             }
         }
@@ -27192,6 +27257,20 @@ fn main() {
         banned_ips: Vec::new(), ban_ip_reasons: HashMap::new(),
         mob_fire: HashMap::new(), proj_ench: HashMap::new(),
         view_distance: 2,
+        // v27 server.properties vanilla 1.8.9 defaults
+        allow_flight: false,
+        spawn_protection: 16,
+        max_build_height: 256,
+        spawn_monsters: true,
+        spawn_npcs: true,
+        allow_nether: true,
+        generate_structures: true,
+        enable_command_block: false,
+        network_compression_threshold: 256,
+        op_permission_level: 4,
+        level_name: "world".to_string(),
+        force_gamemode: false,
+        player_idle_timeout: 0,
         tps: v24_entities_proto::tps_tracker_new(),
         signs: HashMap::new(),
         redstone_burnout: v25_world_bridge::redstone_burnout_new(),
