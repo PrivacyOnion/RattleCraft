@@ -1,6 +1,6 @@
 # Contributing
 
-AURA-Rattle is a Minecraft 1.8.9 (protocol 47, offline-mode) server written
+RattleCraft is a Minecraft 1.8.9 (protocol 47, offline-mode) server written
 only in [Rattle Foundation](https://github.com/rattle-foundation/rattle).
 
 Rules:

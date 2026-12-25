@@ -1,8 +1,8 @@
 <div align="center">
 
-![AURA-Rattle](assets/banner.webp)
+![RattleCraft](assets/banner.webp)
 
-# AURA-Rattle
+# RattleCraft
 
 ### A Minecraft 1.8.9 server written in a language that proves its own code.
 
@@ -21,7 +21,7 @@
 
 ## Why
 
-Every other Minecraft server is Java. AURA-Rattle is written **only** in
+Every other Minecraft server is Java. RattleCraft is written **only** in
 [Rattle Foundation](https://github.com/rattle-foundation/rattle), a Rust-like
 language whose programs come with machine-checked proofs — and it aims at
 the hardest target there is: **vanilla 1.8.9, 1:1**.
@@ -108,8 +108,8 @@ Measured on a shared VM, loopback, protocol 47 fake clients:
 
 - **28 orange lines** remain: mostly far-away structures and random-tick
   physics whose live proof failed last run. Tracked in
-  [issues #1](https://github.com/PrivacyOnion/aura-rattle/issues/1) and
-  [#2](https://github.com/PrivacyOnion/aura-rattle/issues/2).
+  [issues #1](https://github.com/PrivacyOnion/RattleCraft/issues/1) and
+  [#2](https://github.com/PrivacyOnion/RattleCraft/issues/2).
 - **7 red lines** are blocked by design: 4 are post-1.8.9 features
   (grindstone, shield, elytra, modern protocols) and 3 need a TLS session
   server the Rattle standard library doesn't have yet (Mojang/Microsoft
@@ -130,7 +130,7 @@ Measured on a shared VM, loopback, protocol 47 fake clients:
 5. **Config** — every `server.properties` key, vanilla-exact
 6. **Protocol 1.21.1** — after 1.8.9 is done
 
-See the [issues](https://github.com/PrivacyOnion/aura-rattle/issues) — each
+See the [issues](https://github.com/PrivacyOnion/RattleCraft/issues) — each
 one has acceptance criteria. Language problems found along the way are
 collected in [docs/RATTLE-LANGUAGE-ISSUES.md](docs/RATTLE-LANGUAGE-ISSUES.md).
 
