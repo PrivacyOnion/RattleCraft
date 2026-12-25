@@ -1547,6 +1547,16 @@ struct Shared {
     mob_fire: HashMap<i32, i32>,
     proj_ench: HashMap<i32, (i32, i32, i32, i32)>,
     view_distance: i32,
+    // v27 server.properties : seules les cles cablees au runtime
+    // sont stockees (les autres sont ignorees, voir PR-SUMMARY.md).
+    spawn_monsters: bool,
+    allow_nether: bool,
+    enable_command_block: bool,
+    // Priorite config : true si la cle etait presente (et valide
+    // pour gamemode) dans server.properties ; load_state() ne doit
+    // alors pas l'ecraser avec l'etat persiste (AWL/DGM).
+    props_has_white_list: bool,
+    props_has_gamemode: bool,
     tps: v24_entities_proto::TpsTracker,
     // --- v26 live world/entities state ---
     signs: HashMap<(i32, i32, i32, i32), Vec<String>>,
@@ -3507,11 +3517,20 @@ fn ent_mirror_sync_locked(g: &mut Shared, dim: i32, counter: u64)
         }
     }
     if !y_fix.is_empty() {
+        // Perf (rapport 05 correctif 1): index eid->idx construit une
+        // fois O(n) au lieu d'un index_of O(n) par entite corrigee.
+        // Premier index conserve, comme index_of en cas de doublon.
         let store = ent_store_mut(g, dim);
+        let mut idx_map: HashMap<i32, usize> = HashMap::new();
+        let mut i: usize = 0;
+        while i < store.len() {
+            let e = ent_get_i32(&store.eid, i);
+            if !idx_map.contains_key(&e) { idx_map.insert(e, i); }
+            i += 1;
+        }
         for (eid, y) in y_fix.iter() {
-            let idx = store.index_of(*eid);
-            if idx >= 0 {
-                ent_set_f32(&mut store.y, idx as usize, *y);
+            if let Some(&idx) = idx_map.get(eid) {
+                ent_set_f32(&mut store.y, idx, *y);
             }
         }
     }
@@ -6218,7 +6237,7 @@ fn load_state(world: &World) {
         } else if kind == "B" {
             if let Some(nm) = parts.get(1) { g.bans.push(nm.to_string()); }
         } else if kind == "WL" {
-            g.whitelist_on = true;
+            if !g.props_has_white_list { g.whitelist_on = true; }
         } else if kind == "PERM" {
             if let (Some(nm), Some(node)) = (parts.get(1), parts.get(2)) {
                 let v = g.perms.entry(nm.to_string()).or_insert_with(|| Vec::new());
@@ -8724,7 +8743,9 @@ fn world_tick(world: World, queue: LogQueue) {
             let mut updates: Vec<(Arc<Mutex<TcpStream>>, f32, i32)> = Vec::new();
             {
                 let mut g = world.lock();
-                let edits_c = g.edits.clone();
+                let edits_ow = g.edits.clone();
+                let edits_ne = g.edits_nether.clone();
+                let edits_end = g.edits_end.clone();
                 let mut wrng = g.world_rng;
                 for pl in g.players.iter_mut() {
                     if pl.gamemode != 0 { continue; }
@@ -8751,10 +8772,11 @@ fn world_tick(world: World, queue: LogQueue) {
                     } else {
                         pl.regen_timer = 0;
                     }
+                    let edits_dim = if pl.dim == -1 { &edits_ne } else if pl.dim == 1 { &edits_end } else { &edits_ow };
                     // v26 Noyade: v24_world::drowning_air_tick + metadata 0x1C index 1 Air
-                    let head = match edits_c.get(&(pl.x.floor() as i32, pl.y.floor() as i32 + 1, pl.z.floor() as i32)) {
+                    let head = match edits_dim.get(&(pl.x.floor() as i32, pl.y.floor() as i32 + 1, pl.z.floor() as i32)) {
                         Some(v) => *v,
-                        None => if pl.dim == 0 { generated_block(pl.x.floor() as i32, pl.y.floor() as i32 + 1, pl.z.floor() as i32) } else { 0 },
+                        None => generated_block_dim(pl.dim, pl.x.floor() as i32, pl.y.floor() as i32 + 1, pl.z.floor() as i32),
                     };
                     let helmet = match pl.armor.get(0) { Some(v) => *v, None => (-1, 0, 0, 0) };
                     let helmet_nbt = match pl.armor_nbt.get(0) { Some(v) => v.clone(), None => Vec::new() };
@@ -8775,12 +8797,14 @@ fn world_tick(world: World, queue: LogQueue) {
                         pl.health = (pl.health - drown_dmg).max(0.0);
                         updates.push((Arc::clone(&pl.tx), pl.health, pl.food));
                     }
-                    // Lave/feu: degats
-                    let feet = match edits_c.get(&(pl.x as i32, pl.y as i32, pl.z as i32)) {
+                    // Lave/feu: degats (RC-21: bloc lu dans la dimension du
+                    // joueur, coordonnees floor, Fire Resistance = effet 12)
+                    let feet = match edits_dim.get(&(pl.x.floor() as i32, pl.y.floor() as i32, pl.z.floor() as i32)) {
                         Some(v) => *v,
-                        None => if pl.dim == 0 { generated_block(pl.x as i32, pl.y as i32, pl.z as i32) } else { 0 },
+                        None => generated_block_dim(pl.dim, pl.x.floor() as i32, pl.y.floor() as i32, pl.z.floor() as i32),
                     };
-                    if (feet >> 4 == 10 || feet >> 4 == 11) && counter % 10 == 0 && pl.health > 0.0 {
+                    let fire_res = pl.effects.iter().any(|e| e.id == 12 && e.duration > 0);
+                    if (feet >> 4 == 10 || feet >> 4 == 11) && !fire_res && counter % 10 == 0 && pl.health > 0.0 {
                         pl.health = (pl.health - 4.0).max(0.0);
                         updates.push((Arc::clone(&pl.tx), pl.health, pl.food));
                     }
@@ -9106,7 +9130,11 @@ fn world_tick(world: World, queue: LogQueue) {
         if counter % 20 == 0 {
             let cmds: Vec<String> = {
                 let g = world.lock();
-                g.cmdblocks.values().cloned().collect()
+                if g.enable_command_block {
+                    g.cmdblocks.values().cloned().collect()
+                } else {
+                    Vec::new()
+                }
             };
             for c in cmds.iter() {
                 if let Some(text) = c.strip_prefix("say ") {
@@ -9116,13 +9144,13 @@ fn world_tick(world: World, queue: LogQueue) {
         }
         // Temps + meteo + spawn nocturne + four + autosave
         if counter % 20 == 0 {
-            let (time, weather, dirty, player_pos) = {
+            let (time, weather, dirty, player_pos, spawn_monsters) = {
                 let g = world.lock();
                 let pos = match g.players.get(0) {
                     Some(p) => Some((p.x, p.y, p.z, p.dim)),
                     None => None,
                 };
-                (g.time, g.weather, g.dirty, pos)
+                (g.time, g.weather, g.dirty, pos, g.spawn_monsters)
             };
             let mut payload = Vec::new();
             payload.extend_from_slice(&time.to_be_bytes());
@@ -9131,7 +9159,7 @@ fn world_tick(world: World, queue: LogQueue) {
             let day_time = time % 24000;
             if day_time > 13000 && day_time < 23000 {
                 if let Some((px, py, pz, pdim)) = player_pos {
-                    if pdim == 0 && gamerule_bool(&world, "doMobSpawning", true) && hash2i(counter as i32, 7, 811) % 6 == 0 {
+                    if pdim == 0 && spawn_monsters && gamerule_bool(&world, "doMobSpawning", true) && hash2i(counter as i32, 7, 811) % 6 == 0 {
                         let kinds: [i32; 4] = [54, 51, 52, 50];
                         let kind = match kinds.get((counter % 4) as usize) { Some(v) => *v, None => 54 };
                         // v13: cap hostile vanilla 70/joueur + conditions
@@ -9191,8 +9219,8 @@ fn send_dimension(tx: &Arc<Mutex<TcpStream>>, world: &World, eid: i32, dim: i32,
     payload.extend_from_slice(&0.1f32.to_be_bytes());
     let _ = send_packet(tx, true, 0x39, &payload);
     sent_chunks.clear();
-    let ccx = (x as i32).div_euclid(16);
-    let ccz = (z as i32).div_euclid(16);
+    let ccx = (x.floor() as i32).div_euclid(16);
+    let ccz = (z.floor() as i32).div_euclid(16);
     let vd = { let g = world.lock(); g.view_distance.clamp(2, 7) };
     for cx in (ccx - vd)..=(ccx + vd) {
         for cz in (ccz - vd)..=(ccz + vd) {
@@ -10187,8 +10215,8 @@ fn admin_load_line(g: &mut Shared, line: &str) -> bool {
             }
             true
         }
-        "AWL" => { g.whitelist_on = num(1) != 0; true }
-        "WL" => { g.whitelist_on = true; true }
+        "AWL" => { if !g.props_has_white_list { g.whitelist_on = num(1) != 0; } true }
+        "WL" => { if !g.props_has_white_list { g.whitelist_on = true; } true }
         "AB" | "B" => {
             if !arg(1).is_empty() && !admin_contains_ci(&g.bans, &arg(1)) {
                 g.bans.push(arg(1));
@@ -10279,7 +10307,7 @@ fn admin_load_line(g: &mut Shared, line: &str) -> bool {
             g.cmd_meta.insert(key, (num(5) != 0, String::new(), 0));
             true
         }
-        "DGM" => { g.default_gamemode = (num(1) as i32).clamp(0, 3); true }
+        "DGM" => { if !g.props_has_gamemode { g.default_gamemode = (num(1) as i32).clamp(0, 3); } true }
         "TRIG" => {
             if !arg(1).is_empty() && !arg(2).is_empty() {
                 g.trigger_enabled.insert((arg(1), arg(2)));
@@ -11395,6 +11423,11 @@ fn admin_cmdblock_execute(world: &World, dim: i32, x: i32, y: i32,
     z: i32) {
     let (command, track) = {
         let mut g = world.lock();
+        // server.properties enable-command-block (defaut vanilla
+        // false) : aucun bloc de commande ne s'execute si desactive.
+        if !g.enable_command_block {
+            return;
+        }
         if g.cmd_depth >= 8 {
             return;
         }
@@ -13606,7 +13639,11 @@ fn parse_rule_line(line: &str, lineno: usize) -> Option<PlRule> {
         return None;
     }
     if w(0) == "command" && w(1).starts_with('/') {
-        let name = &w(1)[1..];
+        // RC-52: le dispatch lowercasait la commande tapee mais pas le
+        // nom declare -> `command /Kit` ne matchait jamais (rapport 07
+        // §1.2). Normaliser ici, avant aussi le check builtin.
+        let name_owned = w(1)[1..].to_lowercase();
+        let name = name_owned.as_str();
         if !valid_name(name) || builtin_command(name) { return None; }
         let perm = if words.len() == 2 {
             String::new()
@@ -23243,8 +23280,8 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                             px = 8.5; pz = 8.5;
                             py = (overworld_height(8, 8) + 1) as f64;
                         }
-                        pcx = (px as i32).div_euclid(16);
-                        pcz = (pz as i32).div_euclid(16);
+                        pcx = (px.floor() as i32).div_euclid(16);
+                        pcz = (pz.floor() as i32).div_euclid(16);
                         portal_cool = 4;
                         send_dimension(&tx, &world, eid, pdim, px, py, pz, pyaw, ppitch, gamemode, &mut sent_chunks);
                     } else if cmd == "/summon" {
@@ -24044,29 +24081,35 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                     }
                     // Portail nether (liaison dynamique v20) / end
                     if portal_cool > 0 { portal_cool -= 1; }
-                    let feet = block_at_dim(&world, pdim, px as i32, py as i32, pz as i32);
-                    let feet2 = block_at_dim(&world, pdim, px as i32, py as i32 + 1, pz as i32);
+                    let bx = px.floor() as i32;
+                    let by = py.floor() as i32;
+                    let bz = pz.floor() as i32;
+                    let feet = block_at_dim(&world, pdim, bx, by, bz);
+                    let feet2 = block_at_dim(&world, pdim, bx, by + 1, bz);
                     let in_portal = if feet >> 4 == 90 { Some(feet & 15) } else if feet2 >> 4 == 90 { Some(feet2 & 15) } else { None };
                     if let Some(src_meta) = in_portal {
-                        if pdim != 1 && portal_cool == 0 {
+                        // server.properties allow-nether=false : le
+                        // portail du Nether est inerte (aucun voyage).
+                        let allow_nether = { let g = world.lock(); g.allow_nether };
+                        if pdim != 1 && portal_cool == 0 && allow_nether {
                             portal_charge += 1;
                             let need = if gamemode == 1 { 1 } else { V20_PORTAL_CHARGE };
                             if portal_charge >= need {
                                 portal_charge = 0;
                                 let (target, nx, ny, nz) = v20_portal_travel(&world, pdim, px, py, pz, src_meta);
                                 pdim = target; px = nx; py = ny; pz = nz;
-                                pcx = (px as i32).div_euclid(16); pcz = (pz as i32).div_euclid(16);
+                                pcx = (px.floor() as i32).div_euclid(16); pcz = (pz.floor() as i32).div_euclid(16);
                                 portal_cool = V20_PORTAL_COOL;
                                 send_dimension(&tx, &world, eid, pdim, px, py, pz, pyaw, ppitch, gamemode, &mut sent_chunks);
                             }
                         }
                     } else {
                         portal_charge = 0;
-                        if feet >> 4 == 119 && pdim == 0 && portal_cool == 0 {
+                        if (feet >> 4 == 119 || feet2 >> 4 == 119) && pdim == 0 && portal_cool == 0 {
                             pdim = 1; px = 0.5; py = 70.0; pz = 20.5; pcx = 0; pcz = 1;
                             portal_cool = V20_PORTAL_COOL;
                             send_dimension(&tx, &world, eid, pdim, px, py, pz, pyaw, ppitch, gamemode, &mut sent_chunks);
-                        } else if feet >> 4 == 119 && pdim == 1 && portal_cool == 0 {
+                        } else if (feet >> 4 == 119 || feet2 >> 4 == 119) && pdim == 1 && portal_cool == 0 {
                             let seen = { let g = world.lock(); g.seen_credits.iter().any(|n| n == &name) };
                             if !seen {
                                 let _ = send_packet(&tx, true, 0x2B, &v20_credits_payload());
@@ -24074,14 +24117,14 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                             }
                             let spawn = { let g = world.lock(); g.world_spawn };
                             pdim = 0; px = spawn.0 as f64 + 0.5; py = spawn.1 as f64; pz = spawn.2 as f64 + 0.5;
-                            pcx = (px as i32).div_euclid(16); pcz = (pz as i32).div_euclid(16);
+                            pcx = (px.floor() as i32).div_euclid(16); pcz = (pz.floor() as i32).div_euclid(16);
                             portal_cool = V20_PORTAL_COOL;
                             send_dimension(&tx, &world, eid, pdim, px, py, pz, pyaw, ppitch, gamemode, &mut sent_chunks);
                         }
                     }
                     // Streaming de chunks
-                    let ncx = (px as i32).div_euclid(16);
-                    let ncz = (pz as i32).div_euclid(16);
+                    let ncx = (px.floor() as i32).div_euclid(16);
+                    let ncz = (pz.floor() as i32).div_euclid(16);
                     if ncx != pcx || ncz != pcz {
                         pcx = ncx;
                         pcz = ncz;
@@ -24902,7 +24945,10 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                                 &window_items_payload_nbt(&inventory, &inv_nbt));
                         } else if item == 259 {
                             // Briquet: portail si cadre obsidienne, sinon feu.
-                            if !try_light_portal(&world, pdim, x, y, z)
+                            // RC-20 vanilla 1.8.9: briquet sur TNT amorce
+                            // sans poser de bloc de feu (rapport 02 §4).
+                            if target_id != 46
+                                && !try_light_portal(&world, pdim, x, y, z)
                                 && !try_light_portal(&world, pdim, bx, by, bz) {
                                 set_block_dim(&world, pdim, bx, by, bz, 51 << 4);
                             }
@@ -27065,6 +27111,12 @@ fn base64_encode(data: &Vec<u8>) -> String {
 // v16 server.properties : server-port, motd, max-players, level-seed,
 // online-mode (avertissement seulement, auth Mojang absente), favicon
 // server-icon.png (64 Ko max) encode base64 pour le statut.
+fn config_bool(value: &str) -> bool {
+    // Semantique vanilla (Boolean.parseBoolean) : seul "true",
+    // insensible a la casse, donne true ; tout le reste est false.
+    value.to_lowercase() == "true"
+}
+
 #[unconfined]
 fn load_server_properties(world: &World) -> Option<u16> {
     let mut port: Option<u16> = None;
@@ -27102,15 +27154,15 @@ fn load_server_properties(world: &World) -> Option<u16> {
                 }
                 "resource-pack" => { g.resource_pack_url = value.to_string(); }
                 "resource-pack-sha1" => { g.resource_pack_hash = value.to_string(); }
-                "pvp" => { g.pvp_on = value != "false"; }
-                "hardcore" => { g.hardcore = value == "true"; }
+                "pvp" => { g.pvp_on = config_bool(value); }
+                "hardcore" => { g.hardcore = config_bool(value); }
                 "view-distance" => {
                     if let Ok(vd) = value.parse::<i32>() {
                         g.view_distance = v24_world::clamp_view_distance(vd);
                     }
                 }
                 "online-mode" => {
-                    if value == "true" {
+                    if config_bool(value) {
                         eprintln!("[config] online-mode=true demande mais auth Mojang absente : serveur offline, ne pas exposer sans whitelist");
                     }
                 }
@@ -27120,6 +27172,53 @@ fn load_server_properties(world: &World) -> Option<u16> {
                         eprintln!("[config] sidecar auth-proxy configure sur {}:{} (loopback uniquement)", ap_cfg.host, ap_cfg.port);
                     }
                 }
+                // v27 server.properties : cles cablees au runtime.
+                // Cles vanilla NON implementees (ignorees, aucun champ
+                // mort) : allow-flight, spawn-protection,
+                // max-build-height, spawn-npcs, generate-structures,
+                // network-compression-threshold, op-permission-level,
+                // level-name, force-gamemode, player-idle-timeout.
+                // Voir PR-SUMMARY.md.
+                "gamemode" => {
+                    // Noms vanilla (survival/creative/adventure/
+                    // spectator) et entiers, via parse_gamemode.
+                    match parse_gamemode(&value.to_lowercase()) {
+                        Some(m) => {
+                            g.default_gamemode = m as i32;
+                            g.props_has_gamemode = true;
+                        }
+                        None => {
+                            eprintln!("[config] gamemode invalide ignore: {}", value);
+                        }
+                    }
+                }
+                "difficulty" => {
+                    // vanilla 1.8.9 accepte 0-3 ou peaceful/easy/normal/hard.
+                    // Valeur invalide : on preserve la difficulte courante.
+                    let d = match value.to_lowercase().as_str() {
+                        "peaceful" => Some(0),
+                        "easy" => Some(1),
+                        "normal" => Some(2),
+                        "hard" => Some(3),
+                        _ => match value.parse::<i32>() {
+                            Ok(n) => Some(n.clamp(0, 3)),
+                            Err(_) => None,
+                        },
+                    };
+                    match d {
+                        Some(d) => { g.difficulty = d; }
+                        None => {
+                            eprintln!("[config] difficulty invalide ignoree: {}", value);
+                        }
+                    }
+                }
+                "white-list" => {
+                    g.whitelist_on = config_bool(value);
+                    g.props_has_white_list = true;
+                }
+                "spawn-monsters" => { g.spawn_monsters = config_bool(value); }
+                "allow-nether" => { g.allow_nether = config_bool(value); }
+                "enable-command-block" => { g.enable_command_block = config_bool(value); }
                 _ => {}
             }
         }
@@ -27131,6 +27230,24 @@ fn load_server_properties(world: &World) -> Option<u16> {
         }
     }
     port
+}
+
+#[unconfined]
+fn load_whitelist_file(world: &World) {
+    // whitelist.txt (un pseudo par ligne, # = commentaire) fusionne
+    // dans la whitelist au boot, sans doublon (insensible a la casse).
+    // Ne change pas whitelist_on : seul white-list de
+    // server.properties (ou l'etat persiste a defaut) l'active.
+    if let Ok(text) = std::fs::read_to_string("whitelist.txt") {
+        let mut g = world.lock();
+        for line in text.lines() {
+            let name = line.trim();
+            if name.is_empty() || name.starts_with('#') { continue; }
+            if !admin_contains_ci(&g.whitelist, name) {
+                g.whitelist.push(name.to_string());
+            }
+        }
+    }
 }
 
 fn main() {
@@ -27207,6 +27324,12 @@ fn main() {
         banned_ips: Vec::new(), ban_ip_reasons: HashMap::new(),
         mob_fire: HashMap::new(), proj_ench: HashMap::new(),
         view_distance: 2,
+        // v27 server.properties : defauts vanilla 1.8.9 des cles cablees
+        spawn_monsters: true,
+        allow_nether: true,
+        enable_command_block: false,
+        props_has_white_list: false,
+        props_has_gamemode: false,
         tps: v24_entities_proto::tps_tracker_new(),
         signs: HashMap::new(),
         redstone_burnout: v25_world_bridge::redstone_burnout_new(),
@@ -27241,6 +27364,7 @@ fn main() {
     };
     println!("AURA-Rattle v26 ecoute sur 0.0.0.0:{} (protocole 47, offline, compression maison, seed {})", port, world_seed());
     load_state(&world);
+    load_whitelist_file(&world);
     let _ = load_plugins(&world);
     {
         let mtimes = v26_scan_plugin_mtimes("plugins");
