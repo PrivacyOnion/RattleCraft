@@ -272,7 +272,7 @@ One rule matters more than the others: a feature turns green only when a live te
 
 ## License
 
-RattleCraft is proposed under the [Apache License 2.0](LICENSE) (the same license as Rattle), pending maintainer confirmation in [#12](https://github.com/PrivacyOnion/RattleCraft/issues/12).
+RattleCraft is under the [Apache License 2.0](LICENSE), the same license as Rattle.
 
 <br>
 

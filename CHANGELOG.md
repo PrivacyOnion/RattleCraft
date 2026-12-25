@@ -17,6 +17,7 @@ called AURA-Rattle, are in [docs/history](docs/history/CHANGELOG-aura-v2-v26.md)
 
 ### Added
 
+- The Apache-2.0 license (RC-05).
 - One command for every test suite, with parallel runs: `python3 tests/run_all.py -j 4` (RC-03).
 - A repeatable benchmark: `python3 bench/run_benchmark.py` (RC-40).
 - Five example plugins in `plugins/`, and the plugin condition `if notcancelled` (RC-54).

@@ -20,7 +20,7 @@ The next step is still **not more features**. It is making sure that what exists
 
 | Version | Theme | Minecraft | State |
 |:--|:--|:--|:--|
-| [**v27**](#v27-foundations) | Foundations | 1.8.9 | **In progress**, 4 of 9 done |
+| [**v27**](#v27-foundations) | Foundations | 1.8.9 | **In progress**, 5 of 9 done |
 | [**v28**](#v28-true-to-vanilla) | True to vanilla | 1.8.9 | Started, 4 of 16 done |
 | [**v29**](#v29-hardened) | Hardened | 1.8.9 | Started, 4 of 8 done |
 | [**v30**](#v30-speed) | Speed | 1.8.9 | Started, 4 of 8 done |
@@ -65,7 +65,7 @@ In the tables below, ✅ is done and tested, 🟡 is partly done, ⬜ is open.
 | RC-01 | Restore the package manifest | P0 | ✅ |
 | RC-02 | Fix the paths the live tests use | P0 | ✅ |
 | RC-03 | One command for every suite, on a clean world | P0 | ✅ |
-| RC-05 | Choose and add a license | P0 | 🟡 needs a decision, #70 |
+| RC-05 | Choose and add a license | P0 | ✅ Apache-2.0 |
 | RC-04 | Build and test every pull request | P1 | 🟡 workflow written, never run on GitHub yet |
 | RC-06 | Finish the rename to RattleCraft | P1 | ✅ |
 | RC-07 | Bring back the 525 unit tests, or stop claiming them | P1 | ⬜ |
