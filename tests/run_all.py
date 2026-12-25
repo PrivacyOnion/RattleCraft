@@ -1,0 +1,736 @@
+#!/usr/bin/env python3
+"""Unified test runner for RattleCraft (RC-03).
+
+Runs offline unit/selftest suites and live Protocol 47 suites in isolation:
+each live suite receives a fresh temporary working directory (clean world)
+and an ephemeral free TCP port (never 25566). Two-phase persistence suites
+(test_v15.py, test_v23.py) are automatically restarted between phases inside
+the same temporary world directory.
+
+Uses only the Python standard library.
+"""
+
+from __future__ import annotations
+
+import argparse
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+import fnmatch
+import json
+import os
+from pathlib import Path
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+from typing import Callable, Dict, List, Optional, Tuple
+
+
+TESTS_DIR = Path(__file__).resolve().parent
+REPO_ROOT = TESTS_DIR.parent
+DEFAULT_JSON = "/tmp/rattlecraft_test_results.json"
+PROTECTED_PORT = 25566
+DEFAULT_SUITE_TIMEOUT = 180
+DEFAULT_HEAVY_TIMEOUT = 600
+DEFAULT_STARTUP_TIMEOUT = 20.0
+
+
+@dataclass(frozen=True)
+class SuiteSpec:
+    name: str
+    file: str
+    kind: str  # "unit" | "live" | "self_managed"
+    args: Tuple[str, ...] = ()
+    phases: Optional[Tuple[Tuple[str, Tuple[str, ...], Dict[str, str]], ...]] = None
+    fixture: Optional[Callable[[Path, int], None]] = None
+    requires_world_arg: bool = False
+    optional: bool = False
+    notes: str = ""
+
+
+def _fixture_v16(tmpdir: Path, port: int) -> None:
+    props = (
+        f"server-port={port}\n"
+        "motd=Serveur Test V16\n"
+        "max-players=7\n"
+        "level-seed=123456789\n"
+    )
+    (tmpdir / "server.properties").write_text(props, encoding="utf-8")
+    icon_src = REPO_ROOT / "assets" / "server-icon.png"
+    if not icon_src.is_file():
+        raise FileNotFoundError(f"Missing fixture asset: {icon_src}")
+    shutil.copy2(icon_src, tmpdir / "server-icon.png")
+
+
+def _fixture_v18(tmpdir: Path, port: int) -> None:
+    props = (
+        f"server-port={port}\n"
+        "resource-pack=https://example.invalid/pack.zip\n"
+    )
+    (tmpdir / "server.properties").write_text(props, encoding="utf-8")
+
+
+SUITES: Tuple[SuiteSpec, ...] = (
+    # --- Offline unit / static regression / parser selftests ---
+    SuiteSpec(
+        name="test_lava_dimension.py",
+        file="test_lava_dimension.py",
+        kind="unit",
+        notes="static regression check (RC-21)",
+    ),
+    SuiteSpec(
+        name="test_portal_floor_coords.py",
+        file="test_portal_floor_coords.py",
+        kind="unit",
+        notes="static regression check (RC-18)",
+    ),
+    SuiteSpec(
+        name="test_rc31_neg_coords.py:static",
+        file="test_rc31_neg_coords.py",
+        kind="unit",
+        notes="static negative-coordinate check (RC-31); clears RATTLECRAFT_BIN so live phase is skipped",
+    ),
+    SuiteSpec(
+        name="test_teleport_confirm.py",
+        file="test_teleport_confirm.py",
+        kind="unit",
+        notes="unit test for 0x08 teleport confirm (RC-10) and binary paths (RC-02)",
+    ),
+    SuiteSpec(
+        name="test_rc02_paths.py",
+        file="test_rc02_paths.py",
+        kind="unit",
+        optional=True,
+        notes="optional RC-02 path test (run when present)",
+    ),
+    SuiteSpec(
+        name="test_v19_light.py:selftest",
+        file="test_v19_light.py",
+        kind="unit",
+        args=("--selftest",),
+        notes="offline chunk parser selftest",
+    ),
+    SuiteSpec(
+        name="test_v20_anvil.py:selftest",
+        file="test_v20_anvil.py",
+        kind="unit",
+        args=("--selftest",),
+        notes="offline Anvil/NBT selftest",
+    ),
+    SuiteSpec(
+        name="test_v20_portal.py:selftest",
+        file="test_v20_portal.py",
+        kind="unit",
+        args=("--selftest",),
+        notes="offline portal parser selftest",
+    ),
+    # --- Live suites (managed fresh server per suite) ---
+    SuiteSpec(name="test_v2.py", file="test_v2.py", kind="live"),
+    SuiteSpec(name="test_v4.py", file="test_v4.py", kind="live"),
+    SuiteSpec(
+        name="test_v5.py",
+        file="test_v5.py",
+        kind="live",
+        notes="expects plugins/ (bienvenue, regles) not bundled in repo",
+    ),
+    SuiteSpec(
+        name="test_v8.py",
+        file="test_v8.py",
+        kind="live",
+        notes="expects plugins/bienvenue.txt not bundled in repo",
+    ),
+    SuiteSpec(
+        name="test_v9.py",
+        file="test_v9.py",
+        kind="live",
+        notes="expects plugins/ (home, economy, kit) not bundled in repo",
+    ),
+    SuiteSpec(
+        name="test_v11.py",
+        file="test_v11.py",
+        kind="live",
+        notes="RC-30: needs --op AliceV11 for admin commands on fresh server",
+    ),
+    SuiteSpec(name="test_v13.py", file="test_v13.py", kind="live"),
+    SuiteSpec(name="test_v13_entities.py", file="test_v13_entities.py", kind="live"),
+    SuiteSpec(
+        name="test_v15.py",
+        file="test_v15.py",
+        kind="live",
+        phases=(
+            ("setup", ("setup",), {}),
+            ("verify", ("verify",), {}),
+        ),
+        notes="two-phase persistence test with server restart in same world",
+    ),
+    SuiteSpec(
+        name="test_v16.py",
+        file="test_v16.py",
+        kind="live",
+        fixture=_fixture_v16,
+        notes="fixture: server.properties + assets/server-icon.png",
+    ),
+    SuiteSpec(name="test_v17.py", file="test_v17.py", kind="live"),
+    SuiteSpec(
+        name="test_v18.py",
+        file="test_v18.py",
+        kind="live",
+        fixture=_fixture_v18,
+        notes="fixture: server.properties resource-pack=https://example.invalid/pack.zip",
+    ),
+    SuiteSpec(name="test_v19_crops.py", file="test_v19_crops.py", kind="live"),
+    SuiteSpec(name="test_v19_light.py", file="test_v19_light.py", kind="live"),
+    SuiteSpec(name="test_v19_physics.py", file="test_v19_physics.py", kind="live"),
+    SuiteSpec(
+        name="test_v20_anvil.py",
+        file="test_v20_anvil.py",
+        kind="live",
+        requires_world_arg=True,
+        notes="passes <port> --world <tmpdir>/world",
+    ),
+    SuiteSpec(name="test_v20_portal.py", file="test_v20_portal.py", kind="live"),
+    SuiteSpec(name="test_v21.py", file="test_v21.py", kind="live"),
+    SuiteSpec(name="test_v22.py", file="test_v22.py", kind="live"),
+    SuiteSpec(
+        name="test_v23.py",
+        file="test_v23.py",
+        kind="live",
+        phases=(
+            ("phase1", (), {"V23_PHASE": "1"}),
+            ("phase2", (), {"V23_PHASE": "2"}),
+        ),
+        notes="two-phase persistence test (V23_PHASE=1/2) with server restart",
+    ),
+    SuiteSpec(name="test_1to1_world.py", file="test_1to1_world.py", kind="live"),
+    SuiteSpec(name="test_1to1_world_full.py", file="test_1to1_world_full.py", kind="live"),
+    SuiteSpec(name="test_1to1_gameplay.py", file="test_1to1_gameplay.py", kind="live"),
+    SuiteSpec(name="test_1to1_gameplay_full.py", file="test_1to1_gameplay_full.py", kind="live"),
+    SuiteSpec(name="test_1to1_entities_proto.py", file="test_1to1_entities_proto.py", kind="live"),
+    SuiteSpec(name="test_1to1_entities_full.py", file="test_1to1_entities_full.py", kind="live"),
+    # --- Self-managed heavy / specialized suites (excluded by --fast) ---
+    SuiteSpec(
+        name="test_rc30_ops_closed.py",
+        file="test_rc30_ops_closed.py",
+        kind="self_managed",
+        notes="static + self-managed RC-30 op-access checks; receives RATTLECRAFT_BIN (excluded by --fast)",
+    ),
+    SuiteSpec(
+        name="test_rc31_neg_coords.py",
+        file="test_rc31_neg_coords.py",
+        kind="self_managed",
+        notes="static + self-managed RC-31 4-quadrant live checks; receives RATTLECRAFT_BIN; legacy /op without --op fails under RC-30 (excluded by --fast)",
+    ),
+    SuiteSpec(
+        name="test_rc33_fuzz_packets.py",
+        file="test_rc33_fuzz_packets.py",
+        kind="self_managed",
+        notes="self-managed RC-33 malformed-packet regressions + fuzzer; receives RATTLECRAFT_BIN (excluded by --fast)",
+    ),
+    SuiteSpec(
+        name="test_v26_live_world.py",
+        file="test_v26_live_world.py",
+        kind="self_managed",
+        notes="self-managed server; receives RATTLECRAFT_BIN (excluded by --fast)",
+    ),
+    SuiteSpec(
+        name="test_v26_live_gameplay.py",
+        file="test_v26_live_gameplay.py",
+        kind="self_managed",
+        notes="self-managed server; receives RATTLECRAFT_BIN (excluded by --fast)",
+    ),
+    SuiteSpec(
+        name="test_v26_live_entities.py",
+        file="test_v26_live_entities.py",
+        kind="self_managed",
+        notes="self-managed server; receives RATTLECRAFT_BIN (excluded by --fast)",
+    ),
+)
+
+
+def _available_suites() -> List[SuiteSpec]:
+    return [s for s in SUITES if (TESTS_DIR / s.file).is_file() or not s.optional]
+
+
+def _resolve_binary(cli_bin: Optional[str]) -> Tuple[Optional[Path], str]:
+    """Resolve server binary path: --bin > RATTLECRAFT_BIN > release defaults."""
+    explicit_sources = [
+        ("--bin", cli_bin),
+        ("RATTLECRAFT_BIN", os.environ.get("RATTLECRAFT_BIN")),
+    ]
+    for source, value in explicit_sources:
+        if value:
+            p = Path(value).expanduser()
+            if p.is_file() and os.access(p, os.X_OK):
+                return p.resolve(), f"{source}={value}"
+            reason = "not found" if not p.exists() else "not executable"
+            return None, f"{source} points to {value!r}, which is {reason}"
+
+    defaults = [
+        REPO_ROOT / "target" / "release" / "rattlecraft",
+        REPO_ROOT / "target" / "release" / "aura_rattle",
+    ]
+    for p in defaults:
+        if p.is_file() and os.access(p, os.X_OK):
+            return p.resolve(), str(p)
+
+    tried = ", ".join(str(p) for p in defaults)
+    return None, (
+        "No server binary found. Checked --bin, RATTLECRAFT_BIN, and defaults: "
+        f"{tried}"
+    )
+
+
+def _find_free_port(exclude: Optional[set] = None) -> int:
+    blocked = set(exclude or ())
+    blocked.add(PROTECTED_PORT)
+    for _ in range(64):
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+            sock.bind(("127.0.0.1", 0))
+            port = sock.getsockname()[1]
+        if port not in blocked:
+            return port
+    raise RuntimeError("Could not allocate an ephemeral port != 25566")
+
+
+def _wait_for_port(port: int, proc: subprocess.Popen, timeout: float) -> Tuple[bool, str]:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        rc = proc.poll()
+        if rc is not None:
+            return False, f"server exited early with code {rc}"
+        try:
+            with socket.create_connection(("127.0.0.1", port), timeout=0.5):
+                return True, ""
+        except OSError:
+            time.sleep(0.1)
+    return False, f"server did not open port {port} within {timeout:.1f}s"
+
+
+def _stop_server(proc: subprocess.Popen) -> None:
+    if proc.poll() is not None:
+        return
+    try:
+        proc.terminate()
+    except ProcessLookupError:
+        return
+    try:
+        proc.wait(timeout=5.0)
+        return
+    except subprocess.TimeoutExpired:
+        pass
+    try:
+        proc.kill()
+    except ProcessLookupError:
+        return
+    try:
+        proc.wait(timeout=5.0)
+    except subprocess.TimeoutExpired:
+        pass
+
+
+def _tail(text: str, max_lines: int = 30, max_chars: int = 2000) -> str:
+    lines = text.splitlines()
+    joined = "\n".join(lines[-max_lines:])
+    if len(joined) > max_chars:
+        joined = joined[-max_chars:]
+    return joined
+
+
+def _build_env(
+    extra: Optional[Dict[str, str]] = None,
+    bin_path: Optional[Path] = None,
+    clear_bin: bool = False,
+) -> Dict[str, str]:
+    env = os.environ.copy()
+    existing_pp = env.get("PYTHONPATH", "")
+    tests_str = str(TESTS_DIR)
+    env["PYTHONPATH"] = f"{tests_str}:{existing_pp}" if existing_pp else tests_str
+    env["PYTHONUNBUFFERED"] = "1"
+    if clear_bin:
+        env.pop("RATTLECRAFT_BIN", None)
+    elif bin_path is not None:
+        env["RATTLECRAFT_BIN"] = str(bin_path)
+    if extra:
+        env.update(extra)
+    return env
+
+
+def _run_subprocess(
+    cmd: List[str],
+    env: Dict[str, str],
+    timeout: int,
+) -> Tuple[int, str, float, bool]:
+    t0 = time.monotonic()
+    timed_out = False
+    try:
+        proc = subprocess.run(
+            cmd,
+            cwd=str(TESTS_DIR),
+            env=env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            errors="replace",
+            timeout=timeout,
+        )
+        rc = proc.returncode
+        out = proc.stdout or ""
+    except subprocess.TimeoutExpired as exc:
+        timed_out = True
+        rc = -1
+        out_parts = []
+        if exc.stdout:
+            out_parts.append(exc.stdout.decode("utf-8", "replace") if isinstance(exc.stdout, bytes) else exc.stdout)
+        if exc.stderr:
+            out_parts.append(exc.stderr.decode("utf-8", "replace") if isinstance(exc.stderr, bytes) else exc.stderr)
+        out_parts.append(f"\n[run_all] TIMEOUT after {timeout}s")
+        out = "".join(out_parts)
+    dur = time.monotonic() - t0
+    return rc, out, dur, timed_out
+
+
+def _run_unit_suite(suite: SuiteSpec, timeout: int) -> Dict:
+    script = str(TESTS_DIR / suite.file)
+    cmd = [sys.executable, script, *suite.args]
+    rc, out, dur, timed_out = _run_subprocess(cmd, _build_env(clear_bin=True), timeout)
+    return {
+        "name": suite.name,
+        "file": suite.file,
+        "kind": suite.kind,
+        "status": "PASS" if rc == 0 else "FAIL",
+        "exit_code": rc,
+        "duration_sec": round(dur, 3),
+        "timed_out": timed_out,
+        "port": None,
+        "phases": [],
+        "notes": suite.notes or None,
+        "output_tail": _tail(out),
+    }
+
+
+def _run_self_managed_suite(suite: SuiteSpec, bin_path: Path, timeout: int) -> Dict:
+    script = str(TESTS_DIR / suite.file)
+    cmd = [sys.executable, script, *suite.args]
+    rc, out, dur, timed_out = _run_subprocess(cmd, _build_env(bin_path=bin_path), timeout)
+    return {
+        "name": suite.name,
+        "file": suite.file,
+        "kind": suite.kind,
+        "status": "PASS" if rc == 0 else "FAIL",
+        "exit_code": rc,
+        "duration_sec": round(dur, 3),
+        "timed_out": timed_out,
+        "port": None,
+        "phases": [],
+        "notes": suite.notes or None,
+        "output_tail": _tail(out),
+    }
+
+
+def _run_live_suite(
+    suite: SuiteSpec,
+    bin_path: Path,
+    timeout: int,
+    startup_timeout: float,
+    op_args: Tuple[str, ...] = (),
+) -> Dict:
+    script = str(TESTS_DIR / suite.file)
+    t_suite = time.monotonic()
+    phases_spec = suite.phases or (("main", suite.args, {}),)
+    phase_results: List[Dict] = []
+    combined_out: List[str] = []
+    used_ports: set = set()
+    first_nonzero = 0
+    any_timeout = False
+    last_port: Optional[int] = None
+
+    with tempfile.TemporaryDirectory(prefix=f"rattlecraft-{suite.file}-") as raw_tmp:
+        tmpdir = Path(raw_tmp)
+        for phase_idx, (phase_name, phase_args, phase_env) in enumerate(phases_spec):
+            port = _find_free_port(exclude=used_ports)
+            used_ports.add(port)
+            last_port = port
+
+            if suite.fixture is not None and phase_idx == 0:
+                try:
+                    suite.fixture(tmpdir, port)
+                except Exception as exc:
+                    msg = f"fixture error: {exc!r}"
+                    phase_results.append({
+                        "name": phase_name,
+                        "port": port,
+                        "status": "FAIL",
+                        "exit_code": 1,
+                        "duration_sec": 0.0,
+                        "timed_out": False,
+                        "output_tail": msg,
+                    })
+                    combined_out.append(msg)
+                    first_nonzero = 1
+                    break
+
+            server_log = tmpdir / f"server-{phase_name}.log"
+            t_phase = time.monotonic()
+            server_cmd = [str(bin_path), str(port)]
+            for op in op_args:
+                server_cmd.extend(["--op", op])
+            with open(server_log, "wb") as log_f:
+                proc = subprocess.Popen(
+                    server_cmd,
+                    cwd=str(tmpdir),
+                    stdout=log_f,
+                    stderr=subprocess.STDOUT,
+                )
+                try:
+                    ready, reason = _wait_for_port(port, proc, startup_timeout)
+                    if not ready:
+                        _stop_server(proc)
+                        log_tail = ""
+                        if server_log.is_file():
+                            log_tail = server_log.read_text(encoding="utf-8", errors="replace")
+                        msg = f"[{phase_name}] {reason}\n{log_tail}".strip()
+                        phase_results.append({
+                            "name": phase_name,
+                            "port": port,
+                            "status": "FAIL",
+                            "exit_code": -2,
+                            "duration_sec": round(time.monotonic() - t_phase, 3),
+                            "timed_out": False,
+                            "output_tail": _tail(msg),
+                        })
+                        combined_out.append(msg)
+                        if first_nonzero == 0:
+                            first_nonzero = -2
+                        break
+
+                    cmd_args = [str(port), *phase_args]
+                    if suite.requires_world_arg:
+                        cmd_args.extend(["--world", str(tmpdir / "world")])
+                    cmd = [sys.executable, script, *cmd_args]
+                    rc, out, phase_dur, timed_out = _run_subprocess(
+                        cmd, _build_env(extra=phase_env), timeout
+                    )
+                finally:
+                    _stop_server(proc)
+
+            phase_tail = _tail(out)
+            if rc != 0:
+                if server_log.is_file():
+                    srv_txt = server_log.read_text(encoding="utf-8", errors="replace")
+                    srv_tail = _tail(srv_txt, max_lines=15, max_chars=800)
+                    if srv_tail:
+                        out = f"{out}\n--- server.log ({phase_name}) tail ---\n{srv_tail}"
+                if first_nonzero == 0:
+                    first_nonzero = rc
+            if timed_out:
+                any_timeout = True
+
+            phase_results.append({
+                "name": phase_name,
+                "port": port,
+                "status": "PASS" if rc == 0 else "FAIL",
+                "exit_code": rc,
+                "duration_sec": round(phase_dur, 3),
+                "timed_out": timed_out,
+                "output_tail": phase_tail,
+            })
+            combined_out.append(f"=== {phase_name} (port {port}, exit={rc}) ===\n{out}")
+
+            if timed_out:
+                break
+
+    total_dur = time.monotonic() - t_suite
+    return {
+        "name": suite.name,
+        "file": suite.file,
+        "kind": suite.kind,
+        "status": "PASS" if first_nonzero == 0 else "FAIL",
+        "exit_code": first_nonzero,
+        "duration_sec": round(total_dur, 3),
+        "timed_out": any_timeout,
+        "port": last_port,
+        "phases": phase_results,
+        "notes": suite.notes or None,
+        "output_tail": _tail("\n".join(combined_out)),
+    }
+
+
+def _select_suites(
+    suites: List[SuiteSpec],
+    unit_only: bool,
+    fast: bool,
+    filter_spec: Optional[str],
+) -> List[SuiteSpec]:
+    selected = suites
+    if unit_only:
+        selected = [s for s in selected if s.kind == "unit"]
+    if fast:
+        selected = [s for s in selected if s.kind != "self_managed"]
+    if filter_spec:
+        patterns = [p.strip() for p in filter_spec.split(",") if p.strip()]
+        filtered: List[SuiteSpec] = []
+        for s in selected:
+            if any(fnmatch.fnmatch(s.name, pat) or fnmatch.fnmatch(s.file, pat) for pat in patterns):
+                filtered.append(s)
+        selected = filtered
+    return selected
+
+
+def _write_json(path: Path, payload: Dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+
+
+def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        description="Run RattleCraft test suites with isolated clean worlds and JSON reporting."
+    )
+    parser.add_argument("--list", action="store_true", help="List available suites and exit.")
+    parser.add_argument(
+        "--filter",
+        dest="filter_spec",
+        default=None,
+        help="Glob or comma-separated list of suite names/files to run.",
+    )
+    parser.add_argument(
+        "--unit-only",
+        action="store_true",
+        help="Run only offline unit/static/selftest suites (no server binary required).",
+    )
+    parser.add_argument(
+        "--fast",
+        action="store_true",
+        help="Exclude the 3 heavy self-managed v26 live proof matrices.",
+    )
+    parser.add_argument(
+        "--json",
+        dest="json_path",
+        default=DEFAULT_JSON,
+        help=f"Output path for JSON report (default: {DEFAULT_JSON}).",
+    )
+    parser.add_argument(
+        "--timeout",
+        type=int,
+        default=None,
+        help=(
+            f"Per-suite (or per-phase) timeout in seconds "
+            f"(defaults: {DEFAULT_SUITE_TIMEOUT}s, {DEFAULT_HEAVY_TIMEOUT}s for v26 self-managed)."
+        ),
+    )
+    parser.add_argument(
+        "--startup-timeout",
+        type=float,
+        default=DEFAULT_STARTUP_TIMEOUT,
+        help=f"Server TCP startup timeout in seconds (default: {DEFAULT_STARTUP_TIMEOUT}s).",
+    )
+    parser.add_argument(
+        "--bin",
+        dest="bin_path",
+        default=None,
+        help="Path to the RattleCraft server binary (overrides RATTLECRAFT_BIN).",
+    )
+    parser.add_argument(
+        "--op",
+        dest="ops",
+        action="append",
+        default=[],
+        metavar="NAME[:LEVEL]",
+        help=(
+            "Pass --op NAME[:LEVEL] to managed live servers (RC-30 closed "
+            "default operator access; legacy live tests using /op or admin "
+            "commands need --op <name> or ops.txt)."
+        ),
+    )
+    return parser.parse_args(argv)
+
+
+def main(argv: Optional[List[str]] = None) -> int:
+    args = parse_args(argv)
+    all_suites = _available_suites()
+
+    if args.list:
+        selected = _select_suites(all_suites, args.unit_only, args.fast, args.filter_spec)
+        for s in selected:
+            suffix = f"  ({s.notes})" if s.notes else ""
+            print(f"{s.kind:12s}  {s.name}{suffix}")
+        print(f"\nTotal: {len(selected)} suites")
+        return 0
+
+    selected = _select_suites(all_suites, args.unit_only, args.fast, args.filter_spec)
+    if not selected:
+        print(
+            f"Error: no suites matched selection "
+            f"(unit_only={args.unit_only}, fast={args.fast}, filter={args.filter_spec!r}).",
+            file=sys.stderr,
+        )
+        return 2
+
+    needs_bin = any(s.kind != "unit" for s in selected)
+    bin_path: Optional[Path] = None
+    if needs_bin:
+        bin_path, detail = _resolve_binary(args.bin_path)
+        if bin_path is None:
+            print(f"Error: {detail}", file=sys.stderr)
+            return 2
+
+    run_start = time.monotonic()
+    timestamp = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    results: List[Dict] = []
+
+    for suite in selected:
+        if suite.kind == "unit":
+            tmo = args.timeout if args.timeout is not None else DEFAULT_SUITE_TIMEOUT
+            res = _run_unit_suite(suite, tmo)
+        elif suite.kind == "self_managed":
+            tmo = args.timeout if args.timeout is not None else DEFAULT_HEAVY_TIMEOUT
+            assert bin_path is not None
+            res = _run_self_managed_suite(suite, bin_path, tmo)
+        else:
+            tmo = args.timeout if args.timeout is not None else DEFAULT_SUITE_TIMEOUT
+            assert bin_path is not None
+            res = _run_live_suite(suite, bin_path, tmo, args.startup_timeout, tuple(args.ops))
+
+        results.append(res)
+        status = res["status"]
+        dur = res["duration_sec"]
+        if status == "PASS":
+            print(f"[PASS] {suite.name} ({dur:.2f}s)", flush=True)
+        else:
+            extra = "TIMEOUT" if res["timed_out"] else f"exit={res['exit_code']}"
+            print(f"[FAIL] {suite.name} ({dur:.2f}s, {extra})", flush=True)
+
+    total = len(results)
+    passed = sum(1 for r in results if r["status"] == "PASS")
+    failed = total - passed
+    total_dur = round(time.monotonic() - run_start, 3)
+
+    report = {
+        "meta": {
+            "timestamp": timestamp,
+            "repo_root": str(REPO_ROOT),
+            "binary": str(bin_path) if bin_path is not None else None,
+            "unit_only": args.unit_only,
+            "fast": args.fast,
+            "filter": args.filter_spec,
+            "timeout_sec": args.timeout,
+            "startup_timeout_sec": args.startup_timeout,
+            "python": sys.version.split()[0],
+            "total": total,
+            "passed": passed,
+            "failed": failed,
+            "duration_sec": total_dur,
+        },
+        "suites": results,
+    }
+
+    json_out = Path(args.json_path)
+    _write_json(json_out, report)
+    print(f"\n{passed}/{total} suites passed ({total_dur:.2f}s)")
+    print(f"JSON report: {json_out}")
+    return 0 if failed == 0 else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
