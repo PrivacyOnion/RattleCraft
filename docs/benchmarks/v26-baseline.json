@@ -1,0 +1,678 @@
+{
+  "metadata": {
+    "timestamp_utc": "2026-12-25T16:58:09Z",
+    "cpu_model": "AMD EPYC 9D25 126-Core Processor",
+    "logical_cores": 4,
+    "total_ram_mb": 7997.8,
+    "os_kernel": "Linux-7.0.0-58-generic-x86_64-with-glibc2.39",
+    "python_version": "3.12.3",
+    "git_commit": "a68d12fa48592e48a728d848cc59bdaea423f25d",
+    "git_commit_short": "a68d12fa4859",
+    "git_dirty": true,
+    "cargo_rattle_version": "cargo rattle 0.1.0-preview.2+af85f4ed9041",
+    "binary_path": "/home/hatch/workspace/rattlecraft-issues2/rc40-benchmark/target/release/aura_rattle",
+    "binary_size_bytes": 3719344
+  },
+  "config": {
+    "players": [
+      1,
+      25,
+      50,
+      100
+    ],
+    "edits": [
+      0,
+      100000
+    ],
+    "duration_s": 10.0,
+    "login_timeout_s": 90.0,
+    "login_stagger_ms": 10.0,
+    "view_distance": 2
+  },
+  "scenarios": [
+    {
+      "players": 1,
+      "edits": 0,
+      "status": "ok",
+      "startup_s": 0.002,
+      "state_gen": {
+        "requested": 0,
+        "written": 0,
+        "unique_chunks": 0
+      },
+      "loaded_state": {
+        "edits_ow": 0,
+        "edits_nether": 0,
+        "edits_end": 0
+      },
+      "login_phase_s": 1.664,
+      "steady_state_s": 10.0,
+      "server_exit_during_run": null,
+      "tick_ms": {
+        "p50": 1.285,
+        "p99": 44.724,
+        "max": 50.421,
+        "mean": 2.447,
+        "samples": 223,
+        "over_50ms": 1
+      },
+      "tick_ms_all": {
+        "p50": 1.278,
+        "p99": 42.564,
+        "max": 50.421,
+        "mean": 2.345,
+        "samples": 243,
+        "over_50ms": 1
+      },
+      "memory_mb": {
+        "idle_rss_mb": 2.26,
+        "rss_mb": 12.52,
+        "rss_avg_mb": 12.34,
+        "hwm_peak_mb": 12.52
+      },
+      "login_ms": {
+        "p50": 1663.964,
+        "p99": 1663.964,
+        "max": 1663.964,
+        "mean": 1663.964,
+        "samples": 1,
+        "ok_count": 1,
+        "fail_count": 0
+      },
+      "join_game_ms": {
+        "p50": 0.37,
+        "p99": 0.37,
+        "max": 0.37,
+        "mean": 0.37,
+        "samples": 1
+      },
+      "chunks": {
+        "avg_initial_chunks_per_client": 25.0,
+        "total_chunks": 25,
+        "steady_state_chunks": 0,
+        "chunks_per_sec": 2.14,
+        "login_chunks_per_sec": 15.02,
+        "avg_time_to_first_chunk_ms": 71.46
+      },
+      "bandwidth": {
+        "server_to_client_kbps_total": 12.83,
+        "server_to_client_kbps_per_client": 12.83,
+        "client_to_server_kbps_total": 0.0,
+        "login_burst_s2c_kbps_total": 705.06,
+        "total_session_s2c_kbps_total": 111.6,
+        "steady_rx_bytes": 16032,
+        "steady_tx_bytes": 4,
+        "login_rx_bytes": 146686,
+        "login_tx_bytes": 66,
+        "total_rx_bytes": 162718,
+        "total_tx_bytes": 70
+      },
+      "keepalives_replied": 2,
+      "teleports_confirmed": 1
+    },
+    {
+      "players": 25,
+      "edits": 0,
+      "status": "ok",
+      "startup_s": 0.001,
+      "state_gen": {
+        "requested": 0,
+        "written": 0,
+        "unique_chunks": 0
+      },
+      "loaded_state": {
+        "edits_ow": 0,
+        "edits_nether": 0,
+        "edits_end": 0
+      },
+      "login_phase_s": 24.107,
+      "steady_state_s": 10.0,
+      "server_exit_during_run": null,
+      "tick_ms": {
+        "p50": 40.614,
+        "p99": 185.363,
+        "max": 216.572,
+        "mean": 49.764,
+        "samples": 168,
+        "over_50ms": 70
+      },
+      "tick_ms_all": {
+        "p50": 50.222,
+        "p99": 2192.698,
+        "max": 2696.27,
+        "mean": 160.509,
+        "samples": 201,
+        "over_50ms": 101
+      },
+      "memory_mb": {
+        "idle_rss_mb": 1.27,
+        "rss_mb": 66.57,
+        "rss_avg_mb": 66.56,
+        "hwm_peak_mb": 71.3
+      },
+      "login_ms": {
+        "p50": 23696.238,
+        "p99": 24064.371,
+        "max": 24083.81,
+        "mean": 23704.808,
+        "samples": 25,
+        "ok_count": 25,
+        "fail_count": 0
+      },
+      "join_game_ms": {
+        "p50": 6.455,
+        "p99": 112.946,
+        "max": 118.684,
+        "mean": 18.689,
+        "samples": 25
+      },
+      "chunks": {
+        "avg_initial_chunks_per_client": 25.0,
+        "total_chunks": 625,
+        "steady_state_chunks": 0,
+        "chunks_per_sec": 18.32,
+        "login_chunks_per_sec": 25.93,
+        "avg_time_to_first_chunk_ms": 348.33
+      },
+      "bandwidth": {
+        "server_to_client_kbps_total": 273.97,
+        "server_to_client_kbps_per_client": 10.96,
+        "client_to_server_kbps_total": 0.08,
+        "login_burst_s2c_kbps_total": 1237.89,
+        "total_session_s2c_kbps_total": 955.27,
+        "steady_rx_bytes": 342482,
+        "steady_tx_bytes": 104,
+        "login_rx_bytes": 3730240,
+        "login_tx_bytes": 1650,
+        "total_rx_bytes": 4072722,
+        "total_tx_bytes": 1754
+      },
+      "keepalives_replied": 50,
+      "teleports_confirmed": 25
+    },
+    {
+      "players": 50,
+      "edits": 0,
+      "status": "ok",
+      "startup_s": 0.001,
+      "state_gen": {
+        "requested": 0,
+        "written": 0,
+        "unique_chunks": 0
+      },
+      "loaded_state": {
+        "edits_ow": 0,
+        "edits_nether": 0,
+        "edits_end": 0
+      },
+      "login_phase_s": 34.769,
+      "steady_state_s": 10.0,
+      "server_exit_during_run": null,
+      "tick_ms": {
+        "p50": 85.701,
+        "p99": 317.618,
+        "max": 572.672,
+        "mean": 96.349,
+        "samples": 110,
+        "over_50ms": 83
+      },
+      "tick_ms_all": {
+        "p50": 89.621,
+        "p99": 5940.185,
+        "max": 6574.043,
+        "mean": 362.968,
+        "samples": 124,
+        "over_50ms": 94
+      },
+      "memory_mb": {
+        "idle_rss_mb": 1.74,
+        "rss_mb": 104.44,
+        "rss_avg_mb": 104.43,
+        "hwm_peak_mb": 121.6
+      },
+      "login_ms": {
+        "p50": 33697.818,
+        "p99": 34532.081,
+        "max": 34559.783,
+        "mean": 33644.29,
+        "samples": 50,
+        "ok_count": 50,
+        "fail_count": 0
+      },
+      "join_game_ms": {
+        "p50": 14.605,
+        "p99": 288.703,
+        "max": 289.684,
+        "mean": 43.721,
+        "samples": 50
+      },
+      "chunks": {
+        "avg_initial_chunks_per_client": 25.0,
+        "total_chunks": 1250,
+        "steady_state_chunks": 0,
+        "chunks_per_sec": 27.92,
+        "login_chunks_per_sec": 35.95,
+        "avg_time_to_first_chunk_ms": 1742.14
+      },
+      "bandwidth": {
+        "server_to_client_kbps_total": 423.48,
+        "server_to_client_kbps_per_client": 8.47,
+        "client_to_server_kbps_total": 0.27,
+        "login_burst_s2c_kbps_total": 1732.01,
+        "total_session_s2c_kbps_total": 1439.72,
+        "steady_rx_bytes": 529357,
+        "steady_tx_bytes": 340,
+        "login_rx_bytes": 7527424,
+        "login_tx_bytes": 3300,
+        "total_rx_bytes": 8056781,
+        "total_tx_bytes": 3640
+      },
+      "keepalives_replied": 100,
+      "teleports_confirmed": 50
+    },
+    {
+      "players": 100,
+      "edits": 0,
+      "status": "ok",
+      "startup_s": 0.101,
+      "state_gen": {
+        "requested": 0,
+        "written": 0,
+        "unique_chunks": 0
+      },
+      "loaded_state": {
+        "edits_ow": 0,
+        "edits_nether": 0,
+        "edits_end": 0
+      },
+      "login_phase_s": 66.975,
+      "steady_state_s": 10.0,
+      "server_exit_during_run": null,
+      "tick_ms": {
+        "p50": 492.822,
+        "p99": 1620.416,
+        "max": 1702.331,
+        "mean": 610.536,
+        "samples": 20,
+        "over_50ms": 20
+      },
+      "tick_ms_all": {
+        "p50": 516.019,
+        "p99": 16802.7,
+        "max": 17190.909,
+        "mean": 2346.835,
+        "samples": 33,
+        "over_50ms": 28
+      },
+      "memory_mb": {
+        "idle_rss_mb": 2.24,
+        "rss_mb": 174.6,
+        "rss_avg_mb": 174.55,
+        "hwm_peak_mb": 216.72
+      },
+      "login_ms": {
+        "p50": 65505.156,
+        "p99": 66861.139,
+        "max": 66883.369,
+        "mean": 65304.588,
+        "samples": 100,
+        "ok_count": 100,
+        "fail_count": 0
+      },
+      "join_game_ms": {
+        "p50": 155.242,
+        "p99": 1900.504,
+        "max": 1908.663,
+        "mean": 472.72,
+        "samples": 100
+      },
+      "chunks": {
+        "avg_initial_chunks_per_client": 25.0,
+        "total_chunks": 2500,
+        "steady_state_chunks": 0,
+        "chunks_per_sec": 32.48,
+        "login_chunks_per_sec": 37.33,
+        "avg_time_to_first_chunk_ms": 2290.81
+      },
+      "bandwidth": {
+        "server_to_client_kbps_total": 426.8,
+        "server_to_client_kbps_per_client": 4.27,
+        "client_to_server_kbps_total": 0.51,
+        "login_burst_s2c_kbps_total": 1862.61,
+        "total_session_s2c_kbps_total": 1676.08,
+        "steady_rx_bytes": 533503,
+        "steady_tx_bytes": 632,
+        "login_rx_bytes": 15593549,
+        "login_tx_bytes": 6600,
+        "total_rx_bytes": 16127052,
+        "total_tx_bytes": 7232
+      },
+      "keepalives_replied": 200,
+      "teleports_confirmed": 100
+    },
+    {
+      "players": 1,
+      "edits": 100000,
+      "status": "ok",
+      "startup_s": 0.108,
+      "state_gen": {
+        "requested": 100000,
+        "written": 100000,
+        "unique_chunks": 40007,
+        "file_bytes": 2040141
+      },
+      "loaded_state": {
+        "edits_ow": 100000,
+        "edits_nether": 0,
+        "edits_end": 0
+      },
+      "login_phase_s": 4.799,
+      "steady_state_s": 10.0,
+      "server_exit_during_run": null,
+      "tick_ms": {
+        "p50": 1.724,
+        "p99": 47.259,
+        "max": 54.189,
+        "mean": 3.27,
+        "samples": 216,
+        "over_50ms": 1
+      },
+      "tick_ms_all": {
+        "p50": 1.719,
+        "p99": 44.123,
+        "max": 54.189,
+        "mean": 3.107,
+        "samples": 276,
+        "over_50ms": 1
+      },
+      "memory_mb": {
+        "idle_rss_mb": 8.76,
+        "rss_mb": 18.96,
+        "rss_avg_mb": 18.57,
+        "hwm_peak_mb": 18.96
+      },
+      "login_ms": {
+        "p50": 4798.249,
+        "p99": 4798.249,
+        "max": 4798.249,
+        "mean": 4798.249,
+        "samples": 1,
+        "ok_count": 1,
+        "fail_count": 0
+      },
+      "join_game_ms": {
+        "p50": 3.946,
+        "p99": 3.946,
+        "max": 3.946,
+        "mean": 3.946,
+        "samples": 1
+      },
+      "chunks": {
+        "avg_initial_chunks_per_client": 25.0,
+        "total_chunks": 25,
+        "steady_state_chunks": 0,
+        "chunks_per_sec": 1.69,
+        "login_chunks_per_sec": 5.21,
+        "avg_time_to_first_chunk_ms": 392.26
+      },
+      "bandwidth": {
+        "server_to_client_kbps_total": 13.12,
+        "server_to_client_kbps_per_client": 13.12,
+        "client_to_server_kbps_total": 0.0,
+        "login_burst_s2c_kbps_total": 264.98,
+        "total_session_s2c_kbps_total": 94.79,
+        "steady_rx_bytes": 16396,
+        "steady_tx_bytes": 4,
+        "login_rx_bytes": 158957,
+        "login_tx_bytes": 66,
+        "total_rx_bytes": 175353,
+        "total_tx_bytes": 70
+      },
+      "keepalives_replied": 2,
+      "teleports_confirmed": 1
+    },
+    {
+      "players": 25,
+      "edits": 100000,
+      "status": "ok",
+      "startup_s": 0.101,
+      "state_gen": {
+        "requested": 100000,
+        "written": 100000,
+        "unique_chunks": 40007,
+        "file_bytes": 2040141
+      },
+      "loaded_state": {
+        "edits_ow": 100000,
+        "edits_nether": 0,
+        "edits_end": 0
+      },
+      "login_phase_s": 31.082,
+      "steady_state_s": 10.0,
+      "server_exit_during_run": null,
+      "tick_ms": {
+        "p50": 90.969,
+        "p99": 798.784,
+        "max": 1022.567,
+        "mean": 170.257,
+        "samples": 58,
+        "over_50ms": 38
+      },
+      "tick_ms_all": {
+        "p50": 202.743,
+        "p99": 3376.114,
+        "max": 3506.699,
+        "mean": 435.725,
+        "samples": 93,
+        "over_50ms": 69
+      },
+      "memory_mb": {
+        "idle_rss_mb": 8.9,
+        "rss_mb": 77.61,
+        "rss_avg_mb": 77.6,
+        "hwm_peak_mb": 82.71
+      },
+      "login_ms": {
+        "p50": 30489.955,
+        "p99": 30912.029,
+        "max": 30921.388,
+        "mean": 30452.887,
+        "samples": 25,
+        "ok_count": 25,
+        "fail_count": 0
+      },
+      "join_game_ms": {
+        "p50": 15.461,
+        "p99": 314.685,
+        "max": 316.177,
+        "mean": 65.281,
+        "samples": 25
+      },
+      "chunks": {
+        "avg_initial_chunks_per_client": 25.0,
+        "total_chunks": 625,
+        "steady_state_chunks": 0,
+        "chunks_per_sec": 15.21,
+        "login_chunks_per_sec": 20.11,
+        "avg_time_to_first_chunk_ms": 1388.09
+      },
+      "bandwidth": {
+        "server_to_client_kbps_total": 103.95,
+        "server_to_client_kbps_per_client": 4.16,
+        "client_to_server_kbps_total": 0.15,
+        "login_burst_s2c_kbps_total": 1024.61,
+        "total_session_s2c_kbps_total": 800.5,
+        "steady_rx_bytes": 129935,
+        "steady_tx_bytes": 184,
+        "login_rx_bytes": 3980831,
+        "login_tx_bytes": 1650,
+        "total_rx_bytes": 4110766,
+        "total_tx_bytes": 1834
+      },
+      "keepalives_replied": 50,
+      "teleports_confirmed": 25
+    },
+    {
+      "players": 50,
+      "edits": 100000,
+      "status": "ok",
+      "startup_s": 0.207,
+      "state_gen": {
+        "requested": 100000,
+        "written": 100000,
+        "unique_chunks": 40007,
+        "file_bytes": 2040141
+      },
+      "loaded_state": {
+        "edits_ow": 100000,
+        "edits_nether": 0,
+        "edits_end": 0
+      },
+      "login_phase_s": 50.823,
+      "steady_state_s": 10.0,
+      "server_exit_during_run": null,
+      "tick_ms": {
+        "p50": 87.721,
+        "p99": 315.567,
+        "max": 8868.324,
+        "mean": 183.998,
+        "samples": 104,
+        "over_50ms": 77
+      },
+      "tick_ms_all": {
+        "p50": 91.489,
+        "p99": 8570.671,
+        "max": 8868.324,
+        "mean": 501.18,
+        "samples": 121,
+        "over_50ms": 89
+      },
+      "memory_mb": {
+        "idle_rss_mb": 9.05,
+        "rss_mb": 128.27,
+        "rss_avg_mb": 128.26,
+        "hwm_peak_mb": 138.73
+      },
+      "login_ms": {
+        "p50": 49906.707,
+        "p99": 50716.404,
+        "max": 50723.236,
+        "mean": 49886.245,
+        "samples": 50,
+        "ok_count": 50,
+        "fail_count": 0
+      },
+      "join_game_ms": {
+        "p50": 15.193,
+        "p99": 687.668,
+        "max": 687.959,
+        "mean": 115.268,
+        "samples": 50
+      },
+      "chunks": {
+        "avg_initial_chunks_per_client": 25.0,
+        "total_chunks": 1250,
+        "steady_state_chunks": 0,
+        "chunks_per_sec": 20.55,
+        "login_chunks_per_sec": 24.59,
+        "avg_time_to_first_chunk_ms": 2850.86
+      },
+      "bandwidth": {
+        "server_to_client_kbps_total": 420.64,
+        "server_to_client_kbps_per_client": 8.41,
+        "client_to_server_kbps_total": 0.25,
+        "login_burst_s2c_kbps_total": 1262.33,
+        "total_session_s2c_kbps_total": 1123.94,
+        "steady_rx_bytes": 525804,
+        "steady_tx_bytes": 316,
+        "login_rx_bytes": 8019466,
+        "login_tx_bytes": 3300,
+        "total_rx_bytes": 8545270,
+        "total_tx_bytes": 3616
+      },
+      "keepalives_replied": 100,
+      "teleports_confirmed": 50
+    },
+    {
+      "players": 100,
+      "edits": 100000,
+      "status": "ok",
+      "startup_s": 0.101,
+      "state_gen": {
+        "requested": 100000,
+        "written": 100000,
+        "unique_chunks": 40007,
+        "file_bytes": 2040141
+      },
+      "loaded_state": {
+        "edits_ow": 100000,
+        "edits_nether": 0,
+        "edits_end": 0
+      },
+      "login_phase_s": 75.588,
+      "steady_state_s": 10.0,
+      "server_exit_during_run": null,
+      "tick_ms": {
+        "p50": 248.534,
+        "p99": 7770.313,
+        "max": 12817.016,
+        "mean": 562.182,
+        "samples": 42,
+        "over_50ms": 42
+      },
+      "tick_ms_all": {
+        "p50": 216.055,
+        "p99": 31149.41,
+        "max": 33889.015,
+        "mean": 1730.825,
+        "samples": 50,
+        "over_50ms": 46
+      },
+      "memory_mb": {
+        "idle_rss_mb": 8.96,
+        "rss_mb": 191.99,
+        "rss_avg_mb": 192.25,
+        "hwm_peak_mb": 230.6
+      },
+      "login_ms": {
+        "p50": 73898.218,
+        "p99": 75287.713,
+        "max": 75324.274,
+        "mean": 73720.934,
+        "samples": 100,
+        "ok_count": 100,
+        "fail_count": 0
+      },
+      "join_game_ms": {
+        "p50": 132.66,
+        "p99": 2287.236,
+        "max": 2293.284,
+        "mean": 371.982,
+        "samples": 100
+      },
+      "chunks": {
+        "avg_initial_chunks_per_client": 25.0,
+        "total_chunks": 2500,
+        "steady_state_chunks": 0,
+        "chunks_per_sec": 29.21,
+        "login_chunks_per_sec": 33.07,
+        "avg_time_to_first_chunk_ms": 1377.26
+      },
+      "bandwidth": {
+        "server_to_client_kbps_total": 580.28,
+        "server_to_client_kbps_per_client": 5.8,
+        "client_to_server_kbps_total": 0.53,
+        "login_burst_s2c_kbps_total": 1751.6,
+        "total_session_s2c_kbps_total": 1614.74,
+        "steady_rx_bytes": 725362,
+        "steady_tx_bytes": 668,
+        "login_rx_bytes": 16549992,
+        "login_tx_bytes": 6600,
+        "total_rx_bytes": 17275354,
+        "total_tx_bytes": 7268
+      },
+      "keepalives_replied": 200,
+      "teleports_confirmed": 100
+    }
+  ]
+}
