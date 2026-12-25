@@ -1,62 +1,12 @@
-# PR #62 — agent/06-config : server.properties (passe corrigée après verdict Helium NO-MERGE)
+# 02-physics v2 — Briquet sur TNT sans feu parasite (RC-20)
 
-## Ce qui est fait
+## Changement
+`src/main.rt`, branche briquet (item 259) : si le bloc visé est de la TNT (id 46), on amorce (mèche 80 ticks via `mech_bridge` mode 5, inchangé) **sans** poser de bloc de feu (51) au-dessus et sans tenter d'allumer un portail. Vanilla 1.8.9 amorce sans poser de feu (rapport 02-physics §4, bug de fidélité identifié).
 
-Clés `server.properties` réellement câblées au runtime (aucun champ mort) :
+## Risque
+Faible : une condition ajoutée, comportement inchangé pour tout autre bloc visé.
 
-- `white-list` et `gamemode` : **priorité à la config**. Si la clé est présente
-  dans `server.properties` (et valide pour `gamemode`), `load_state()` ne
-  l'écrase plus avec l'état persisté (`AWL`/`WL`/`DGM` ignorés dans ce cas,
-  via les flags `props_has_white_list` / `props_has_gamemode`). Si la clé est
-  absente du fichier, l'état persisté continue de s'appliquer comme avant.
-  Scénario du verdict corrigé : état `AWL 0` + `white-list=true` + restart =
-  whitelist active.
-- `whitelist.txt` (un pseudo par ligne, `#` = commentaire) est fusionné dans
-  la whitelist au boot, sans doublon insensible à la casse. Il n'active pas
-  la whitelist à lui seul.
-- `enable-command-block` (défaut vanilla `false`) : câblé dans
-  `admin_cmdblock_execute` (retour immédiat si désactivé) et dans le
-  broadcast périodique `say` des command blocks du tick. Aligné dans
-  `src/v24_entities_proto.rt` (défaut `false`, même parsing).
-- `spawn-monsters` (défaut `true`) : gate sur le spawn hostile nocturne du
-  tick (en plus de la gamerule `doMobSpawning`).
-- `allow-nether` (défaut `true`) : `false` rend le portail du Nether inerte
-  (aucun voyage via bloc portail 90, dans les deux sens). La commande admin
-  `/nether` n'est pas gatée (cheat op).
-- Parsing booléen vanilla partout (`config_bool`) : seul `true` insensible à
-  la casse vaut `true` (`True`/`TRUE` OK ; `False`/`0`/`no` = `false`).
-  Appliqué aussi aux clés préexistantes `pvp`, `hardcore`, `online-mode` et
-  au parseur `v24_entities_proto.rt`.
-- `gamemode` : noms vanilla (`survival`/`creative`/`adventure`/`spectator`)
-  et entiers, via `parse_gamemode` existant ; valeur invalide = ignorée avec
-  log, valeur courante préservée.
-- `difficulty` : noms ou entiers 0-3 ; valeur invalide = ignorée avec log,
-  difficulté courante préservée (plus d'écrasement silencieux vers `1`).
-
-## Ce qui n'est PAS fait (documenté, pas de faux vert)
-
-- Clés vanilla **non implémentées**, retirées de la PR (champs morts de la
-  première version supprimés, clés ignorées au parsing) : `allow-flight`,
-  `spawn-protection`, `max-build-height`, `spawn-npcs`,
-  `generate-structures`, `network-compression-threshold` (reste codé en dur
-  à 256), `op-permission-level`, `level-name`, `force-gamemode`,
-  `player-idle-timeout`. Aucune ne doit être présentée comme fonctionnelle.
-- Défaut `default_gamemode` inchangé à `1` (créatif) alors que vanilla 1.8.9
-  est `0` (survie) : choix historique du serveur et de ses tests, documenté
-  ici plutôt que changé en douce dans cette PR. `gamemode=survival` dans
-  `server.properties` donne bien la survie.
-- `FEATURES.md` non modifié : aucun nouveau vert. La ligne
-  `server.properties` ✅ préexistante reste à requalifier dans une passe
-  dédiée si on veut refléter les clés non implémentées ci-dessus.
-
-## Preuves
-
-- **Aucune preuve live, aucun build** : `cargo-rattle` n'est pas disponible
-  dans l'environnement de correction. Vérification statique seulement
-  (relecture du diff complet, grep des champs morts = 0 référence restante
-  dans `src/main.rt`).
-- À valider avant merge : `cargo-rattle build --release`, puis tests live
-  `white-list=true` après restart avec état `AWL 0`, `gamemode=survival`,
-  `difficulty=hard`, `difficulty=invalid` (préserve), `enable-command-block`
-  absent/`false` (command block inerte) puis `true`, `spawn-monsters=false`,
-  `allow-nether=false`.
+## Provenance / honnêteté
+- Agent Mistral (mistral-5-nano) lancé comme prévu, mais quota hebdomadaire Vibe épuisé (reset 2027-01-01 11:52 UTC) : aucun changement produit. Correctif minimal fait manuellement en fallback, d'après le rapport d'agent du sujet.
+- **Non compilé, non testé en live** : pas de toolchain Rattle (`cargo-rattle`) dans l'environnement. Preuve = relecture du diff + rapport source. À valider par build + test live avant merge.
+- `FEATURES.md` inchangé : aucun vert revendiqué (zéro faux vert).
