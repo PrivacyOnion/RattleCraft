@@ -9191,8 +9191,8 @@ fn send_dimension(tx: &Arc<Mutex<TcpStream>>, world: &World, eid: i32, dim: i32,
     payload.extend_from_slice(&0.1f32.to_be_bytes());
     let _ = send_packet(tx, true, 0x39, &payload);
     sent_chunks.clear();
-    let ccx = (x as i32).div_euclid(16);
-    let ccz = (z as i32).div_euclid(16);
+    let ccx = (x.floor() as i32).div_euclid(16);
+    let ccz = (z.floor() as i32).div_euclid(16);
     let vd = { let g = world.lock(); g.view_distance.clamp(2, 7) };
     for cx in (ccx - vd)..=(ccx + vd) {
         for cz in (ccz - vd)..=(ccz + vd) {
@@ -23243,8 +23243,8 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                             px = 8.5; pz = 8.5;
                             py = (overworld_height(8, 8) + 1) as f64;
                         }
-                        pcx = (px as i32).div_euclid(16);
-                        pcz = (pz as i32).div_euclid(16);
+                        pcx = (px.floor() as i32).div_euclid(16);
+                        pcz = (pz.floor() as i32).div_euclid(16);
                         portal_cool = 4;
                         send_dimension(&tx, &world, eid, pdim, px, py, pz, pyaw, ppitch, gamemode, &mut sent_chunks);
                     } else if cmd == "/summon" {
@@ -24044,8 +24044,11 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                     }
                     // Portail nether (liaison dynamique v20) / end
                     if portal_cool > 0 { portal_cool -= 1; }
-                    let feet = block_at_dim(&world, pdim, px as i32, py as i32, pz as i32);
-                    let feet2 = block_at_dim(&world, pdim, px as i32, py as i32 + 1, pz as i32);
+                    let bx = px.floor() as i32;
+                    let by = py.floor() as i32;
+                    let bz = pz.floor() as i32;
+                    let feet = block_at_dim(&world, pdim, bx, by, bz);
+                    let feet2 = block_at_dim(&world, pdim, bx, by + 1, bz);
                     let in_portal = if feet >> 4 == 90 { Some(feet & 15) } else if feet2 >> 4 == 90 { Some(feet2 & 15) } else { None };
                     if let Some(src_meta) = in_portal {
                         if pdim != 1 && portal_cool == 0 {
@@ -24055,18 +24058,18 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                                 portal_charge = 0;
                                 let (target, nx, ny, nz) = v20_portal_travel(&world, pdim, px, py, pz, src_meta);
                                 pdim = target; px = nx; py = ny; pz = nz;
-                                pcx = (px as i32).div_euclid(16); pcz = (pz as i32).div_euclid(16);
+                                pcx = (px.floor() as i32).div_euclid(16); pcz = (pz.floor() as i32).div_euclid(16);
                                 portal_cool = V20_PORTAL_COOL;
                                 send_dimension(&tx, &world, eid, pdim, px, py, pz, pyaw, ppitch, gamemode, &mut sent_chunks);
                             }
                         }
                     } else {
                         portal_charge = 0;
-                        if feet >> 4 == 119 && pdim == 0 && portal_cool == 0 {
+                        if (feet >> 4 == 119 || feet2 >> 4 == 119) && pdim == 0 && portal_cool == 0 {
                             pdim = 1; px = 0.5; py = 70.0; pz = 20.5; pcx = 0; pcz = 1;
                             portal_cool = V20_PORTAL_COOL;
                             send_dimension(&tx, &world, eid, pdim, px, py, pz, pyaw, ppitch, gamemode, &mut sent_chunks);
-                        } else if feet >> 4 == 119 && pdim == 1 && portal_cool == 0 {
+                        } else if (feet >> 4 == 119 || feet2 >> 4 == 119) && pdim == 1 && portal_cool == 0 {
                             let seen = { let g = world.lock(); g.seen_credits.iter().any(|n| n == &name) };
                             if !seen {
                                 let _ = send_packet(&tx, true, 0x2B, &v20_credits_payload());
@@ -24074,14 +24077,14 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                             }
                             let spawn = { let g = world.lock(); g.world_spawn };
                             pdim = 0; px = spawn.0 as f64 + 0.5; py = spawn.1 as f64; pz = spawn.2 as f64 + 0.5;
-                            pcx = (px as i32).div_euclid(16); pcz = (pz as i32).div_euclid(16);
+                            pcx = (px.floor() as i32).div_euclid(16); pcz = (pz.floor() as i32).div_euclid(16);
                             portal_cool = V20_PORTAL_COOL;
                             send_dimension(&tx, &world, eid, pdim, px, py, pz, pyaw, ppitch, gamemode, &mut sent_chunks);
                         }
                     }
                     // Streaming de chunks
-                    let ncx = (px as i32).div_euclid(16);
-                    let ncz = (pz as i32).div_euclid(16);
+                    let ncx = (px.floor() as i32).div_euclid(16);
+                    let ncz = (pz.floor() as i32).div_euclid(16);
                     if ncx != pcx || ncz != pcz {
                         pcx = ncx;
                         pcz = ncz;
