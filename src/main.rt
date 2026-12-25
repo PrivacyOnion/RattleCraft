@@ -1553,6 +1553,7 @@ struct Shared {
     chunk_versions: HashMap<(i32, i32, i32), u64>,
     chunk_cache_hits: u64,
     chunk_cache_misses: u64,
+    biome_chunk_cache: HashMap<(i32, i32), Arc<GlBiomeMap>>,
     // v16 server.properties
     motd: String,
     max_players: i32,
@@ -4222,7 +4223,7 @@ fn set_block_dim(world: &World, dim: i32, x: i32, y: i32, z: i32, state: u16) {
         mech_schedule_typed(world, 2, 2, x, y, z, dim);
     } else if id == 51 {
         mech_schedule_typed(world, 30, 3, x, y, z, dim);
-    } else if id == 59 || id == 6 || id == 60 {
+    } else if id == 6 || id == 60 {
         schedule(world, 100, x, y, z, dim);
     }
     if id == 55 || id == 69 || id == 70 || id == 72 || id == 75 || id == 76 || id == 77
@@ -4900,11 +4901,6 @@ fn physics_step(world: &World, dim: i32, x: i32, y: i32, z: i32) {
         mech_bridge(world, dim, x, y, z, 1, 3);
     } else if id == 77 || id == 143 {
         set_block_dim(world, dim, x, y, z, state & !8);
-    } else if id == 59 {
-        if meta < 7 {
-            set_block_dim(world, dim, x, y, z, (59 << 4) | (meta + 1));
-            schedule(world, 100, x, y, z, dim);
-        }
     } else if id == 6 {
         // Pousse en arbre
         set_block_dim(world, dim, x, y, z, 17 << 4);
@@ -8195,138 +8191,233 @@ fn v17_water_adjacent(world: &World, dim: i32, x: i32, y: i32, z: i32) -> bool {
     }
     false
 }
-fn v17_random_tick(world: &World, counter: u64) {
-    let speed: i32 = {
+fn v17_is_random_tickable(id: u16, dim: i32, weather: i32) -> bool {
+    match id {
+        59 | 141 | 142 | 104 | 105 | 115 | 127 | 83 | 81 | 60 | 2 | 110 | 18 | 161 | 6 => true,
+        78 | 79 | 8 | 9 => dim == 0,
+        0 => dim == 0 && weather > 0,
+        _ => false,
+    }
+}
+
+fn v17_chunk_base_section_mask(dim: i32, cx: i32, cz: i32, is_flat: bool, weather: i32) -> u16 {
+    if dim != 0 {
+        // Natural Nether/End terrain contains no random-tickable blocks in v17_random_tick;
+        // edited sections are always included via section_masks.
+        return 0u16;
+    }
+    if is_flat {
+        // Flat world surface is y=63 (section 3); include section 4 when snow can deposit.
+        return if weather > 0 { 0x0018u16 } else { 0x0008u16 };
+    }
+    // Conservative surface band from 4 corners + center (y=63 water/ice always kept).
+    let bx = cx * 16;
+    let bz = cz * 16;
+    let h0 = overworld_height(bx, bz);
+    let h1 = overworld_height(bx + 15, bz);
+    let h2 = overworld_height(bx, bz + 15);
+    let h3 = overworld_height(bx + 15, bz + 15);
+    let hc = overworld_height(bx + 8, bz + 8);
+    let mut min_h = h0.min(h1).min(h2).min(h3).min(hc) - 8;
+    let mut max_h = h0.max(h1).max(h2).max(h3).max(hc) + 20;
+    if min_h < 0 { min_h = 0; }
+    if max_h > 127 { max_h = 127; }
+    let s_lo = min_h / 16;
+    let s_hi = max_h / 16;
+    let mut mask: u16 = 0x0008u16; // section 3 covers y=63 ocean/river surface
+    let mut sy = s_lo;
+    while sy <= s_hi {
+        mask |= 1u16 << (sy as u16);
+        sy += 1;
+    }
+    mask
+}
+
+fn block_at_dim_bmap(world: &World, dim: i32, x: i32, y: i32, z: i32,
+                     bmap: Option<&GlBiomeMap>) -> u16 {
+    let edited = {
         let g = world.lock();
-        match g.gamerules.get("randomTickSpeed") {
+        match edits_ref(&g, dim).get(&(x, y, z)) { Some(v) => Some(*v), None => None }
+    };
+    match edited { Some(v) => v, None => generated_block_dim_map(dim, x, y, z, bmap) }
+}
+
+fn v17_random_tick(world: &World, counter: u64) {
+    // Vanilla 1.8.9 random block ticking:
+    // - Deduplicate active chunks (dim, cx, cz) across all online players within view distance.
+    // - Sample `randomTickSpeed` uniformly random blocks (1/4096 each) per non-empty 16x16x16 section.
+    let (speed, vd, time, weather, players): (i32, i32, i64, i32, Vec<(f64, f64, f64, i32)>) = {
+        let g = world.lock();
+        let sp = match g.gamerules.get("randomTickSpeed") {
             Some(v) => v.parse::<i32>().unwrap_or(3).clamp(0, 1000),
             None => 3,
-        }
+        };
+        let vd = g.view_distance.clamp(2, 7);
+        let pl = g.players.iter().map(|p| (p.x, p.y, p.z, p.dim)).collect();
+        (sp, vd, g.time, g.weather, pl)
     };
-    if speed <= 0 { return; }
-    let players: Vec<(f64, f64, f64, i32)> = {
-        let g = world.lock();
-        g.players.iter().map(|p| (p.x, p.y, p.z, p.dim)).collect()
-    };
-    let (time, weather) = { let g = world.lock(); (g.time, g.weather) };
+    if speed <= 0 || players.is_empty() { return; }
     let day = (time % 24000) < 12000;
-    for (pi, (px, py, pz, dim)) in players.iter().enumerate() {
-        for s in 0..speed {
-            let h = hash2i(counter as i32, (pi as i32) * 131 + s * 17,
-                          0x17A11CE);
-            let x = block_coord(*px) + ((h % 33) as i32) - 16;
-            let z = block_coord(*pz) + (((h >> 8) % 33) as i32) - 16;
-            let y = block_coord(*py) + (((h >> 16) % 17) as i32) - 8;
-            if y < 1 || y > 254 { continue; }
-            let state = block_at_dim(world, *dim, x, y, z);
-            {
-                let mut rng = (hash2i(counter as i32, x ^ z, y as u64) as u64) ^ 12648430u64;
-                if matches!(state>>4, 59|141|142|104|105|115|127|83|81|60|2|110|18|161|6) && v19_crop_random_tick(world, *dim, x, y, z, state, day, weather > 0, &mut rng) { continue; }
+    let is_flat = matches!(WORLD_TYPE.get(), Some(1));
+
+    // Unique active chunks (never tick a chunk twice when players share it).
+    let mut active_set: HashSet<(i32, i32, i32)> = HashSet::new();
+    let mut active_dims: HashSet<i32> = HashSet::new();
+    for (px, _py, pz, dim) in players.iter() {
+        let pcx = chunk_coord(*px);
+        let pcz = chunk_coord(*pz);
+        active_dims.insert(*dim);
+        for dz in -vd..=vd {
+            for dx in -vd..=vd {
+                active_set.insert((*dim, pcx + dx, pcz + dz));
             }
-            let id = state >> 4;
-            let meta = state & 15;
-            match id {
-                83 | 81 => {
-                    // Canne/cactus: pousse jusqu'a 3 de haut si support.
-                    let below = block_at_dim(world, *dim, x, y - 1, z) >> 4;
-                    let above = block_at_dim(world, *dim, x, y + 1, z);
-                    if above == 0 && (below == id || below == 12 || below == 2 || below == 3)
-                        && block_at_dim(world, *dim, x, y - 2, z) >> 4 != id {
-                        set_block_dim(world, *dim, x, y + 1, z, id << 4);
+        }
+    }
+    let mut active: Vec<(i32, i32, i32)> = active_set.iter().copied().collect();
+    active.sort();
+
+    // Snapshot edits belonging to active chunks and mark non-empty edited sections once per tick.
+    let mut section_masks: HashMap<(i32, i32, i32), u16> = HashMap::new();
+    let mut local_edits: HashMap<(i32, i32, i32, i32), u16> = HashMap::new();
+    let mut chunk_bmaps: HashMap<(i32, i32), Arc<GlBiomeMap>> = HashMap::new();
+    let mut missing_bmaps: Vec<(i32, i32)> = Vec::new();
+    {
+        let g = world.lock();
+        for dim_ref in active_dims.iter() {
+            let dim = *dim_ref;
+            for ((ex, ey, ez), st) in edits_ref(&g, dim).iter() {
+                if *ey < 0 || *ey > 255 { continue; }
+                let cx = ex.div_euclid(16);
+                let cz = ez.div_euclid(16);
+                let key = (dim, cx, cz);
+                if active_set.contains(&key) {
+                    local_edits.insert((dim, *ex, *ey, *ez), *st);
+                    if *st != 0 {
+                        let bit = 1u16 << (ey.div_euclid(16) as u16);
+                        let cur = section_masks.get(&key).copied().unwrap_or(0u16);
+                        section_masks.insert(key, cur | bit);
                     }
                 }
-                115 => {
-                    if meta < 3 && block_at_dim(world, *dim, x, y - 1, z) >> 4 == 88 {
-                        set_block_dim(world, *dim, x, y, z, (115 << 4) | (meta + 1));
+            }
+        }
+        for (dim_ref, cx_ref, cz_ref) in active.iter() {
+            if *dim_ref == 0 {
+                let ck = (*cx_ref, *cz_ref);
+                match g.biome_chunk_cache.get(&ck) {
+                    Some(m) => { chunk_bmaps.insert(ck, Arc::clone(m)); }
+                    None => { missing_bmaps.push(ck); }
+                }
+            }
+        }
+    }
+    // Build any missing halo-4 biome maps outside the world lock, then cache them (bounded 1024).
+    if !missing_bmaps.is_empty() {
+        let mut built: Vec<((i32, i32), Arc<GlBiomeMap>)> = Vec::new();
+        for ck_ref in missing_bmaps.iter() {
+            let ck = *ck_ref;
+            let bm = Arc::new(gl_biome_map_halo(ck.0, ck.1, 4));
+            chunk_bmaps.insert(ck, Arc::clone(&bm));
+            built.push((ck, bm));
+        }
+        let mut g = world.lock();
+        if g.biome_chunk_cache.len() + built.len() > 1024 {
+            g.biome_chunk_cache.clear();
+        }
+        for (ck, bm) in built.iter() {
+            g.biome_chunk_cache.insert(*ck, Arc::clone(bm));
+        }
+    }
+
+    let mut tick_rng: u64 = hash2i(counter as i32, active.len() as i32, 0x17A11CE)
+        ^ 0x9E3779B97F4A7C15u64;
+
+    for (dim_ref, cx_ref, cz_ref) in active.iter() {
+        let dim = *dim_ref;
+        let cx = *cx_ref;
+        let cz = *cz_ref;
+        let edit_mask = section_masks.get(&(dim, cx, cz)).copied().unwrap_or(0u16);
+        let base_mask = v17_chunk_base_section_mask(dim, cx, cz, is_flat, weather);
+        let mask = edit_mask | base_mask;
+        if mask == 0u16 { continue; }
+        let bmap_arc: Option<Arc<GlBiomeMap>> = if dim == 0 {
+            chunk_bmaps.get(&(cx, cz)).map(|m| Arc::clone(m))
+        } else {
+            None
+        };
+        let bmap_opt: Option<&GlBiomeMap> = match bmap_arc {
+            Some(ref m) => Some(&**m),
+            None => None,
+        };
+        let base_x = cx * 16;
+        let base_z = cz * 16;
+        for sy in 0..16i32 {
+            let sy_bit = 1u16 << (sy as u16);
+            if (mask & sy_bit) == 0u16 { continue; }
+            let base_y = sy * 16;
+            for _s in 0..speed {
+                let r = v19_rng_next(&mut tick_rng);
+                let x = base_x + ((r & 15) as i32);
+                let y = base_y + (((r >> 4) & 15) as i32);
+                let z = base_z + (((r >> 8) & 15) as i32);
+                if y < 1 || y > 254 { continue; }
+                let cand = match local_edits.get(&(dim, x, y, z)) {
+                    Some(st) => *st,
+                    None => {
+                        if dim != 0 || y > 127 { continue; }
+                        let h = if is_flat { 63 } else { overworld_height(x, z) };
+                        if y != 63 && (y < h - 1 || y > h + 14) { continue; }
+                        generated_block_map(x, y, z, bmap_opt)
+                    }
+                };
+                if !v17_is_random_tickable(cand >> 4, dim, weather) { continue; }
+                // Re-read live state in case an earlier sample in this tick edited (x, y, z).
+                let state = block_at_dim_bmap(world, dim, x, y, z, bmap_opt);
+                let id = state >> 4;
+                if !v17_is_random_tickable(id, dim, weather) { continue; }
+                {
+                    let mut rng = (r >> 12) ^ 0xC2B2AE3D27D4EB4Fu64;
+                    if matches!(id, 59|141|142|104|105|115|127|83|81|60|2|110|18|161|6)
+                        && v19_crop_random_tick(world, dim, x, y, z, state, day, weather > 0, &mut rng, bmap_opt) {
+                        continue;
                     }
                 }
-                104 | 105 => {
-                    if meta < 7 {
-                        set_block_dim(world, *dim, x, y, z, (id << 4) | (meta + 1));
-                    } else {
-                        let fruit = if id == 104 { 86u16 } else { 103u16 };
-                        for (dx, dz) in [(1i32,0i32),(-1,0),(0,1),(0,-1)].iter() {
-                            if block_at_dim(world, *dim, x + dx, y, z + dz) == 0
-                                && block_at_dim(world, *dim, x + dx, y - 1, z + dz) >> 4 == 60 {
-                                set_block_dim(world, *dim, x + dx, y, z + dz, fruit << 4);
-                                break;
+                let meta = state & 15;
+                let biome_cold = match bmap_opt {
+                    Some(bm) => biome_is_cold(bm.get(x, z)),
+                    None => biome_is_cold(gl_biome_at(x, z)),
+                };
+                match id {
+                    78 => {
+                        if day && dim == 0 && !biome_cold {
+                            set_block_dim(world, dim, x, y, z, 0);
+                        } else if weather > 0 && dim == 0 && biome_cold && meta < 7 {
+                            let nm = v25_world_bridge::weather_snow_accumulate(meta as u8, 7);
+                            set_block_dim(world, dim, x, y, z, (78 << 4) | (nm as u16));
+                        }
+                    }
+                    79 => {
+                        if day && dim == 0 && !biome_cold {
+                            set_block_dim(world, dim, x, y, z, 9 << 4);
+                        }
+                    }
+                    8 | 9 => {
+                        // Gel: source d'eau de surface, biome froid, ciel.
+                        if dim == 0 && meta == 0 && biome_cold
+                            && block_at_dim_bmap(world, dim, x, y + 1, z, bmap_opt) == 0 {
+                            set_block_dim(world, dim, x, y, z, 79 << 4);
+                        }
+                    }
+                    0 => {
+                        // Neige qui se depose: pluie + biome froid + support.
+                        if weather > 0 && dim == 0 && biome_cold {
+                            let below = block_at_dim_bmap(world, dim, x, y - 1, z, bmap_opt) >> 4;
+                            if v17_is_opaque(below) {
+                                set_block_dim(world, dim, x, y, z, 78 << 4);
                             }
                         }
                     }
+                    _ => {}
                 }
-                60 => {
-                    // Terre labouree: hydratee pres de l'eau (meta 7),
-                    // sinon seche puis redevient terre.
-                    if v17_water_adjacent(world, *dim, x, y, z) {
-                        if meta != 7 { set_block_dim(world, *dim, x, y, z, (60 << 4) | 7); }
-                    } else if meta > 0 {
-                        set_block_dim(world, *dim, x, y, z, (60 << 4) | (meta - 1));
-                    } else if block_at_dim(world, *dim, x, y + 1, z) >> 4 != 59 {
-                        set_block_dim(world, *dim, x, y, z, 3 << 4);
-                    }
-                }
-                2 | 110 => {
-                    // Herbe/mycellium: propagation vers terre voisine
-                    // eclairee (approximation jour), meurt sous opaque.
-                    let above = block_at_dim(world, *dim, x, y + 1, z) >> 4;
-                    if v17_is_opaque(above) {
-                        set_block_dim(world, *dim, x, y, z, 3 << 4);
-                    } else if day {
-                        let dx = ((h >> 24) % 3) as i32 - 1;
-                        let dz = ((h >> 28) % 3) as i32 - 1;
-                        let dy = ((h >> 32) % 3) as i32 - 1;
-                        if block_at_dim(world, *dim, x + dx, y + dy, z + dz) >> 4 == 3
-                            && !v17_is_opaque(block_at_dim(world, *dim, x + dx, y + dy + 1, z + dz) >> 4) {
-                            set_block_dim(world, *dim, x + dx, y + dy, z + dz, id << 4);
-                        }
-                    }
-                }
-                18 | 161 => {
-                    // Feuilles sans tronc proche (rayon 4, echantillon
-                    // axes): disparition + pousse/pomme rares.
-                    let mut log_near = false;
-                    for d in -4..=4i32 {
-                        for (lx, ly, lz) in [(x+d,y,z),(x,y+d,z),(x,y,z+d)].iter() {
-                            let lid = block_at_dim(world, *dim, *lx, *ly, *lz) >> 4;
-                            if lid == 17 || lid == 162 { log_near = true; }
-                        }
-                    }
-                    if !log_near && meta & 4 == 0 {
-                        set_block_dim(world, *dim, x, y, z, 0);
-                        if h % 20 == 0 { spawn_drop(world, 6, x, y, z, *dim); }
-                        else if h % 200 == 0 { spawn_drop(world, 260, x, y, z, *dim); }
-                    }
-                }
-                78 => {
-                    if day && *dim == 0 && !biome_is_cold(gl_biome_at(x, z)) {
-                        set_block_dim(world, *dim, x, y, z, 0);
-                    } else if weather > 0 && *dim == 0 && biome_is_cold(gl_biome_at(x, z)) && meta < 7 {
-                        let nm = v25_world_bridge::weather_snow_accumulate(meta as u8, 7);
-                        set_block_dim(world, *dim, x, y, z, (78 << 4) | (nm as u16));
-                    }
-                }
-                79 => {
-                    if day && *dim == 0 && !biome_is_cold(gl_biome_at(x, z)) {
-                        set_block_dim(world, *dim, x, y, z, 9 << 4);
-                    }
-                }
-                8 | 9 => {
-                    // Gel: source d'eau de surface, biome froid, ciel.
-                    if *dim == 0 && meta == 0 && biome_is_cold(gl_biome_at(x, z))
-                        && block_at_dim(world, *dim, x, y + 1, z) == 0 {
-                        set_block_dim(world, *dim, x, y, z, 79 << 4);
-                    }
-                }
-                0 => {
-                    // Neige qui se depose: pluie + biome froid + support.
-                    if weather > 0 && *dim == 0 && biome_is_cold(gl_biome_at(x, z)) {
-                        let below = block_at_dim(world, *dim, x, y - 1, z) >> 4;
-                        if v17_is_opaque(below) {
-                            set_block_dim(world, *dim, x, y, z, 78 << 4);
-                        }
-                    }
-                }
-                _ => {}
             }
         }
     }
@@ -27529,6 +27620,7 @@ fn main() {
         loaded_mobs: false, chunk_cache: HashMap::new(),
         chunk_versions: HashMap::new(), chunk_cache_hits: 0,
         chunk_cache_misses: 0,
+        biome_chunk_cache: HashMap::new(),
         motd: "AURA-Rattle v26 (Rattle Foundation)".to_string(),
         max_players: 20, favicon_b64: String::new(),
         ender_chests: HashMap::new(), resource_pack_url: String::new(),
@@ -27868,22 +27960,43 @@ fn v19_cocoa_meta(face: u8) -> i32 {
 //    conditionnelle a lumiere >= 9 reste exacte.
 // ---------------------------------------------------------------------
 fn v19_light_at(world: &World, dim: i32, x: i32, y: i32, z: i32,
-                day: bool) -> i32 {
+                day: bool, bmap: Option<&GlBiomeMap>) -> i32 {
     let mut best: i32 = 0;
     if dim == 0 {
         let mut open = true;
+        let max_gen = if y < 127 {
+            let h = if matches!(WORLD_TYPE.get(), Some(1)) { 63 } else { overworld_height(x, z) };
+            let cap = h + 14;
+            if cap > 127 { 127 } else if cap < y { y } else { cap }
+        } else {
+            y
+        };
         let mut yy = y + 1;
-        while yy < 256 {
-            let id = block_at_dim(world, dim, x, yy, z) >> 4;
+        while yy <= max_gen {
+            let id = block_at_dim_bmap(world, dim, x, yy, z, bmap) >> 4;
             if v17_is_opaque(id) { open = false; break; }
             yy += 1;
         }
-        if open { best = if day { 15 } else { 4 }; }
+        if open && max_gen < 255 {
+            let g = world.lock();
+            let ed = edits_ref(&g, dim);
+            let mut ey = max_gen + 1;
+            while ey < 256 {
+                if let Some(st) = ed.get(&(x, ey, z)) {
+                    if v17_is_opaque(*st >> 4) { open = false; break; }
+                }
+                ey += 1;
+            }
+        }
+        if open {
+            if day { return 15; }
+            best = 4;
+        }
     }
     for dx in -2..=2i32 {
         for dy in -2..=2i32 {
             for dz in -2..=2i32 {
-                let id = block_at_dim(world, dim, x + dx, y + dy, z + dz) >> 4;
+                let id = block_at_dim_bmap(world, dim, x + dx, y + dy, z + dz, bmap) >> 4;
                 let e = light_emission(id) as i32;
                 if e > 0 {
                     let d = dx.abs() + dy.abs() + dz.abs();
@@ -27895,15 +28008,15 @@ fn v19_light_at(world: &World, dim: i32, x: i32, y: i32, z: i32,
     best
 }
 fn v19_neighborhood(world: &World, dim: i32, x: i32, y: i32, z: i32,
-                    block: u16) -> ([i32; 9], [bool; 9]) {
+                    block: u16, bmap: Option<&GlBiomeMap>) -> ([i32; 9], [bool; 9]) {
     let mut moisture: [i32; 9] = [-1; 9];
     let mut same: [bool; 9] = [false; 9];
     let mut i = 0usize;
     for dz in -1..=1i32 {
         for dx in -1..=1i32 {
-            let below = block_at_dim(world, dim, x + dx, y - 1, z + dz);
+            let below = block_at_dim_bmap(world, dim, x + dx, y - 1, z + dz, bmap);
             if below >> 4 == 60 { moisture[i] = (below & 15) as i32; }
-            if i != 4 && block_at_dim(world, dim, x + dx, y, z + dz) >> 4 == block {
+            if i != 4 && block_at_dim_bmap(world, dim, x + dx, y, z + dz, bmap) >> 4 == block {
                 same[i] = true;
             }
             i += 1;
@@ -27917,16 +28030,16 @@ fn v19_neighborhood(world: &World, dim: i32, x: i32, y: i32, z: i32,
 }
 fn v19_crop_random_tick(world: &World, dim: i32, x: i32, y: i32, z: i32,
                         state: u16, day: bool, raining: bool,
-                        rng: &mut u64) -> bool {
+                        rng: &mut u64, bmap: Option<&GlBiomeMap>) -> bool {
     let id = state >> 4;
     let meta = state & 15;
     match id {
         59 | 141 | 142 | 104 | 105 => {
             let age = meta as i32;
             if age < 7 {
-                if v19_light_at(world, dim, x, y, z, day) >= 9 {
+                if v19_light_at(world, dim, x, y, z, day, bmap) >= 9 {
                     let (moisture, same) =
-                        v19_neighborhood(world, dim, x, y, z, id);
+                        v19_neighborhood(world, dim, x, y, z, id, bmap);
                     let f = v19_growth_chance(&moisture, &same);
                     if v19_roll(rng, v19_grow_bound(f)) {
                         set_block_dim(world, dim, x, y, z,
@@ -27940,17 +28053,17 @@ fn v19_crop_random_tick(world: &World, dim: i32, x: i32, y: i32, z: i32,
                 let fruit: u16 = if id == 104 { 86 } else { 103 };
                 let mut has_fruit = false;
                 for (dx, dz) in [(1i32,0i32),(-1,0),(0,1),(0,-1)].iter() {
-                    if block_at_dim(world, dim, x + dx, y, z + dz) >> 4 == fruit {
+                    if block_at_dim_bmap(world, dim, x + dx, y, z + dz, bmap) >> 4 == fruit {
                         has_fruit = true;
                     }
                 }
-                if !has_fruit && v19_light_at(world, dim, x, y, z, day) >= 9 {
+                if !has_fruit && v19_light_at(world, dim, x, y, z, day, bmap) >= 9 {
                     let dir = v19_rand_below(rng, 4);
                     let (dx, dz) = match dir {
                         0 => (1, 0), 1 => (-1, 0), 2 => (0, 1), _ => (0, -1),
                     };
-                    let soil = block_at_dim(world, dim, x + dx, y - 1, z + dz) >> 4;
-                    if block_at_dim(world, dim, x + dx, y, z + dz) == 0
+                    let soil = block_at_dim_bmap(world, dim, x + dx, y - 1, z + dz, bmap) >> 4;
+                    if block_at_dim_bmap(world, dim, x + dx, y, z + dz, bmap) == 0
                         && (soil == 60 || soil == 2 || soil == 3) {
                         set_block_dim(world, dim, x + dx, y, z + dz, fruit << 4);
                     }
@@ -27977,14 +28090,14 @@ fn v19_crop_random_tick(world: &World, dim: i32, x: i32, y: i32, z: i32,
         83 | 81 => {
             // Canne/cactus : hauteur < 3, age meta 0..15, pose a 15.
             let mut height = 1;
-            while block_at_dim(world, dim, x, y - height, z) >> 4 == id {
+            while block_at_dim_bmap(world, dim, x, y - height, z, bmap) >> 4 == id {
                 height += 1;
             }
             if id == 81 {
                 // Casse si bloc solide adjacent (vanilla, a la pose
                 // et au tick) : simplifie en casse au tick.
                 for (dx, dz) in [(1i32,0i32),(-1,0),(0,1),(0,-1)].iter() {
-                    let n = block_at_dim(world, dim, x + dx, y, z + dz) >> 4;
+                    let n = block_at_dim_bmap(world, dim, x + dx, y, z + dz, bmap) >> 4;
                     if v17_is_opaque(n) {
                         set_block_dim(world, dim, x, y, z, 0);
                         spawn_drop(world, 81, x, y, z, dim);
@@ -27992,7 +28105,7 @@ fn v19_crop_random_tick(world: &World, dim: i32, x: i32, y: i32, z: i32,
                     }
                 }
             }
-            if height < 3 && block_at_dim(world, dim, x, y + 1, z) == 0 {
+            if height < 3 && block_at_dim_bmap(world, dim, x, y + 1, z, bmap) == 0 {
                 if meta == 15 {
                     set_block_dim(world, dim, x, y + 1, z, id << 4);
                     set_block_dim(world, dim, x, y, z, id << 4);
@@ -28009,10 +28122,12 @@ fn v19_crop_random_tick(world: &World, dim: i32, x: i32, y: i32, z: i32,
             let mut wet = raining && dim == 0;
             if !wet {
                 for dx in -4..=4i32 {
+                    if wet { break; }
                     for dz in -4..=4i32 {
+                        if wet { break; }
                         for dy in 0..=1i32 {
-                            let b = block_at_dim(world, dim, x + dx, y + dy, z + dz) >> 4;
-                            if b == 8 || b == 9 { wet = true; }
+                            let b = block_at_dim_bmap(world, dim, x + dx, y + dy, z + dz, bmap) >> 4;
+                            if b == 8 || b == 9 { wet = true; break; }
                         }
                     }
                 }
@@ -28022,7 +28137,7 @@ fn v19_crop_random_tick(world: &World, dim: i32, x: i32, y: i32, z: i32,
             } else if meta > 0 {
                 set_block_dim(world, dim, x, y, z, (60 << 4) | (meta - 1));
             } else {
-                let above = block_at_dim(world, dim, x, y + 1, z) >> 4;
+                let above = block_at_dim_bmap(world, dim, x, y + 1, z, bmap) >> 4;
                 if above != 59 && above != 141 && above != 142
                     && above != 104 && above != 105 {
                     set_block_dim(world, dim, x, y, z, 3 << 4);
@@ -28034,7 +28149,7 @@ fn v19_crop_random_tick(world: &World, dim: i32, x: i32, y: i32, z: i32,
             // Pousse : lumiere >= 9 et 1/7 ; stage bit 8 puis arbre
             // (generation d'arbre = travail integrateur, on pose un
             // tronc+feuilles minimal si aucun generateur branche).
-            if v19_light_at(world, dim, x, y, z, day) >= 9
+            if v19_light_at(world, dim, x, y, z, day, bmap) >= 9
                 && v19_roll(rng, 7) {
                 if meta & 8 == 0 {
                     set_block_dim(world, dim, x, y, z, (6 << 4) | (meta | 8));
@@ -28065,10 +28180,12 @@ fn v19_crop_random_tick(world: &World, dim: i32, x: i32, y: i32, z: i32,
             if meta & 4 != 0 { return true; }
             let mut log_near = false;
             for dx in -4..=4i32 {
+                if log_near { break; }
                 for dy in -4..=4i32 {
+                    if log_near { break; }
                     for dz in -4..=4i32 {
-                        let b = block_at_dim(world, dim, x + dx, y + dy, z + dz) >> 4;
-                        if b == 17 || b == 162 { log_near = true; }
+                        let b = block_at_dim_bmap(world, dim, x + dx, y + dy, z + dz, bmap) >> 4;
+                        if b == 17 || b == 162 { log_near = true; break; }
                     }
                 }
             }
@@ -28087,17 +28204,17 @@ fn v19_crop_random_tick(world: &World, dim: i32, x: i32, y: i32, z: i32,
         2 | 110 => {
             // Herbe/mycellium : meurt si opaque au-dessus et lumiere
             // faible ; sinon 4 tentatives de propagation.
-            let above = block_at_dim(world, dim, x, y + 1, z) >> 4;
-            if v17_is_opaque(above)
-                && v19_light_at(world, dim, x, y + 1, z, day) < 4 {
+            let above = block_at_dim_bmap(world, dim, x, y + 1, z, bmap) >> 4;
+            let above_light = v19_light_at(world, dim, x, y + 1, z, day, bmap);
+            if v17_is_opaque(above) && above_light < 4 {
                 set_block_dim(world, dim, x, y, z, 3 << 4);
-            } else if v19_light_at(world, dim, x, y + 1, z, day) >= 9 {
+            } else if above_light >= 9 {
                 for _ in 0..4 {
                     let dx = v19_rand_below(rng, 3) - 1;
                     let dy = v19_rand_below(rng, 5) - 3;
                     let dz = v19_rand_below(rng, 3) - 1;
-                    if block_at_dim(world, dim, x + dx, y + dy, z + dz) >> 4 == 3
-                        && v19_light_at(world, dim, x + dx, y + dy + 1, z + dz, day) >= 4 {
+                    if block_at_dim_bmap(world, dim, x + dx, y + dy, z + dz, bmap) >> 4 == 3
+                        && v19_light_at(world, dim, x + dx, y + dy + 1, z + dz, day, bmap) >= 4 {
                         set_block_dim(world, dim, x + dx, y + dy, z + dz, id << 4);
                     }
                 }
