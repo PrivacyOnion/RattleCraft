@@ -119,6 +119,7 @@ class Player(base.MCClient):
         self.collected = []
         self.xp_bar = 0.0
         self.dead = False
+        self.health, self.food = 20.0, 20
         self.closed_by_server = None
         self.confirm_no = 0
         self.cursor_updates = 0    # the server ends every click with one
@@ -156,7 +157,9 @@ class Player(base.MCClient):
             e, p = dec_varint(b, 0); slot = struct.unpack_from(">h", b, p)[0]
             it, _ = read_slot(b, p + 2)
             E.setdefault(e, {"eid": e}).setdefault("equip", {})[slot] = it
-        elif pid == 0x06: self.dead = struct.unpack_from(">f", b, 0)[0] <= 0
+        elif pid == 0x06:
+            self.health = struct.unpack_from(">f", b, 0)[0]; self.dead = self.health <= 0
+            self.food = dec_varint(b, 4)[0]
         elif pid == 0x0C:
             e, p = dec_varint(b, 0); p += 16
             x, y, z = struct.unpack_from(">iii", b, p); p += 16

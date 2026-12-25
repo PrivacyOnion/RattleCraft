@@ -323,6 +323,18 @@ SUITES: Tuple[SuiteSpec, ...] = (
         notes="proofs of FEATURES.md sections 8 to 12 (excluded by --fast)",
     ),
     SuiteSpec(
+        name="test_proof_blocks.py",
+        file="test_proof_blocks.py",
+        kind="self_managed",
+        notes="proofs of FEATURES.md sections 6 and 7 (excluded by --fast)",
+    ),
+    SuiteSpec(
+        name="test_proof_physics.py",
+        file="test_proof_physics.py",
+        kind="self_managed",
+        notes="proofs of FEATURES.md section 4 (excluded by --fast)",
+    ),
+    SuiteSpec(
         name="test_v26_live_world.py",
         file="test_v26_live_world.py",
         kind="self_managed",

@@ -1106,3 +1106,105 @@ pub fn player_attacks_player(world: &World, eid: i32, target: i32, weapon: (i16,
         }
     }
 }
+
+// Laisse : la bete suit son maitre ; au-dela de 10 blocs la laisse casse.
+pub fn leash_tick(world: &World) {
+    let mut moved: Vec<(i32, f64, f64, f64, i32)> = Vec::new();
+    let mut snapped: Vec<(i32, f64, f64, f64, i32)> = Vec::new();
+    {
+        let mut g = world.lock();
+        if g.leashes.is_empty() { return; }
+        let pairs: Vec<(i32, i32)> = g.leashes.iter().map(|(a, b)| (*a, *b)).collect();
+        for (mob, holder) in pairs.iter() {
+            let at = g.mobs.iter().filter(|m| m.eid == *mob && m.hp > 0).map(|m| (m.x, m.y, m.z, m.dim)).next();
+            let (x, y, z, dim) = match at { Some(v) => v, None => { g.leashes.remove(mob); continue; } };
+            let who = g.players.iter().filter(|p| p.eid == *holder && p.dim == dim).map(|p| (p.x, p.y, p.z)).next();
+            let (px, py, pz) = match who { Some(v) => v, None => { g.leashes.remove(mob); snapped.push((*mob, x, y, z, dim)); continue; } };
+            let (dx, dz) = (px - x, pz - z);
+            let dist = (dx * dx + dz * dz + (py - y) * (py - y)).sqrt();
+            if dist > 10.0 {
+                g.leashes.remove(mob);
+                snapped.push((*mob, x, y, z, dim));
+            } else if dist > 4.0 {
+                let flat = (dx * dx + dz * dz).sqrt().max(0.001);
+                let (nx, nz) = (x + dx / flat * 0.3, z + dz / flat * 0.3);
+                for m in g.mobs.iter_mut() { if m.eid == *mob { m.x = nx; m.z = nz; } }
+                let store = ent_store_mut(&mut g, dim);
+                let i = store.index_of(*mob);
+                if i >= 0 {
+                    ent_set_f32(&mut store.x, i as usize, nx as f32);
+                    ent_set_f32(&mut store.z, i as usize, nz as f32);
+                }
+                moved.push((*mob, nx, y, nz, dim));
+            }
+        }
+    }
+    for (eid, x, y, z, dim) in moved.iter() {
+        broadcast_dim(world, *dim, -1, 0x18, &teleport_payload(*eid, *x, *y, *z, 0.0, 0.0));
+    }
+    for (eid, x, y, z, dim) in snapped.iter() {
+        broadcast_dim(world, *dim, -1, 0x1B, &attach_payload(*eid, -1));
+        spawn_drop(world, 420, block_coord(*x), block_coord(*y) + 1, block_coord(*z), *dim);
+    }
+}
+
+// 0x1B : la bete `eid` est tenue en laisse par `holder` (-1 : lachee).
+pub fn attach_payload(eid: i32, holder: i32) -> Vec<u8> {
+    let mut p = Vec::new();
+    p.extend_from_slice(&eid.to_be_bytes());
+    p.extend_from_slice(&holder.to_be_bytes());
+    p.push(1);
+    p
+}
+
+// Courant : direction d'ecoulement d'une eau courante (vanilla getFlowVector),
+// normee ; (0,0) pour une source au calme ou hors de l'eau.
+pub fn flow_at(edits: &ChunkEdits, x: i32, y: i32, z: i32) -> (f64, f64) {
+    let at = |ax: i32, ay: i32, az: i32| -> u16 { edits.get(&(ax, ay, az)).copied().unwrap_or(0) };
+    let level = |s: u16| -> i32 { if matches!(s >> 4, 8 | 9) { let m = (s & 15) as i32; if m >= 8 { 0 } else { m } } else { -1 } };
+    let here = level(at(x, y, z));
+    if here < 0 { return (0.0, 0.0); }
+    let (mut vx, mut vz) = (0.0f64, 0.0f64);
+    for (dx, dz) in [(1i32, 0i32), (-1, 0), (0, 1), (0, -1)].iter() {
+        let side = at(x + dx, y, z + dz);
+        let mut diff = None;
+        if level(side) >= 0 {
+            diff = Some(level(side) - here);
+        } else if !is_solid_id(side >> 4) {
+            let under = level(at(x + dx, y - 1, z + dz));
+            if under >= 0 { diff = Some(under - (here - 8)); }
+        }
+        if let Some(d) = diff { vx += (*dx * d) as f64; vz += (*dz * d) as f64; }
+    }
+    let len = (vx * vx + vz * vz).sqrt();
+    if len < 0.001 { (0.0, 0.0) } else { (vx / len, vz / len) }
+}
+
+// Les betes dans un courant derivent avec lui.
+pub fn current_tick(world: &World, counter: u64) {
+    let mut moved: Vec<(i32, f64, f64, f64, i32)> = Vec::new();
+    {
+        let mut g = world.lock();
+        let mut drift: Vec<(i32, f64, f64, f64, i32)> = Vec::new();
+        for m in g.mobs.iter() {
+            let (fx, fz) = flow_at(edits_ref(&g, m.dim), block_coord(m.x), block_coord(m.y), block_coord(m.z));
+            if fx == 0.0 && fz == 0.0 { continue; }
+            let (nx, nz) = (m.x + fx * 0.07, m.z + fz * 0.07);
+            let ahead = edits_ref(&g, m.dim).get(&(block_coord(nx + fx * 0.3), block_coord(m.y), block_coord(nz + fz * 0.3))).copied().unwrap_or(0);
+            if !is_solid_id(ahead >> 4) { drift.push((m.eid, nx, m.y, nz, m.dim)); }
+        }
+        for (eid, nx, y, nz, dim) in drift.iter() {
+            for m in g.mobs.iter_mut() { if m.eid == *eid { m.x = *nx; m.z = *nz; } }
+            let store = ent_store_mut(&mut g, *dim);
+            let i = store.index_of(*eid);
+            if i >= 0 {
+                ent_set_f32(&mut store.x, i as usize, *nx as f32);
+                ent_set_f32(&mut store.z, i as usize, *nz as f32);
+            }
+            if counter % 2 == 0 { moved.push((*eid, *nx, *y, *nz, *dim)); }
+        }
+    }
+    for (eid, x, y, z, dim) in moved.iter() {
+        broadcast_dim(world, *dim, -1, 0x18, &teleport_payload(*eid, *x, *y, *z, 0.0, 0.0));
+    }
+}

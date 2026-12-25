@@ -21,13 +21,13 @@ def main():
     bx, by, bz = int(px) + 3, int(py), int(pz) + 3
     a.send_chat("/op AliceV17"); a.send_chat("/gamemode 1"); time.sleep(0.4)
 
-    # Q: jeter 1 item puis la pile
+    # Q (statut 4) : 1 item ; Ctrl+Q (statut 3) : la pile
     t.creative_set(a, 36, 264, 5)
     a.conn.send_packet(0x09, struct.pack(">h", 0)); time.sleep(0.2)
-    mark = a.snapshot(); dig(a, 3); time.sleep(0.6)
+    mark = a.snapshot(); dig(a, 4); time.sleep(0.6)
     drops = [p for pid, p in a.events_since(mark) if pid == 0x0E]
     t.step("Q jette 1 item (drop objet)", len(drops) >= 1, f"{len(drops)}")
-    mark = a.snapshot(); dig(a, 4); time.sleep(0.6)
+    mark = a.snapshot(); dig(a, 3); time.sleep(0.6)
     # Vanilla drops one entity that carries the whole stack: metadata index 10, slot 264 x4.
     stack = b"\xaa" + struct.pack(">hB", 264, 4)
     metas = [p for pid, p in a.events_since(mark) if pid == 0x1C]

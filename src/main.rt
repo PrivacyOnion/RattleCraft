@@ -17,6 +17,7 @@ use std::time::Duration;
 
 mod rules;
 mod bridge;
+mod blocks;
 mod craft;
 mod machines;
 mod survival;
@@ -1605,6 +1606,8 @@ struct Shared {
     brewing: HashMap<(i32, i32, i32, i32), Vec<(i16, u8, i16, i32)>>,
     brew_timer: HashMap<(i32, i32, i32, i32), i32>,
     beacons: HashMap<(i32, i32, i32, i32), (i32, i32)>,
+    // Tetes et bannieres : (variante, NBT de l'objet).
+    decor: HashMap<(i32, i32, i32, i32), (i16, i32)>,
     projectiles: Vec<(i32, i32, f64, f64, f64, f64, f64, f64, i32, i32, i32)>,
     time: i64,
     weather: i32,
@@ -1681,6 +1684,10 @@ struct Shared {
     banned_ips: Vec<String>,
     ban_ip_reasons: HashMap<String, String>,
     mob_fire: HashMap<i32, i32>,
+    // Betes en laisse : eid du mob -> eid du joueur.
+    leashes: HashMap<i32, i32>,
+    // TNT amorcees visibles : (dim, x, y, z, eid).
+    primed_tnt: Vec<(i32, i32, i32, i32, i32)>,
     shots: HashMap<i32, survival::Shot>,
     stuck_arrows: Vec<survival::Stuck>,
     orbs: Vec<survival::Orb>,
@@ -1689,6 +1696,7 @@ struct Shared {
     // v27 server.properties : seules les cles cablees au runtime
     // sont stockees (les autres sont ignorees, voir PR-SUMMARY.md).
     spawn_monsters: bool,
+    spawn_animals: bool,
     allow_nether: bool,
     enable_command_block: bool,
     // Priorite config : true si la cle etait presente (et valide
@@ -3384,6 +3392,8 @@ fn ent_metadata_payload(eid: i32, kind: i32, variant: i32, hp: i32,
     }
     if kind == 120 {
         meta_push_int(&mut p, 16, variant.clamp(0, 5));
+    } else if kind == 90 {
+        meta_push_byte(&mut p, 16, if flags & 16 != 0 { 1 } else { 0 });
     } else if kind == 91 {
         let wool = variant.clamp(0, 15) | if flags & 4 != 0 { 16 } else { 0 };
         meta_push_byte(&mut p, 16, wool as u8);
@@ -3707,6 +3717,42 @@ fn ent_reconcile_locked(g: &mut Shared, shadow: bool)
 // 0x0F des enfants split/bebes serait saute). Y corrige par terrain en
 // overworld (ground_y unique du tick = sol plat) : non-volants au sol,
 // volants au-dessus, aquatiques inchanges. Retourne les moves a diffuser.
+// Sol sous un mob a la position (x, z), en partant de sa hauteur : blocs
+// poses d'abord, terrain ensuite. Monte d'une marche, tombe sinon.
+fn mob_ground(edits: &ChunkEdits, dim: i32, x: f64, y: f64, z: f64) -> f64 {
+    let (bx, bz) = (block_coord(x), block_coord(z));
+    let height = if dim == 0 { overworld_height(bx, bz) } else { 0 };
+    let solid = |yy: i32| -> bool {
+        match edits.get(&(bx, yy, bz)) {
+            Some(v) => is_solid_id(*v >> 4),
+            None => if dim == 0 { yy <= height } else { is_solid_id(generated_block_dim(dim, bx, yy, bz) >> 4) },
+        }
+    };
+    let feet = (y + 0.01).floor() as i32;
+    if solid(feet) {
+        if !solid(feet + 1) && !solid(feet + 2) { return (feet + 1) as f64; }
+        return y;
+    }
+    let mut yy = feet - 1;
+    while yy > 0 && yy > feet - 24 {
+        if solid(yy) { return (yy + 1) as f64; }
+        yy -= 1;
+    }
+    y - 1.0
+}
+
+// Un mur (deux blocs, ou un bloc a hauteur de tete) arrete un mob qui marche.
+fn mob_blocked(edits: &ChunkEdits, dim: i32, x: f64, y: f64, z: f64) -> bool {
+    let (bx, by, bz) = (block_coord(x), (y + 0.01).floor() as i32, block_coord(z));
+    let solid = |yy: i32| -> bool {
+        match edits.get(&(bx, yy, bz)) {
+            Some(v) => is_solid_id(*v >> 4),
+            None => if dim == 0 { false } else { is_solid_id(generated_block_dim(dim, bx, yy, bz) >> 4) },
+        }
+    };
+    solid(by + 1)
+}
+
 fn ent_mirror_sync_locked(g: &mut Shared, dim: i32, counter: u64)
     -> Vec<(i32, f64, f64, f64, i32)>
 {
@@ -3733,46 +3779,55 @@ fn ent_mirror_sync_locked(g: &mut Shared, dim: i32, counter: u64)
     let mut moves: Vec<(i32, f64, f64, f64, i32)> = Vec::new();
     let mut y_fix: Vec<(i32, f32)> = Vec::new();
     for e in entries.iter() {
-        let (eid, kind, ex, ey, ez, ehp, estate, etimer, eage, elove) = *e;
+        let (eid, kind, mut ex, ey, mut ez, ehp, estate, etimer, eage, elove) = *e;
         let mut y = ey;
-        let mut ow_ground: f64 = 0.0;
-        let is_ow_ground_mob = dim == 0 && estate != 4
-            && !ent_can_fly(kind as u8) && !ent_aquatic(kind as u8);
-        if dim == 0 && estate != 4 {
-            let ground = (overworld_height(block_coord(ex), block_coord(ez)) + 1) as f64;
-            ow_ground = ground;
-            if ent_can_fly(kind as u8) {
+        let current = g.mobs.iter().filter(|m| m.eid == eid && m.dim == dim).map(|m| (m.x, m.y, m.z)).next();
+        let walks = estate != 4 && !ent_can_fly(kind as u8) && !ent_aquatic(kind as u8);
+        if let Some((ox, at, oz)) = current {
+            if walks && mob_blocked(edits_ref(g, dim), dim, ex, at, ez)
+                && !mob_blocked(edits_ref(g, dim), dim, ox, at, oz) {
+                ex = ox;
+                ez = oz;
+                let store = ent_store_mut(g, dim);
+                let i = store.index_of(eid);
+                if i >= 0 {
+                    ent_set_f32(&mut store.x, i as usize, ox as f32);
+                    ent_set_f32(&mut store.z, i as usize, oz as f32);
+                }
+            }
+            // Sable des ames et toile freinent la marche.
+            let under = edits_ref(g, dim).get(&(block_coord(ox), (at - 0.5).floor() as i32, block_coord(oz))).copied().unwrap_or(0) >> 4;
+            let inside = edits_ref(g, dim).get(&(block_coord(ox), (at + 0.01).floor() as i32, block_coord(oz))).copied().unwrap_or(0) >> 4;
+            let drag = if inside == 30 { 0.25 } else if under == 88 || inside == 88 { 0.4 } else { 1.0 };
+            if drag < 1.0 {
+                ex = ox + (ex - ox) * drag;
+                ez = oz + (ez - oz) * drag;
+                let store = ent_store_mut(g, dim);
+                let i = store.index_of(eid);
+                if i >= 0 {
+                    ent_set_f32(&mut store.x, i as usize, ex as f32);
+                    ent_set_f32(&mut store.z, i as usize, ez as f32);
+                }
+            }
+            if walks { y = mob_ground(edits_ref(g, dim), dim, ex, at, ez); }
+            else if dim == 0 && estate != 4 && ent_can_fly(kind as u8) {
+                let ground = (overworld_height(block_coord(ex), block_coord(ez)) + 1) as f64;
                 if y < ground + 2.0 { y = ground + 2.0; }
-            } else if ent_aquatic(kind as u8) {
-                // nage : y du store conserve
-            } else {
-                y = ground;
             }
         }
         for m in g.mobs.iter_mut() {
             if m.eid == eid && m.dim == dim {
-                let mut my_y = y;
-                if is_ow_ground_mob {
-                    // RC-24: preserve cave mob Y underground instead of snapping to surface
-                    if m.y < ow_ground - 0.5 {
-                        my_y = m.y;
-                    }
-                    y_fix.push((eid, my_y as f32));
-                } else if (dim == -1 || dim == 1) && estate != 4 && !ent_can_fly(kind as u8) {
-                    // RC-24: preserve Nether/End spawn Y instead of snapping to fixed ground_y
-                    my_y = m.y;
-                    y_fix.push((eid, my_y as f32));
-                }
+                if walks { y_fix.push((eid, y as f32)); }
                 m.kind = kind;
                 m.x = ex;
-                m.y = my_y;
+                m.y = y;
                 m.z = ez;
                 m.hp = if estate == 4 { 0 } else { ehp };
                 m.age = eage;
                 m.love = elove;
                 m.fuse = if estate == 3 { etimer } else { 0 };
                 if counter % 2 == 0 && estate != 4 {
-                    moves.push((eid, ex, my_y, ez, dim));
+                    moves.push((eid, ex, y, ez, dim));
                 }
             }
         }
@@ -4380,6 +4435,8 @@ fn set_block_dim(world: &World, dim: i32, x: i32, y: i32, z: i32, state: u16) {
     }
     broadcast_dim(world, dim, -1, 0x23, &block_change_payload(x, y, z, state));
     let id = state >> 4;
+    blocks::forget(world, x, y, z, dim, id);
+    if state == 0 { blocks::settle(world, dim, x, y, z); }
     // v13 MechSim: evenements types (fluide 1, gravite 2, feu 3).
     // TNT inerte a la pose (vanilla): amorcee par redstone/feu/
     // explosion/briquet/dispenser seulement, meche 80.
@@ -4473,6 +4530,16 @@ fn mech_bridge(world: &World, dim: i32, cx: i32, cy: i32, cz: i32, mode: i32, ki
         let (ox, oy, oz) = (cx - r, cy - y_down, cz - r);
         let (w, h, d) = (2 * r + 1, y_down + y_up + 1, 2 * r + 1);
         let mut sim = MechSim::mech_new(w, h, d);
+        // Graine neuve a chaque passage : sinon feu, butin et tirages
+        // donnent toujours le meme resultat.
+        sim.rng = {
+            let mut g = world.lock();
+            (bridge::world::v25_rng_int(&mut g.world_rng, 1 << 30) as u64) ^ 0x2545F4914F6CDD1D
+        };
+        sim.fire_frozen = {
+            let g = world.lock();
+            g.gamerules.get("doFireTick").map(|v| v == "false").unwrap_or(false)
+        };
         // --- terrain genere, hors verrou ---
         let cells = |ccx: i32, ccz: i32| -> (i32, i32, i32, i32) {
             // Partie de la boite qui tombe dans ce chunk : x0..x1, z0..z1 (monde).
@@ -4656,8 +4723,8 @@ fn mech_bridge(world: &World, dim: i32, cx: i32, cy: i32, cz: i32, mode: i32, ki
                 } else if id == 75 || id == 76 {
                     let meta = sim.mech_meta(lx, ly, lz);
                     let (sx, sy, sz) = match meta {
-                        1 => (lx + 1, ly, lz), 2 => (lx - 1, ly, lz),
-                        3 => (lx, ly, lz + 1), 4 => (lx, ly, lz - 1),
+                        1 => (lx - 1, ly, lz), 2 => (lx + 1, ly, lz),
+                        3 => (lx, ly, lz - 1), 4 => (lx, ly, lz + 1),
                         _ => (lx, ly - 1, lz),
                     };
                     let should_on = sim.mech_powered_at(sx, sy, sz) == 0;
@@ -4791,10 +4858,10 @@ fn mech_bridge(world: &World, dim: i32, cx: i32, cy: i32, cz: i32, mode: i32, ki
             broadcast_dim(world, dim, -1, 0x29, &sound_payload(
                 name, x as f64, y as f64, z as f64, 0.5, 100));
         } else if fx == 1 {
-            broadcast_dim(world, dim, -1, 0x29, &sound_payload(
-                "random.fuse", x as f64, y as f64, z as f64, 1.0, 63));
+            show_primed_tnt(world, dim, x, y, z);
             broadcast_dim(world, dim, -1, 0x2A, &particle_payload(0, x as f64, y as f64, z as f64, 10));
         } else if fx == 2 {
+            drop_primed_tnt(world, dim, x, y, z);
             // v26: broadcast real protocol 47 0x27 Explosion packet for TNT / MechSim explosions
             let power = if data > 0 { data as f32 } else { 4.0 };
             let mut epkt: Vec<u8> = Vec::new();
@@ -4982,6 +5049,7 @@ fn explode_with_power(world: &World, dim: i32, cx: i32, cy: i32, cz: i32, power:
         if old == 46 {
             tnt_chain.push((*bx, *by, *bz));
         }
+        blocks::spill_tile(world, dim, *bx, *by, *bz, old << 4);
         set_block_dim(world, dim, *bx, *by, *bz, 0);
     }
     if sets_fire {
@@ -4992,7 +5060,9 @@ fn explode_with_power(world: &World, dim: i32, cx: i32, cy: i32, cz: i32, power:
         }
     }
     for (tx, ty, tz) in tnt_chain.iter() {
-        mech_schedule_typed(world, 20, 5, *tx, *ty, *tz, dim);
+        // TNT prise dans le souffle : amorcee avec une meche courte (10..30).
+        show_primed_tnt(world, dim, *tx, *ty, *tz);
+        mech_schedule_typed(world, 10 + (hash2i(*tx, *tz, *ty as u64 ^ 0x717) % 21) as i32, 4, *tx, *ty, *tz, dim);
     }
     let mut pkt: Vec<u8> = Vec::new();
     pkt.extend_from_slice(&(cx as f32 + 0.5).to_be_bytes());
@@ -5039,6 +5109,28 @@ fn explode_with_power(world: &World, dim: i32, cx: i32, cy: i32, cz: i32, power:
     for (ptx, h, f) in hurt.iter() {
         let _ = send_packet(ptx, true, 0x06, &health_payload(*h, *f));
     }
+}
+
+// L'entite TNT amorcee (objet 50) reste visible jusqu'a l'explosion.
+fn show_primed_tnt(world: &World, dim: i32, x: i32, y: i32, z: i32) {
+    let eid = {
+        let mut g = world.lock();
+        let id = g.next_eid;
+        g.next_eid = g.next_eid.wrapping_add(1);
+        g.primed_tnt.push((dim, x, y, z, id));
+        id
+    };
+    broadcast_dim(world, dim, -1, 0x0E, &spawn_object_payload(eid, 50, x as f64 + 0.5, y as f64, z as f64 + 0.5, 0));
+    broadcast_dim(world, dim, -1, 0x29, &sound_payload("game.tnt.primed", x as f64, y as f64, z as f64, 1.0, 63));
+}
+
+fn drop_primed_tnt(world: &World, dim: i32, x: i32, y: i32, z: i32) {
+    let spent = {
+        let mut g = world.lock();
+        g.primed_tnt.iter().position(|t| t.0 == dim && t.1 == x && t.2 == y && t.3 == z)
+            .map(|i| g.primed_tnt.remove(i).4)
+    };
+    if let Some(id) = spent { broadcast_dim(world, dim, -1, 0x13, &destroy_payload(id)); }
 }
 
 fn explode(world: &World, dim: i32, cx: i32, cy: i32, cz: i32) {
@@ -5595,7 +5687,7 @@ fn load_state(world: &World) {
                     *slot = (num(6) as i16, num(7) as u8, num(8) as i16, tags::load_field(&parts, 9));
                 }
             }
-        } else if matches!(kind, "FU" | "BR" | "FUS" | "BRT" | "BEA" | "SIGN" | "NOTE") {
+        } else if matches!(kind, "FU" | "BR" | "FUS" | "BRT" | "BEA" | "SIGN" | "NOTE" | "DEC") {
             let _ = tags::load_tile(&mut g, &parts);
         } else if kind == "MAUX" {
             g.mech_aux.insert((num(2) as i32, num(3) as i32, num(4) as i32, num(1) as i32), num(5) as u16);
@@ -7362,7 +7454,7 @@ fn v17_water_adjacent(world: &World, dim: i32, x: i32, y: i32, z: i32) -> bool {
 fn v17_is_random_tickable(id: u16, dim: i32, weather: i32) -> bool {
     match id {
         59 | 141 | 142 | 104 | 105 | 115 | 127 | 83 | 81 | 60 | 2 | 110 | 18 | 161 | 6 => true,
-        78 | 79 | 8 | 9 => dim == 0,
+        78 | 79 | 80 | 8 | 9 => dim == 0,
         0 => dim == 0 && weather > 0,
         _ => false,
     }
@@ -7576,22 +7668,35 @@ fn v17_random_tick(world: &World, counter: u64) {
                 };
                 match id {
                     78 => {
-                        if day && dim == 0 && !biome_cold {
+                        // Vanilla : la neige ne fond qu'a la lumiere des blocs (> 11).
+                        if v19_block_light_at(world, dim, x, y, z) > 11 {
                             set_block_dim(world, dim, x, y, z, 0);
                         } else if weather > 0 && dim == 0 && biome_cold && meta < 7 {
                             let nm = bridge::world::weather_snow_accumulate(meta as u8, 7);
                             set_block_dim(world, dim, x, y, z, (78 << 4) | (nm as u16));
                         }
                     }
+                    80 => {
+                        if v19_block_light_at(world, dim, x, y, z) > 11 {
+                            set_block_dim(world, dim, x, y, z, 0);
+                            for _ in 0..4 { spawn_drop(world, 332, x, y, z, dim); }
+                        }
+                    }
                     79 => {
-                        if day && dim == 0 && !biome_cold {
+                        if v19_block_light_at(world, dim, x, y, z) > 8 {
                             set_block_dim(world, dim, x, y, z, 9 << 4);
                         }
                     }
                     8 | 9 => {
-                        // Gel: source d'eau de surface, biome froid, ciel.
+                        // Gel: source d'eau de surface au bord, biome froid, ciel,
+                        // peu de lumiere.
                         if dim == 0 && meta == 0 && biome_cold
-                            && block_at_dim_bmap(world, dim, x, y + 1, z, bmap_opt) == 0 {
+                            && block_at_dim_bmap(world, dim, x, y + 1, z, bmap_opt) == 0
+                            && [(1i32, 0i32), (-1, 0), (0, 1), (0, -1)].iter().any(|d| {
+                                let n = block_at_dim_bmap(world, dim, x + d.0, y, z + d.1, bmap_opt) >> 4;
+                                n != 8 && n != 9
+                            })
+                            && v19_block_light_at(world, dim, x, y, z) < 10 {
                             set_block_dim(world, dim, x, y, z, 79 << 4);
                         }
                     }
@@ -8480,7 +8585,10 @@ fn world_tick(world: World, queue: LogQueue) {
         };
         for (mkind, x, y, z, dim) in mech_due.iter() {
             if *mkind == 2 { v19_try_start_falling(&world, *dim, *x, *y, *z); }
-            else if *mkind == 4 { explode(&world, *dim, *x, *y, *z); }
+            else if *mkind == 4 {
+                drop_primed_tnt(&world, *dim, *x, *y, *z);
+                explode(&world, *dim, *x, *y, *z);
+            }
             else { mech_bridge(&world, *dim, *x, *y, *z, 1, *mkind); }
         }
         // v26: lampes redstone extinction 4t
@@ -8598,6 +8706,8 @@ fn world_tick(world: World, queue: LogQueue) {
         }
         survival::vitals_tick(&world, counter);
         survival::broadcast_state(&world);
+        survival::leash_tick(&world);
+        survival::current_tick(&world, counter);
         // IA mobs + attaques (v13 EntStore : ombre puis autorite)
         let (moves, hurts, dead, shots, booms, ent_events, ent_log,
              ent_authority_now) = {
@@ -8616,7 +8726,9 @@ fn world_tick(world: World, queue: LogQueue) {
                     ent_events.append(&mut evs);
                     moves.append(&mut dim_moves);
                 }
-                for mob in g.mobs.iter_mut() {
+                let gs: &mut Shared = &mut *g;
+                let ground_edits = &gs.edits;
+                for mob in gs.mobs.iter_mut() {
                     if mob.cool > 0 { mob.cool -= 1; }
                     if !ent_managed(mob.kind) {
                         mob.age = mob.age.wrapping_add(1);
@@ -8634,8 +8746,7 @@ fn world_tick(world: World, queue: LogQueue) {
                                 mob.z += dz / dist * 0.10;
                             }
                             if mob.dim == 0 {
-                                mob.y = (overworld_height(block_coord(mob.x),
-                                         block_coord(mob.z)) + 1) as f64;
+                                mob.y = mob_ground(ground_edits, 0, mob.x, mob.y, mob.z);
                             }
                             if counter % 2 == 0 {
                                 moves.push((mob.eid, mob.x, mob.y, mob.z,
@@ -8748,8 +8859,8 @@ fn world_tick(world: World, queue: LogQueue) {
                     };
                     if mob.kind == 56 || mob.kind == 61 {
                         mob.y += ((counter as f64 * 0.05 + mob.eid as f64).sin()) * 0.02;
-                    } else if mob.dim == 0 && mob.y < ground - 0.5 {
-                        // RC-24: keep cave mobs underground during shadow AI ticks
+                    } else if mob.dim == 0 {
+                        mob.y = mob_ground(edits_ow, 0, mob.x, mob.y, mob.z);
                     } else {
                         mob.y = ground;
                     }
@@ -9021,9 +9132,6 @@ fn send_dimension(tx: &Arc<Mutex<TcpStream>>, world: &World, eid: i32, dim: i32,
 
 
 
-fn block_hardness(id: u16) -> f32 { rules::world::block_hardness_1to1(id) }
-fn tool_speed(item: i16, block: u16) -> f32 { mech_tool_speed_for(item, block) }
-fn can_harvest(item: i16, block: u16) -> bool { mech_can_harvest_i16(item, block) }
 fn armor_reduction(armor: &Vec<(i16, u8, i16, i32)>) -> f32 {
     let mut points = 0;
     for piece in armor.iter() { points += armor_points(piece.0); }
@@ -17895,50 +18003,9 @@ const MECH_FX_EQUIP: u8 = 10; const MECH_FX_SPAWN: u8 = 11;
 
 // ================= hardness / blast / fire tables (vanilla 1.8.9) =================
 // hardness * 100, -100 = unbreakable
-fn mech_hardness100(id: u16) -> i32 {
-    match id {
-        7 | 90 | 137 | 166 => -100,                       // bedrock portal command barrier
-        49 => 5000, 130 => 2250,                          // obsidian, ender chest
-        1 | 98 | 168 => 150,                              // stone, stone brick, prismarine
-        4 | 48 | 45 | 112 => 200,                         // cobble mossy brick nether brick
-        2 | 110 => 60, 3 | 12 | 60 | 88 => 50, 13 => 60,  // grass/mycelium dirt/sand/farm/soul gravel
-        17 | 5 | 53 | 85 | 107 | 188 => 200,              // log planks stairs fence gate
-        18 => 20, 20 => 30, 47 => 150, 35 => 80, 171 => 10,
-        14 | 15 | 16 | 21 | 56 | 73 | 129 | 153 => 300,   // all ores
-        41 => 300, 42 | 57 | 133 | 152 | 173 => 500, 22 => 300,
-        87 => 40, 89 | 169 => 30, 24 | 155 | 179 => 80, 121 => 300,
-        54 | 146 | 58 => 250, 61 | 62 | 23 | 158 => 350, 154 => 300,
-        25 => 80, 33 | 29 => 50, 116 | 145 => 500, 138 => 300,
-        84 => 200, 92 => 50, 26 => 20, 64 | 96 => 300, 71 | 167 => 500,
-        65 => 40, 66 | 27 | 28 => 70, 30 => 400, 19 => 60, 165 => 0,
-        78 => 10, 79 | 174 => 50, 80 => 20, 81 => 40, 82 => 60, 86 | 103 => 100,
-        170 => 50, 172 => 125, 44 => 200, 126 => 200, 69 | 77 | 143 | 70 | 72 => 50,
-        151 | 178 => 20, 117 => 50, 118 => 200, 144 => 100,
-        46 | 50 | 51 | 55 | 75 | 76 | 93 | 94 | 149 | 150 | 131 => 0,
-        6 | 31 | 32 | 37 | 39 | 59 | 83 | 106 | 104 | 105 | 115 | 127 | 141 | 142 | 175 => 0,
-        _ => 100,
-    }
-}
-// blast resistance * 10 (vanilla values; bedrock/obsidian effectively immune)
-fn mech_blast10(id: u16) -> i32 {
-    match id {
-        7 | 90 | 137 | 166 => 36000000,
-        49 | 130 | 116 | 145 => 60000,
-        8 | 9 | 10 | 11 => 5000,                          // fluids shield explosions
-        1 | 4 | 48 | 45 | 112 | 98 | 42 | 41 | 57 | 133 | 152 | 173 => 300,
-        14 | 15 | 16 | 21 | 56 | 73 | 129 | 153 | 22 | 168 => 150,
-        3 | 12 | 88 => 25, 2 | 110 => 30, 13 => 30, 60 => 30,
-        17 | 5 | 53 | 85 | 107 | 64 | 96 => 150, 18 => 10, 20 => 15,
-        47 => 75, 35 => 40, 171 => 5, 87 => 20, 89 | 169 => 15,
-        24 | 179 => 8, 155 => 4, 121 => 90, 54 | 146 | 58 => 125,
-        61 | 62 | 23 | 158 => 175, 154 => 150, 25 => 40, 33 | 29 => 25,
-        138 => 150, 84 => 60, 92 => 5, 26 => 2, 71 => 250,
-        65 => 20, 66 | 27 | 28 => 35, 30 => 40, 19 => 6, 165 => 0,
-        78 => 1, 79 | 174 => 15, 80 => 2, 81 => 4, 82 => 6, 86 | 103 => 10,
-        170 => 5, 172 => 210, 44 | 126 => 150, 117 => 15, 118 => 150,
-        _ => 10,
-    }
-}
+fn mech_hardness100(id: u16) -> i32 { (blocks::hardness(id) * 100.0).round() as i32 }
+// blast resistance * 10 (bedrock/obsidian effectively immune)
+fn mech_blast10(id: u16) -> i32 { (blocks::info(id).resistance * 50.0).min(36000000.0) as i32 }
 // fire: (encouragement = spread speed, flammability = burn chance), vanilla
 fn mech_fire_table(id: u16) -> (i32, i32) {
     match id {
@@ -17951,120 +18018,6 @@ fn mech_fire_table(id: u16) -> (i32, i32) {
     }
 }
 fn mech_flammable(id: u16) -> bool { mech_fire_table(id).0 > 0 }
-
-// ================= tools / mining (vanilla formula) =================
-// tool kinds
-const MECH_TOOL_HAND: u8 = 0; const MECH_TOOL_PICK: u8 = 1; const MECH_TOOL_AXE: u8 = 2;
-const MECH_TOOL_SHOVEL: u8 = 3; const MECH_TOOL_SHEARS: u8 = 4; const MECH_TOOL_SWORD: u8 = 5;
-fn mech_tool_kind(item: u16) -> u8 {
-    match item {
-        270 | 274 | 257 | 278 | 285 => MECH_TOOL_PICK,
-        271 | 275 | 258 | 279 | 286 => MECH_TOOL_AXE,
-        269 | 273 | 256 | 277 | 284 => MECH_TOOL_SHOVEL,
-        268 | 272 | 267 | 276 | 283 => MECH_TOOL_SWORD,
-        359 => MECH_TOOL_SHEARS,
-        _ => MECH_TOOL_HAND,
-    }
-}
-// material speed: wood 2, stone 4, iron 6, diamond 8, gold 12
-fn mech_tool_speed(item: u16) -> f32 {
-    match item {
-        270 | 271 | 269 | 268 => 2.0,
-        274 | 275 | 273 | 272 => 4.0,
-        257 | 258 | 256 | 267 => 6.0,
-        278 | 279 | 277 | 276 => 8.0,
-        285 | 286 | 284 | 283 => 12.0,
-        359 => 1.5,
-        _ => 1.0,
-    }
-}
-// harvest level: wood/gold 0, stone 1, iron 2, diamond 3
-fn mech_tool_level(item: u16) -> i32 {
-    match item {
-        274 | 275 | 273 | 272 => 1,
-        257 | 258 | 256 | 267 => 2,
-        278 | 279 | 277 | 276 => 3,
-        _ => 0,
-    }
-}
-fn mech_tool_effective(item: u16, block: u16) -> bool {
-    let k = mech_tool_kind(item);
-    if k == MECH_TOOL_PICK {
-        match block {
-            1 | 4 | 48 | 14 | 15 | 16 | 21 | 22 | 41 | 42 | 45 | 49 | 56 | 57
-            | 61 | 62 | 67 | 73 | 87 | 98 | 112 | 121 | 129 | 133 | 152 | 153
-            | 155 | 168 | 169 | 172 | 173 | 179 | 24 | 44 | 89 | 130 | 138
-            | 145 | 154 | 23 | 158 | 116 | 118 | 71 | 167 | 70 | 148 => true,
-            _ => false,
-        }
-    } else if k == MECH_TOOL_AXE {
-        match block {
-            5 | 17 | 47 | 53 | 54 | 58 | 64 | 85 | 86 | 84 | 25 | 96 | 107
-            | 126 | 146 | 188 | 170 | 103 => true,
-            _ => false,
-        }
-    } else if k == MECH_TOOL_SHOVEL {
-        match block {
-            2 | 3 | 12 | 13 | 60 | 78 | 81 | 82 | 88 | 110 => true,
-            _ => false,
-        }
-    } else if k == MECH_TOOL_SHEARS {
-        block == 18 || block == 35 || block == 30 || block == 106 || block == 31
-    } else if k == MECH_TOOL_SWORD {
-        block == 30 || block == 18 || block == 86 || block == 103
-    } else { false }
-}
-// required harvest level to get drops (-1 = any tool/hand)
-fn mech_required_level(block: u16) -> i32 {
-    match block {
-        49 | 130 => 3,                                    // obsidian, ender chest: diamond
-        56 | 14 | 73 | 129 | 57 | 41 | 133 | 152 => 2,    // diamond/gold/redstone/emerald: iron
-        15 | 21 | 42 | 22 => 1,                           // iron/lapis: stone
-        _ => -1,
-    }
-}
-fn mech_can_harvest(item: u16, block: u16) -> bool {
-    let req = mech_required_level(block);
-    if req < 0 {
-        // stone-like blocks still need a pickaxe for drops
-        if mech_tool_effective(270, block) && mech_tool_kind(item) != MECH_TOOL_PICK { return false; }
-        return true;
-    }
-    mech_tool_kind(item) == MECH_TOOL_PICK && mech_tool_level(item) >= req
-}
-// exact vanilla break ticks; -1 unbreakable, 0 instant.
-// damage/tick = speed/hardness/30 (harvest) or /100 (no harvest)
-fn mech_break_ticks(item: u16, block: u16, efficiency: i32, haste: i32, fatigue: i32,
-               in_water: bool, on_ground: bool) -> i32 {
-    let h = mech_hardness100(block);
-    if h < 0 { return -1; }
-    if h == 0 { return 0; }
-    let mut speed = 1.0f32;
-    if mech_tool_effective(item, block) {
-        speed = mech_tool_speed(item);
-        if item == 359 { // shears special speeds
-            speed = if block == 18 || block == 30 { 15.0 } else if block == 35 { 5.0 } else { 1.5 };
-        }
-        if mech_tool_kind(item) == MECH_TOOL_SWORD && block == 30 { speed = 15.0; }
-        if efficiency > 0 && speed > 1.0 {
-            speed += (efficiency * efficiency + 1) as f32;
-        }
-    }
-    if haste > 0 { speed *= 1.0 + 0.2 * haste as f32; }
-    if fatigue > 0 {
-        // vanilla mining fatigue multipliers by level
-        speed *= match fatigue { 1 => 0.3, 2 => 0.09, 3 => 0.0027, _ => 0.00081 };
-    }
-    if in_water { speed /= 5.0; }
-    if !on_ground { speed /= 5.0; }
-    let hardness = h as f32 / 100.0;
-    let divisor = if mech_can_harvest(item, block) { 30.0 } else { 100.0 };
-    let dmg = speed / hardness / divisor;
-    if dmg >= 1.0 { return 0; }
-    let mut ticks = (1.0 / dmg) as i32;
-    if (ticks as f32) < 1.0 / dmg { ticks += 1; }
-    ticks
-}
 
 // ================= note block / comparator helpers =================
 // instrument by block below (1.8.9: 0 harp 1 bass 2 snare 3 click 4 bass drum)
@@ -18179,8 +18132,10 @@ fn mech_conducts_strong(id: u16) -> bool {
         _ => true,
     }
 }
-fn mech_facing_dx(f: u8) -> i32 { if f == 1 { -1 } else if f == 3 { 1 } else { 0 } }
-fn mech_facing_dz(f: u8) -> i32 { if f == 0 { 1 } else if f == 2 { -1 } else { 0 } }
+// La meta vanilla (0 sud, 1 ouest, 2 nord, 3 est) designe le cote d'entree :
+// ces deux fonctions donnent le sens de la sortie.
+fn mech_facing_dx(f: u8) -> i32 { if f == 1 { 1 } else if f == 3 { -1 } else { 0 } }
+fn mech_facing_dz(f: u8) -> i32 { if f == 0 { -1 } else if f == 2 { 1 } else { 0 } }
 fn mech_dir6(f: u8) -> (i32, i32, i32) {
     if f == 0 { (0, -1, 0) } else if f == 1 { (0, 1, 0) }
     else if f == 2 { (0, 0, -1) } else if f == 3 { (0, 0, 1) }
@@ -18197,6 +18152,7 @@ struct MechSim {
     effects: Vec<(u8, i32, i32, i32, i32)>, // kind,x,y,z,data
     containers: HashMap<(i32, i32, i32), Vec<(u16, u8)>>,
     raining: bool, nether: bool, rng: u64,
+    fire_frozen: bool,
 }
 impl MechSim {
     fn mech_new(w: i32, h: i32, d: i32) -> MechSim {
@@ -18204,7 +18160,7 @@ impl MechSim {
         MechSim { w: w, h: h, d: d, blocks: vec![0; n], aux: vec![0; n], tick: 0,
               events: Vec::new(), changes: Vec::new(), effects: Vec::new(),
               containers: HashMap::new(), raining: false, nether: false,
-              rng: 0x2545F4914F6CDD1D }
+              rng: 0x2545F4914F6CDD1D, fire_frozen: false }
     }
     fn mech_idx(&self, x: i32, y: i32, z: i32) -> i32 {
         if x < 0 || y < 0 || z < 0 || x >= self.w || y >= self.h || z >= self.d { -1 }
@@ -18274,7 +18230,11 @@ impl MechSim {
         let id = self.mech_id(x, y, z);
         let meta = self.mech_meta(x, y, z);
         if id == MECH_RS_BLOCK { return 15; }
-        if id == MECH_RTORCH_ON { return if dy < 0 { 0 } else { 15 }; }
+        if id == MECH_RTORCH_ON {
+            // Jamais vers le bloc qui la porte : dessous, ou le mur de dos.
+            let back: (i32, i32, i32) = match meta { 1 => (-1, 0, 0), 2 => (1, 0, 0), 3 => (0, 0, -1), 4 => (0, 0, 1), _ => (0, -1, 0) };
+            return if (dx, dy, dz) == back { 0 } else { 15 };
+        }
         if id == MECH_LEVER || id == MECH_BUTTON_STONE || id == MECH_BUTTON_WOOD || id == MECH_PLATE_STONE
             || id == MECH_PLATE_WOOD || id == MECH_TRIPWIRE_HOOK {
             return if meta & 8 != 0 { 15 } else { 0 };
@@ -18685,6 +18645,7 @@ impl MechSim {
     }
     fn mech_fire_tick(&mut self, x: i32, y: i32, z: i32) {
         if self.mech_id(x, y, z) != MECH_FIRE { return; }
+        if self.fire_frozen { self.mech_schedule(30, MECH_EV_FIRE, x, y, z); return; }
         if self.raining { self.mech_set(x, y, z, MECH_AIR, 0); return; }
         let age = self.mech_meta(x, y, z) as i32;
         // burn adjacent flammables: chance = flammability (vanilla-ish /300 per try)
@@ -18721,7 +18682,10 @@ impl MechSim {
                 }
             }
         }
-        if age >= 15 && !any_flammable {
+        // Sans rien a bruler autour, le feu s'eteint passe l'age 3 ou sans sol
+        // (vanilla), sauf sur la netherrack.
+        let ground = self.mech_id(x, y - 1, z);
+        if !any_flammable && ground != 87 && (age > 3 || ground == MECH_AIR) {
             self.mech_set(x, y, z, MECH_AIR, 0);
             return;
         }
@@ -19027,8 +18991,8 @@ impl MechSim {
         // support: block below for standing torch (meta 5), else attached side
         let meta = self.mech_meta(x, y, z);
         let (sx, sy, sz) = match meta {
-            1 => (x + 1, y, z), 2 => (x - 1, y, z),
-            3 => (x, y, z + 1), 4 => (x, y, z - 1),
+            1 => (x - 1, y, z), 2 => (x + 1, y, z),
+            3 => (x, y, z - 1), 4 => (x, y, z + 1),
             _ => (x, y - 1, z),
         };
         let support_powered = self.mech_powered_at(sx, sy, sz) > 0;
@@ -19126,41 +19090,6 @@ impl MechSim {
 // Signatures main : item i16 (-1 = vide), bloc u16, slot main
 // (i16,u8,i16,i32) = (item, count, meta/damage, ench id<<8|lvl).
 // =====================================================================
-fn mech_item_u16(item: i16) -> u16 {
-    if item <= 0 { 0 } else { item as u16 }
-}
-// Convention main block_hardness : -1.0 incassable, 0.0 instantane.
-fn mech_block_hardness_f32(id: u16) -> f32 {
-    let h = mech_hardness100(id);
-    if h < 0 { -1.0 } else { h as f32 / 100.0 }
-}
-// Vitesse effective pour le wrapper tool_speed(item, block) main,
-// cas speciaux cisailles/epee alignes sur mech_break_ticks.
-fn mech_tool_speed_for(item: i16, block: u16) -> f32 {
-    let it = mech_item_u16(item);
-    if !mech_tool_effective(it, block) { return 1.0; }
-    if it == 359 {
-        if block == 18 || block == 30 { return 15.0; }
-        if block == 35 { return 5.0; }
-        return 1.5;
-    }
-    if mech_tool_kind(it) == MECH_TOOL_SWORD && block == 30 { return 15.0; }
-    mech_tool_speed(it)
-}
-fn mech_can_harvest_i16(item: i16, block: u16) -> bool {
-    mech_can_harvest(mech_item_u16(item), block)
-}
-// Efficiency (ench id 32) depuis slot.3 main ; 0 si autre enchant.
-fn mech_efficiency_of_slot(slot: (i16, u8, i16, i32)) -> i32 {
-    if slot.3 > 0 && (slot.3 >> 8) == 32 { slot.3 & 255 } else { 0 }
-}
-// Secondes requises pour digging main ; -1.0 incassable, 0.0 instantane.
-fn mech_break_seconds(item: i16, block: u16, efficiency: i32, haste: i32,
-                      fatigue: i32, in_water: bool, on_ground: bool) -> f32 {
-    let t = mech_break_ticks(mech_item_u16(item), block, efficiency, haste,
-                             fatigue, in_water, on_ground);
-    if t < 0 { -1.0 } else { t as f32 / 20.0 }
-}
 // Signal comparateur depuis slots main (vide item<=0 ou count 0).
 // Approxime stack max 64 pour tout item (main stack_limit L2042 sait
 // 16/1 : brancher ici si l'integrateur accepte la dependance main).
@@ -24135,9 +24064,12 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                             (Some(v), Some(n)) => tags::pack(*v, n).3, _ => 0 };
                         if let Some(slot) = inventory.get_mut(36 + held) {
                             if slot.0 > 0 && slot.1 > 0 {
-                                let n = if dig_status == 4 { slot.1 } else { 1 };
+                                // 3 jette toute la pile (Ctrl+Q), 4 un seul objet (Q).
+                                let n = if dig_status == 3 { slot.1 } else { 1 };
                                 let (vx,vz) = v19_look_xz(pyaw);
-                                spawn_drop_stack(&world, slot.0, slot.2, n as i32, tag, px, py + 1.32, pz, pdim, 40, vx*0.3, 0.1, vz*0.3);
+                                let pitch = (ppitch as f64).to_radians();
+                                let flat = pitch.cos() * 0.3;
+                                spawn_drop_stack(&world, slot.0, slot.2, n as i32, tag, px, py + 1.32, pz, pdim, 40, vx*flat, 0.1 - pitch.sin() * 0.3, vz*flat);
                                 slot.1 = slot.1.wrapping_sub(n);
                                 if slot.1 == 0 { *slot = (-1, 0, 0, 0); }
                             }
@@ -24181,40 +24113,52 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                     } else if (dig_status == 0 || dig_status == 2) && y >= 1 && y < 256 {
                         let broken = block_at_dim(&world, pdim, x, y, z);
                         let bid = broken >> 4;
-                        let held_item = match inventory.get(36 + held) { Some(v) => v.0, None => -1 };
-                        let hardness = block_hardness(bid);
+                        let held_slot_dig = match inventory.get(36 + held) { Some(s) => *s, None => (-1, 0, 0, 0) };
+                        let held_nbt_dig = match inv_nbt.get(36 + held) { Some(v) => v.clone(), None => Vec::new() };
+                        let held_item = if held_slot_dig.1 > 0 { held_slot_dig.0 } else { -1 };
                         let mut can_break = false;
-                        if gamemode == 2 || gamemode == 3 {
+                        if broken == 0 || gamemode == 2 || gamemode == 3 {
                             // Aventure/spectateur: pas de casse sans
                             // CanDestroy NBT (absent ici).
-                            can_break = false;
                         } else if gamemode == 1 {
                             can_break = dig_status == 0;
-                        } else if hardness == 0.0 {
-                            can_break = true;
-                        } else if hardness > 0.0 {
-                            if dig_status == 0 {
-                                dig_start = Some((x, y, z, std::time::Instant::now()));
+                        } else {
+                            let eff = ench_level_of(held_slot_dig, &held_nbt_dig, 32);
+                            let helmet_dig = match inventory.get(5) { Some(s) => *s, None => (-1, 0, 0, 0) };
+                            let helmet_nbt_dig = match inv_nbt.get(5) { Some(v) => v.clone(), None => Vec::new() };
+                            let aqua = ench_level_of(helmet_dig, &helmet_nbt_dig, 6) > 0;
+                            let eye_block = block_at_dim(&world, pdim, block_coord(px), block_coord(py + 1.62), block_coord(pz)) >> 4;
+                            let in_water = (eye_block == 8 || eye_block == 9) && !aqua;
+                            let required = blocks::mining_ticks(&world, eid, held_item, bid, eff, in_water, on_ground);
+                            if required == 0 {
+                                can_break = dig_status == 0;
+                            } else if required > 0 {
+                                if dig_status == 0 {
+                                    dig_start = Some((x, y, z, std::time::Instant::now()));
+                                } else {
+                                    let elapsed = match dig_start {
+                                        Some((dx, dy, dz, t)) if dx == x && dy == y && dz == z => t.elapsed().as_secs_f32(),
+                                        _ => 0.0,
+                                    };
+                                    // Vanilla accepte des 70 % du temps (reseau).
+                                    if elapsed >= required as f32 / 20.0 * 0.7 { can_break = true; }
+                                    else {
+                                        let mut payload = Vec::new();
+                                        payload.extend_from_slice(&encode_pos(x, y, z).to_be_bytes());
+                                        write_varint(&mut payload, broken as u32);
+                                        let _ = send_packet(&tx, true, 0x23, &payload);
+                                    }
+                                    dig_start = None;
+                                }
                             } else if dig_status == 2 {
-                                let elapsed = match dig_start {
-                                    Some((dx, dy, dz, t)) if dx == x && dy == y && dz == z => t.elapsed().as_secs_f32(),
-                                    _ => 0.0,
-                                };
-                                let held_slot_dig = match inventory.get(36 + held) { Some(s) => *s, None => (-1, 0, 0, 0) };
-                                let held_nbt_dig = match inv_nbt.get(36 + held) { Some(v) => v.clone(), None => Vec::new() };
-                                let eff = ench_level_of(held_slot_dig, &held_nbt_dig, 32);
-                                let helmet_dig = match inventory.get(5) { Some(s) => *s, None => (-1, 0, 0, 0) };
-                                let helmet_nbt_dig = match inv_nbt.get(5) { Some(v) => v.clone(), None => Vec::new() };
-                                let aqua = ench_level_of(helmet_dig, &helmet_nbt_dig, 6) > 0;
-                                let eye_block = block_at_dim(&world, pdim, block_coord(px), block_coord(py + 1.62), block_coord(pz)) >> 4;
-                                let in_water = (eye_block == 8 || eye_block == 9) && !aqua;
-                                let required = mech_break_seconds(held_item, bid, eff, 0, 0, in_water, true);
-                                // Tolerance reseau 10%
-                                if elapsed >= required * 0.9 { can_break = true; }
-                                dig_start = None;
+                                // Incassable : rendre le bloc au client.
+                                let mut payload = Vec::new();
+                                payload.extend_from_slice(&encode_pos(x, y, z).to_be_bytes());
+                                write_varint(&mut payload, broken as u32);
+                                let _ = send_packet(&tx, true, 0x23, &payload);
                             }
                         }
-                        if can_break && broken != 0 {
+                        if can_break {
                             let mut e = plugin_snapshot(&world, "block_break", &name, x as i64, y as i64, z as i64, pdim as i64);
                             e.block = bid as i64;
                             e.item = held_item as i64;
@@ -24223,58 +24167,18 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                             if out.cancelled { can_break = false; }
                             let _ = plugin_apply_client(&world, &tx, eid, &name, &out, &mut px, &mut py, &mut pz, &mut pdim, pyaw, ppitch, gamemode, &mut inventory, &mut sent_chunks);
                         }
-                        if can_break && broken != 0 {
+                        if can_break {
                             if bid == 137 { admin_cmdblock_remove(&world, pdim, x, y, z); }
-                            v19_break_door_other_half(&world, pdim, x, y, z);
-                            set_block_dim(&world, pdim, x, y, z, 0);
+                            let fortune = ench_level_of(held_slot_dig, &held_nbt_dig, 35);
+                            let silk = ench_level_of(held_slot_dig, &held_nbt_dig, 33) > 0;
+                            blocks::break_block(&world, pdim, x, y, z, eid, held_item, fortune, silk, gamemode == 0);
                             if gamemode == 0 {
-                                if can_harvest(held_item, bid) {
-                                    let drop_item = match bid {
-                                        2 => 3, 1 => 4, 16 => 263, 56 => 264, 21 => 351,
-                                        73 | 74 => 331, 129 => 388, 89 => 348, 20 => -1,
-                                        18 => if hash2i(x + y, z, 42) % 20 == 0 { 260 } else if hash2i(x, z + y, 43) % 10 == 0 { 6 } else { -1 },
-                                        13 => if hash2i(x, z, 44) % 10 == 0 { 318 } else { 13 },
-                                        59 => if (broken & 15) >= 7 { 296 } else { 295 }, 64=>324,193=>427,194=>428,195=>429,196=>430,197=>431,71=>330,
-                                        81 => 81, 30 => 287, 52 => -1, 7 => -1,
-                                        other => other as i16,
-                                    };
-                                    let held_slot_drop = match inventory.get(36+held) { Some(sl) => *sl, None => (-1, 0, 0, 0) };
-                                    let held_nbt_drop = match inv_nbt.get(36+held) { Some(v) => v.clone(), None => Vec::new() };
-                                    let fortune = ench_level_of(held_slot_drop, &held_nbt_drop, 35);
-                                    let silk = ench_level_of(held_slot_drop, &held_nbt_drop, 33) > 0;
-                                    let mut rng2 = hash2i(x,z,y as u64);
-                                    let crop_drops = v19_crop_drops(bid, broken & 15, fortune, &mut rng2);
-                                    if !crop_drops.is_empty() {
-                                        for (di,dm,dc) in crop_drops.iter() { spawn_drop_stack(&world,*di,*dm as i16,*dc as i32,0,x as f64+0.5,y as f64+0.5,z as f64+0.5,pdim,10,0.0,0.2,0.0); }
-                                    } else if silk && matches!(bid, 1 | 2 | 16 | 20 | 21 | 30 | 47 | 56 | 73 | 74 | 79 | 89 | 129 | 130 | 153) {
-                                        // Silk Touch: le bloc lui-meme.
-                                        spawn_drop_stack(&world, bid as i16, (broken & 15) as i16, 1, 0, x as f64+0.5, y as f64+0.5, z as f64+0.5, pdim, 10, 0.0, 0.2, 0.0);
-                                    } else {
-                                        let mut drop_count = if bid == 89 { 4 } else if bid == 73 || bid == 74 { 4 } else if bid == 21 { 6 } else { 1 };
-                                        if fortune > 0 && matches!(bid, 16 | 56 | 129 | 153) {
-                                            let mut frng = hash2i(x ^ fortune, z, y as u64);
-                                            let mult = (ench_rand_below(&mut frng, fortune + 2) - 1).max(0) + 1;
-                                            drop_count *= mult;
-                                        }
-                                        spawn_drop_stack(&world, drop_item, if is_meta_block(drop_item) { (broken & 15) as i16 } else if bid == 21 { 4 } else { 0 }, drop_count, 0, x as f64+0.5, y as f64+0.5, z as f64+0.5, pdim, 10, 0.0, 0.2, 0.0);
-                                    }
-                                    if (bid == 16 || bid == 56 || bid == 21 || bid == 73 || bid == 74 || bid == 129 || bid == 153) && !silk {
-                                        let mut oxr = hash2i(x, z, (y as u64) << 20 ^ xp_total as u64);
-                                        let amount = match bid {
-                                            16 => ench_rand_below(&mut oxr, 3),
-                                            56 | 129 => 3 + ench_rand_below(&mut oxr, 5),
-                                            21 | 153 => 2 + ench_rand_below(&mut oxr, 4),
-                                            _ => 1 + ench_rand_below(&mut oxr, 5),
-                                        };
-                                        survival::xp_orbs(&world, pdim, x as f64 + 0.5, y as f64 + 0.5, z as f64 + 0.5, amount);
-                                    }
-                                }
                                 survival::exhaust(&world, eid, 0.025);
                                 // Durabilite outil + Unbreaking
-                                if max_durability(held_item) > 0 && hardness > 0.0 {
-                                    let wear_nbt = match inv_nbt.get(36 + held) { Some(v) => v.clone(), None => Vec::new() };
+                                let wear = blocks::break_wear(held_item, bid);
+                                if wear > 0 {
                                     if let Some(slot) = inventory.get_mut(36 + held) {
-                                        if ench_wear(slot, &wear_nbt, 1, false, hash2i(x, z, y as u64)) {
+                                        if ench_wear(slot, &held_nbt_dig, wear, false, hash2i(x, z, y as u64)) {
                                             broadcast_dim(&world, pdim, -1, 0x29, &sound_payload("random.break", px, py, pz, 0.8, 100));
                                             if let Some(n) = inv_nbt.get_mut(36 + held) { *n = Vec::new(); }
                                         }
@@ -24282,8 +24186,6 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                                     let _ = send_packet(&tx, true, 0x30, &window_items_payload_nbt(&inventory, &inv_nbt));
                                 }
                             }
-                            broadcast_dim(&world, pdim, -1, 0x29, &sound_payload("dig.stone", x as f64, y as f64, z as f64, 0.8, 90));
-                            broadcast_dim(&world, pdim, -1, 0x2A, &particle_payload(11, x as f64, y as f64, z as f64, 12));
                         }
                     }
                 }
@@ -24316,6 +24218,9 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                     }
                     let target_state = block_at_dim(&world, pdim, x, y, z);
                     let target_id = target_state >> 4;
+                    // Accroupi avec un objet en main : le bloc vise n'agit pas.
+                    let sneaking = { let g = world.lock(); g.players.iter().any(|p| p.eid == eid && p.sneaking) };
+                    let use_id = if sneaking && item > 0 { 0 } else { target_id };
                     // Portee vanilla: distance oeil->bloc <= 8 (64 carre).
                     let reach_ok = if face == 255 { true } else {
                         let dx = px - (x as f64 + 0.5);
@@ -24478,17 +24383,17 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                             let _ = send_packet(&tx, true, 0x08, &payload);
                             broadcast_dim(&world, pdim, -1, 0x2A, &particle_payload(11, px, py + 1.0, pz, 30));
                         }
-                    } else if target_id == 69 {
+                    } else if use_id == 69 {
                         set_block_dim(&world, pdim, x, y, z, target_state ^ 8);
                         broadcast_dim(&world, pdim, -1, 0x29, &sound_payload("random.click", x as f64, y as f64, z as f64, 0.5, 100));
-                    } else if target_id == 77 || target_id == 143 {
+                    } else if use_id == 77 || use_id == 143 {
                         // v13 bouton MechSim: pierre 20t, bois 30t
                         mech_bridge(&world, pdim, x, y, z, 3, 0);
                         broadcast_dim(&world, pdim, -1, 0x29, &sound_payload("random.click", x as f64, y as f64, z as f64, 0.5, 100));
-                    } else if target_id == 70 || target_id == 72 {
+                    } else if use_id == 70 || use_id == 72 {
                         set_block_dim(&world, pdim, x, y, z, target_state | 8);
                         schedule(&world, 20, x, y, z, pdim);
-                    } else if target_id == 25 {
+                    } else if use_id == 25 {
                         let below_id = block_at_dim(&world, pdim, x, y - 1, z) >> 4;
                         let note = {
                             let mut g = world.lock();
@@ -24502,22 +24407,22 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                         let pitch_byte = (pitch * 63.0).clamp(1.0, 255.0) as u8;
                         broadcast_dim(&world, pdim, -1, 0x29, &sound_payload("note.harp", x as f64, y as f64, z as f64, 3.0, pitch_byte));
                         broadcast_dim(&world, pdim, -1, 0x2A, &particle_payload(23, x as f64 + 0.5, y as f64 + 1.2, z as f64 + 0.5, 1));
-                    } else if target_id == 93 || target_id == 94 {
+                    } else if use_id == 93 || use_id == 94 {
                         // repeteur: clic cycle le delai 2/4/6/8 (bits 2-3)
                         let meta = target_state & 15;
                         let delay = ((meta >> 2) + 1) & 3;
                         set_block_dim(&world, pdim, x, y, z,
                             (target_id << 4) | (meta & 3) | (delay << 2));
-                    } else if target_id == 149 || target_id == 150 {
+                    } else if use_id == 149 || use_id == 150 {
                         // comparateur: clic bascule compare/soustraction (bit4)
                         set_block_dim(&world, pdim, x, y, z, target_state ^ 4);
-                    } else if target_id == 137 {
+                    } else if use_id == 137 {
                         if admin_op_level(&world, &name) >= 2 && gamemode == 1 {
                             let _ = send_packet(&tx, true, 0x35, &admin_cmdblock_payload(&world, pdim, x, y, z));
                         } else {
                             let _ = send_packet(&tx, true, 0x02, &chat_payload("Command block: op niveau 2 + creatif requis"));
                         }
-                    } else if target_id == 84 {
+                    } else if use_id == 84 {
                         // v16 jukebox : disque 2256..2267 insere (meta),
                         // son record.*, clic main vide ejecte en drop.
                         let meta = target_state & 15;
@@ -24552,7 +24457,7 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                             spawn_drop(&world, (2255 + meta as i32) as i16,
                                        x, y + 1, z, pdim);
                         }
-                    } else if target_id == 54 || target_id == 146 {
+                    } else if use_id == 54 || use_id == 146 {
                         // Coffre simple (27) ou double coffre adjacent (54)
                         let mut adj: Option<(i32, i32, i32)> = None;
                         let dirs: [(i32, i32); 4] = [(1, 0), (-1, 0), (0, 1), (0, -1)];
@@ -24594,7 +24499,7 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                             let _ = send_packet(&tx, true, 0x2D, &open_window_payload(1, "minecraft:chest", "Coffre", 27));
                             let _ = send_packet(&tx, true, 0x30, &window_items_generic(1, &slots, 27));
                         }
-                    } else if target_id == 23 || target_id == 158 {
+                    } else if use_id == 23 || use_id == 158 {
                         // Dispenser (23) / Dropper (158): 9 slots
                         open_kind = 12;
                         open_pos = (x, y, z);
@@ -24608,7 +24513,7 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                         let wtitle = if target_id == 23 { "Distributeur" } else { "Dropper" };
                         let _ = send_packet(&tx, true, 0x2D, &open_window_payload(12, wtype, wtitle, 9));
                         let _ = send_packet(&tx, true, 0x30, &window_items_generic(12, &slots, 9));
-                    } else if target_id == 154 {
+                    } else if use_id == 154 {
                         // Hopper (154): 5 slots
                         open_kind = 13;
                         open_pos = (x, y, z);
@@ -24620,7 +24525,7 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                         };
                         let _ = send_packet(&tx, true, 0x2D, &open_window_payload(13, "minecraft:hopper", "Entonnoir", 5));
                         let _ = send_packet(&tx, true, 0x30, &window_items_generic(13, &slots, 5));
-                    } else if target_id == 61 || target_id == 62 {
+                    } else if use_id == 61 || use_id == 62 {
                         open_kind = 2;
                         open_pos = (x, y, z);
                         let (slots, fst) = {
@@ -24634,7 +24539,7 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                         for (prop, val) in rules::gameplay::furnace_window_props(fst.0, fst.2, fst.1).iter() {
                             send_window_property(&tx, 2, *prop, *val);
                         }
-                    } else if target_id == 58 {
+                    } else if use_id == 58 {
                         open_kind = 3;
                         open_pos = (x, y, z);
                         let _ = send_packet(&tx, true, 0x2D, &open_window_payload(3, "minecraft:crafting_table", "Etabli", 0));
@@ -24645,7 +24550,7 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                             }
                         }
                         let _ = send_packet(&tx, true, 0x30, &window_items_generic(3, &all, 10));
-                    } else if target_id == 116 {
+                    } else if use_id == 116 {
                         open_kind = 4;
                         open_pos = (x, y, z);
                         // v25 fix course test_v4: precalculer bibliotheques et offres AVANT 0x2D
@@ -24665,7 +24570,7 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                             }
                         }
                         send_window_property(&tx, 4, 3, (ench_seed & 0xFFFFFFF0) as i16);
-                    } else if target_id == 117 {
+                    } else if use_id == 117 {
                         open_kind = 5;
                         open_pos = (x, y, z);
                         let (slots, btimer) = {
@@ -24677,7 +24582,7 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                         let _ = send_packet(&tx, true, 0x2D, &open_window_payload(5, "minecraft:brewing_stand", "Alambic", 4));
                         let _ = send_packet(&tx, true, 0x30, &window_items_generic(5, &slots, 4));
                         send_window_property(&tx, 5, 0, (400 - btimer).max(0) as i16);
-                    } else if target_id == 130 {
+                    } else if use_id == 130 {
                         // v17 ender chest: 27 slots par joueur, persistes.
                         open_kind = 10;
                         open_pos = (x, y, z);
@@ -24690,14 +24595,14 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                         let _ = send_packet(&tx, true, 0x2D, &open_window_payload(10, "minecraft:ender_chest", "Coffre de l'Ender", 27));
                         let _ = send_packet(&tx, true, 0x30, &window_items_generic(10, &slots, 27));
                         broadcast_dim(&world, pdim, -1, 0x29, &sound_payload("random.chestopen", x as f64, y as f64, z as f64, 0.5, 80));
-                    } else if target_id == 145 {
+                    } else if use_id == 145 {
                         // v17 enclume: fenetre 3 slots, reparation/combinaison.
                         open_kind = 8;
                         open_pos = (x, y, z);
                         anvil_slots = vec![(-1, 0, 0, 0); 3];
                         let _ = send_packet(&tx, true, 0x2D, &open_window_payload(8, "minecraft:anvil", "Enclume", 3));
                         let _ = send_packet(&tx, true, 0x30, &window_items_generic(8, &anvil_slots, 3));
-                    } else if target_id == 138 {
+                    } else if use_id == 138 {
                         // v18 balise: fenetre 1 slot paiement, effet zone
                         // par pyramide (v18_beacon_tick).
                         open_kind = 9;
@@ -24705,12 +24610,12 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                         beacon_slots = vec![(-1, 0, 0, 0); 1];
                         let _ = send_packet(&tx, true, 0x2D, &open_window_payload(9, "minecraft:beacon", "Balise", 1));
                         let _ = send_packet(&tx, true, 0x30, &window_items_generic(9, &beacon_slots, 1));
-                    } else if target_id == 26 && pdim != 0 {
+                    } else if use_id == 26 && pdim != 0 {
                         // v26 vanilla: lit explose Nether/End (puissance 5 + feu).
                         set_block_dim(&world, pdim, x, y, z, 0);
                         explode_with_power(&world, pdim, x, y, z, 5.0, true);
                         broadcast(&world, -1, 0x02, &chat_payload("Le lit explose !"));
-                    } else if target_id == 26 {
+                    } else if use_id == 26 {
                         // v26 lit Overworld: night/thunder/monsters/distance/0x0A Use Bed
                         let (wtime, is_thunder, monster_near) = {
                             let g = world.lock();
@@ -24749,7 +24654,7 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                             };
                             let _ = send_packet(&tx, true, 0x02, &chat_payload(msg));
                         }
-                    } else if target_id == 118 {
+                    } else if use_id == 118 {
                         let cur_lvl = (target_state & 3) as u8;
                         let (new_lvl, ret_item, changed) = bridge::world::special_cauldron_interact(cur_lvl, item);
                         if changed {
@@ -24760,7 +24665,7 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                             }
                             broadcast_dim(&world, pdim, -1, 0x29, &sound_payload("game.player.swim.splash", x as f64, y as f64, z as f64, 0.5, 100));
                         }
-                    } else if target_id == 92 {
+                    } else if use_id == 92 {
                         let meta = (target_state & 15) as u8;
                         let (next_block, food_gain, sat_gain) = bridge::world::special_cake_bite(meta);
                         if let Some(nb) = next_block { set_block_dim(&world, pdim, x, y, z, nb); }
@@ -24777,7 +24682,7 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                             out
                         };
                         let _ = send_packet(&tx, true, 0x06, &health_payload(h, f));
-                    } else if v19_is_door(target_id) || target_id == 96 {
+                    } else if v19_is_door(target_id) || use_id == 96 {
                         v19_toggle_door(&world, pdim, x, y, z, true);
                     } else if face <= 5 {
                         let mut plugin_cancelled = gamemode == 2 || gamemode == 3;
@@ -24801,31 +24706,7 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                         let bx = x.wrapping_add(dx);
                         let by = y.wrapping_add(dy);
                         let bz = z.wrapping_add(dz);
-                        // Destination remplaçable + pas de collision
-                        // avec le joueur pour les poses de blocs.
-                        let dest_id = block_at_dim(&world, pdim, bx, by, bz) >> 4;
-                        let dest_ok = v23_replaceable(dest_id);
-                        let collides_player = item > 0 && item < 256
-                            && v23_solid(item as u16)
-                            && (bx as f64) < px + 0.3
-                            && (bx as f64 + 1.0) > px - 0.3
-                            && (bz as f64) < pz + 0.3
-                            && (bz as f64 + 1.0) > pz - 0.3
-                            && (by as f64) < py + 1.8
-                            && (by as f64 + 1.0) > py;
-                        let place_blocked = (!dest_ok || collides_player)
-                            && item > 0 && item < 256
-                            && item != 259;
-                        if place_blocked {
-                            let mut payload = Vec::new();
-                            payload.extend_from_slice(
-                                &encode_pos(bx, by, bz).to_be_bytes());
-                            write_varint(&mut payload,
-                                block_at_dim(&world, pdim, bx, by, bz) as u32);
-                            let _ = send_packet(&tx, true, 0x23, &payload);
-                            let _ = send_packet(&tx, true, 0x30,
-                                &window_items_payload_nbt(&inventory, &inv_nbt));
-                        } else if item == 259 {
+                        if item == 259 {
                             // Briquet: portail si cadre obsidienne, sinon feu.
                             // RC-20 vanilla 1.8.9: briquet sur TNT amorce
                             // sans poser de bloc de feu (rapport 02 §4).
@@ -24838,6 +24719,16 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                             if target_id == 46 {
                                 // v13 briquet TNT: meche 80, pas explosion immediate
                                 mech_bridge(&world, pdim, x, y, z, 5, 0);
+                            }
+                            broadcast_dim(&world, pdim, -1, 0x29, &sound_payload("fire.ignite", bx as f64 + 0.5, by as f64 + 0.5, bz as f64 + 0.5, 1.0, 63));
+                            if gamemode != 1 {
+                                let worn = match inv_nbt.get(36 + held) { Some(v) => v.clone(), None => Vec::new() };
+                                if let Some(slot) = inventory.get_mut(36 + held) {
+                                    if ench_wear(slot, &worn, 1, false, hash2i(x, z, y as u64 ^ 0x259)) {
+                                        if let Some(n) = inv_nbt.get_mut(36 + held) { *n = Vec::new(); }
+                                    }
+                                }
+                                let _ = send_packet(&tx, true, 0x30, &window_items_payload_nbt(&inventory, &inv_nbt));
                             }
                         } else if item == 325 {
                             let tmeta = target_state & 15;
@@ -24890,33 +24781,6 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                             spawn_vehicle(&world, 1, bx as f64, by as f64, bz as f64, pdim);
                         } else if item == 328 {
                             spawn_vehicle(&world, 10, bx as f64, by as f64, bz as f64, pdim);
-                        } else if !plugin_cancelled && (item == 66 || item == 27 || item == 28 || item == 157) && by >= 1 && by < 256 {
-                            let meta = rail_place_meta(&world, pdim, bx, by, bz, item, pyaw);
-                            if item == 137 && !(admin_op_level(&world, &name) >= 2 && gamemode == 1) {
-                                let _ = send_packet(&tx, true, 0x02, &chat_payload("Command block: op niveau 2 + creatif requis"));
-                            } else {
-                                set_block_dim(&world, pdim, bx, by, bz, ((item as u16) << 4) | meta);
-                                if item == 137 { admin_cmdblock_place(&world, pdim, bx, by, bz); }
-                            }
-                            rail_refresh_neighbors(&world, pdim, bx, by, bz);
-                            if gamemode == 0 {
-                                if let Some(slot) = inventory.get_mut(36 + held) {
-                                    slot.1 = slot.1.wrapping_sub(1);
-                                    if slot.1 == 0 { *slot = (-1, 0, 0, 0); }
-                                }
-                                let _ = send_packet(&tx, true, 0x30, &window_items_payload(&inventory));
-                            }
-                        } else if !plugin_cancelled && item == 397 && by >= 1 && by < 256 {
-                            let dmgv = match inventory.get(36 + held) { Some(sl) => sl.2, None => 0 };
-                            set_block_dim(&world, pdim, bx, by, bz, (144 << 4) | 1);
-                            if gamemode == 0 {
-                                if let Some(slot) = inventory.get_mut(36 + held) {
-                                    slot.1 = slot.1.wrapping_sub(1);
-                                    if slot.1 == 0 { *slot = (-1, 0, 0, 0); }
-                                }
-                                let _ = send_packet(&tx, true, 0x30, &window_items_payload(&inventory));
-                            }
-                            if dmgv == 1 { try_spawn_wither(&world, pdim, bx, by, bz); }
                         } else if !plugin_cancelled && (item == 290 || item == 291 || item == 292 || item == 293 || item == 294)
                             && (target_id == 2 || target_id == 3 || target_id == 110) && face == 1 {
                             // v18 houe: labourage terre/herbe/mycellium.
@@ -24926,19 +24790,6 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                                 if let Some(slot) = inventory.get_mut(36 + held) {
                                     slot.2 += 1;
                                     if slot.2 as i32 >= max_durability(item) { *slot = (-1, 0, 0, 0); }
-                                }
-                                let _ = send_packet(&tx, true, 0x30, &window_items_payload(&inventory));
-                            }
-                        } else if !plugin_cancelled && item == 425 && by >= 1 && by < 256 {
-                            // v18 banniere: bloc 176 sol / 177 mur,
-                            // meta = couleur (motifs NBT non geres).
-                            let color = match inventory.get(36 + held) { Some(sl) => (sl.2 & 15) as u16, None => 0 };
-                            let block = if face == 1 { 176u16 } else { 177u16 };
-                            set_block_dim(&world, pdim, bx, by, bz, (block << 4) | color);
-                            if gamemode == 0 {
-                                if let Some(slot) = inventory.get_mut(36 + held) {
-                                    slot.1 = slot.1.wrapping_sub(1);
-                                    if slot.1 == 0 { *slot = (-1, 0, 0, 0); }
                                 }
                                 let _ = send_packet(&tx, true, 0x30, &window_items_payload(&inventory));
                             }
@@ -24965,12 +24816,7 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                                 }
                                 let _ = send_packet(&tx, true, 0x30, &window_items_payload(&inventory));
                             }
-                        } else if !plugin_cancelled && v19_door_block_for_item(item) >= 0 {
-                            if v19_place_door(&world, pdim, bx, by, bz, item, pyaw) && gamemode == 0 {
-                                if let Some(slot) = inventory.get_mut(36 + held) { slot.1 = slot.1.wrapping_sub(1); if slot.1 == 0 { *slot = (-1,0,0,0); } }
-                                let _ = send_packet(&tx, true, 0x30, &window_items_payload(&inventory));
-                            }
-                        } else if !plugin_cancelled && v19_plant_state(item, target_id, target_state & 15, face) >= 0 {
+                        } else if !plugin_cancelled && item != 338 && item != 6 && v19_plant_state(item, target_id, target_state & 15, face) >= 0 {
                             let st = v19_plant_state(item, target_id, target_state & 15, face) as u16;
                             let (px2,py2,pz2) = if st >> 4 == 127 { (x,y,z) } else { (bx,by,bz) };
                             set_block_dim(&world, pdim, px2, py2, pz2, st);
@@ -25002,49 +24848,57 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                                     }
                                 }
                             }
-                        } else if !plugin_cancelled && item > 0 && item < 256 && by >= 1 && by < 256 {
-                            let held_meta = match inventory.get(36 + held) { Some(slot) => slot.2, None => 0 };
-                            let meta: u16 = if is_meta_block(item) {
-                                (held_meta & 15) as u16
-                            } else if item == 69 {
-                                5 | 8
-                            } else if item == 50 || item == 76 || item == 75 {
-                                5
-                            } else if item == 93 || item == 149 || item == 33
-                                || item == 29 || item == 23 || item == 158 {
-                                mech_place_meta(item, pyaw)
+                        } else if !plugin_cancelled && blocks::block_of_item(item) >= 0 {
+                            let cursor_y = match _cursor_vec.1 { Some(v) => v as f32 / 16.0, None => 0.5 };
+                            let item_nbt = match inv_nbt.get(36 + held) { Some(v) => v.clone(), None => Vec::new() };
+                            let denied = item == 137 && !(admin_op_level(&world, &name) >= 2 && gamemode == 1);
+                            let placed = if denied {
+                                let _ = send_packet(&tx, true, 0x02, &chat_payload("Command block: op niveau 2 + creatif requis"));
+                                None
                             } else {
-                                let (_pid, pmeta) = rules::world::placement_meta_1to1(
-                                    item as u16, (held_meta & 15) as u8, face,
-                                    0.5, 0.5, 0.5, pyaw, ppitch,
-                                );
-                                (pmeta & 15) as u16
+                                blocks::place(&world, pdim, (x, y, z), face, cursor_y, held_slot, &item_nbt, (px, py, pz), pyaw)
                             };
-                            set_block_dim(&world, pdim, bx, by, bz, ((item as u16) << 4) | meta);
-                            if item == 19 && meta == 0 {
-                                let mut wblocks: Vec<(i32, i32, i32, u16)> = Vec::new();
-                                for dy in -6..=6i32 {
-                                    for dz in -6..=6i32 {
-                                        for dx in -6..=6i32 {
-                                            let st = block_at_dim(&world, pdim, bx + dx, by + dy, bz + dz);
-                                            let idw = st >> 4;
-                                            if idw == 8 || idw == 9 { wblocks.push((bx + dx, by + dy, bz + dz, st)); }
+                            match placed {
+                                Some((sx, sy, sz, state)) => {
+                                    if state >> 4 == 137 { admin_cmdblock_place(&world, pdim, sx, sy, sz); }
+                                    if state >> 4 == 63 || state >> 4 == 68 {
+                                        let _ = send_packet(&tx, true, 0x36, &encode_pos(sx, sy, sz).to_be_bytes());
+                                    }
+                                    if item == 19 && state & 15 == 0 {
+                                        let mut wblocks: Vec<(i32, i32, i32, u16)> = Vec::new();
+                                        for dy in -6..=6i32 {
+                                            for dz in -6..=6i32 {
+                                                for dx in -6..=6i32 {
+                                                    let st = block_at_dim(&world, pdim, sx + dx, sy + dy, sz + dz);
+                                                    let idw = st >> 4;
+                                                    if idw == 8 || idw == 9 { wblocks.push((sx + dx, sy + dy, sz + dz, st)); }
+                                                }
+                                            }
+                                        }
+                                        let absorbed = bridge::world::special_sponge_absorb_bfs(sx, sy, sz, &wblocks);
+                                        if !absorbed.is_empty() {
+                                            for (ax, ay, az) in absorbed.iter() { set_block_dim(&world, pdim, *ax, *ay, *az, 0); }
+                                            set_block_dim(&world, pdim, sx, sy, sz, (19 << 4) | 1);
                                         }
                                     }
+                                    if gamemode != 1 {
+                                        if let Some(slot) = inventory.get_mut(36 + held) {
+                                            slot.1 = slot.1.wrapping_sub(1);
+                                            if slot.1 == 0 { *slot = (-1, 0, 0, 0); }
+                                        }
+                                        let _ = send_packet(&tx, true, 0x30, &window_items_payload_nbt(&inventory, &inv_nbt));
+                                    }
                                 }
-                                let absorbed = bridge::world::special_sponge_absorb_bfs(bx, by, bz, &wblocks);
-                                if !absorbed.is_empty() {
-                                    for (ax, ay, az) in absorbed.iter() { set_block_dim(&world, pdim, *ax, *ay, *az, 0); }
-                                    set_block_dim(&world, pdim, bx, by, bz, (19 << 4) | 1);
+                                None => {
+                                    // Refus : le client retire le bloc qu'il a cru poser.
+                                    for (rx, ry, rz) in [(x, y, z), (bx, by, bz)].iter() {
+                                        let mut payload = Vec::new();
+                                        payload.extend_from_slice(&encode_pos(*rx, *ry, *rz).to_be_bytes());
+                                        write_varint(&mut payload, block_at_dim(&world, pdim, *rx, *ry, *rz) as u32);
+                                        let _ = send_packet(&tx, true, 0x23, &payload);
+                                    }
+                                    let _ = send_packet(&tx, true, 0x30, &window_items_payload_nbt(&inventory, &inv_nbt));
                                 }
-                            }
-                            broadcast_dim(&world, pdim, -1, 0x29, &sound_payload("dig.stone", bx as f64, by as f64, bz as f64, 0.6, 110));
-                            if gamemode == 0 {
-                                if let Some(slot) = inventory.get_mut(36 + held) {
-                                    slot.1 = slot.1.wrapping_sub(1);
-                                    if slot.1 == 0 { *slot = (-1, 0, 0, 0); }
-                                }
-                                let _ = send_packet(&tx, true, 0x30, &window_items_payload(&inventory));
                             }
                         }
                     }
@@ -26127,6 +25981,7 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                             matches!(b, 8 | 9 | 65 | 106)
                         };
                         let mut crit_seen = false;
+                        let mut leash_drop = false;
                         let (mob_kind, mob_hp, mx, my, mz, ent_events,
                              interact_handled, interact_action,
                              interact_replacement, interact_metadata,
@@ -26186,33 +26041,37 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                             if action_type == 1 && !boss_invul {
                                 let whole = survival::mob_whole_damage(&mut g, target_eid, dmg);
                                 ent_events = ent_damage_locked(&mut g, target_eid, whole, 0, looting);
-                            } else if action_type != 1 && held_slot.0 == 421 {
+                            } else if action_type == 0 && g.leashes.contains_key(&target_eid) {
+                                // Un second clic detache la bete et rend la laisse.
+                                g.leashes.remove(&target_eid);
+                                extra_pkt = Some((0x1B, survival::attach_payload(target_eid, -1)));
+                                leash_drop = true;
+                            } else if action_type == 0 && held_slot.0 == 421 {
                                 let raw_name = ench_item_name(&held_nbt);
                                 let (applied_name, persist) = bridge::gameplay::name_tag_apply(&raw_name);
                                 if persist && target_kind > 0 && target_kind != 120 {
                                     let mut mp: Vec<u8> = Vec::new();
                                     write_varint(&mut mp, target_eid as u32);
-                                    mp.push(2);
-                                    mp.push(4);
+                                    mp.push((4 << 5) | 2);
                                     write_string(&mut mp, &applied_name);
-                                    mp.push((3 << 5) | 0);
+                                    mp.push(3);
                                     mp.push(1);
                                     mp.push(127);
                                     let _ = bridge::gameplay::name_tag_nbt_bytes(&applied_name, true);
                                     extra_pkt = Some((0x1C, mp));
                                     interact = (true, 1, -1, false, false);
                                 }
-                            } else if action_type != 1 && held_slot.0 == 420 && target_kind >= 90 && target_kind <= 101 {
-                                let lout = bridge::gameplay::lead_attach_toggle(target_eid, false, -1, eid, true);
-                                if !lout.attach_0x1b_payload.is_empty() {
-                                    extra_pkt = Some((0x1B, lout.attach_0x1b_payload));
+                            } else if action_type == 0 && held_slot.0 == 420 && target_kind >= 90 && target_kind <= 101 {
+                                if !g.leashes.contains_key(&target_eid) {
+                                    g.leashes.insert(target_eid, eid);
+                                    extra_pkt = Some((0x1B, survival::attach_payload(target_eid, eid)));
+                                    interact = (true, 1, -1, false, false);
                                 }
-                                interact = (true, if lout.consume_lead { 1 } else { 0 }, -1, false, false);
-                            } else if action_type != 1 && held_slot.0 == 359 && target_kind == 97 {
+                            } else if action_type == 0 && held_slot.0 == 359 && target_kind == 97 {
                                 let mut rng = hash2i(target_eid, eid, 0x359);
                                 let sout = bridge::gameplay::shears_interaction(97, true, false, 0, &mut rng);
                                 if sout.valid { interact = (true, 3, -1, true, false); }
-                            } else if action_type != 1 {
+                            } else if action_type == 0 {
                                 if target_kind == 54 && held_slot.0 == 322 && held_slot.2 == 0 {
                                     let mut crng = bridge::entities::java_lcg_new((target_eid as i64) ^ 0xC02E);
                                     let cs = bridge::entities::zombie_villager_start_cure(&mut crng);
@@ -26239,6 +26098,9 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                         }
                         if let Some((ep_id, ep_bytes)) = extra_pkt {
                             broadcast_dim(&world, pdim, -1, ep_id, &ep_bytes);
+                        }
+                        if leash_drop {
+                            spawn_drop(&world, 420, block_coord(mx), block_coord(my) + 1, block_coord(mz), pdim);
                         }
                         if interact_handled && gamemode == 0 && interact_action != 0 {
                             if let Some(slot) = inventory.get_mut(36 + held) {
@@ -26953,6 +26815,7 @@ fn load_server_properties(world: &World) -> Option<u16> {
                     g.props_has_white_list = true;
                 }
                 "spawn-monsters" => { g.spawn_monsters = config_bool(value); }
+                "spawn-animals" => { g.spawn_animals = config_bool(value); }
                 "allow-nether" => { g.allow_nether = config_bool(value); }
                 "enable-command-block" => { g.enable_command_block = config_bool(value); }
                 _ => {}
@@ -27165,6 +27028,7 @@ fn main() {
         brewing: HashMap::new(),
         brew_timer: HashMap::new(),
         beacons: HashMap::new(),
+        decor: HashMap::new(),
         projectiles: Vec::new(),
         time: 6000,
         weather: 0,
@@ -27207,11 +27071,12 @@ fn main() {
         debug_started_tick: -1, published_port: -1,
         block_data: HashMap::new(), entity_data: HashMap::new(),
         banned_ips: Vec::new(), ban_ip_reasons: HashMap::new(),
-        mob_fire: HashMap::new(), shots: HashMap::new(), stuck_arrows: Vec::new(),
+        mob_fire: HashMap::new(), shots: HashMap::new(), stuck_arrows: Vec::new(), leashes: HashMap::new(), primed_tnt: Vec::new(),
         orbs: Vec::new(), mob_frac: HashMap::new(),
         view_distance: 2,
         // v27 server.properties : defauts vanilla 1.8.9 des cles cablees
         spawn_monsters: true,
+        spawn_animals: true,
         allow_nether: true,
         enable_command_block: false,
         props_has_white_list: false,
@@ -27291,12 +27156,15 @@ fn main() {
     }
     // Population initiale
     let sy = (overworld_height(12, 12) + 1) as f64;
-    if !loaded_mobs {
+    let (animals, monsters) = { let g = world.lock(); (g.spawn_animals, g.spawn_monsters) };
+    if !loaded_mobs && animals {
     spawn_mob(&world, 90, 12.5, sy, 12.5, 0);
     spawn_mob(&world, 92, 14.5, sy, 10.5, 0);
     spawn_mob(&world, 91, 10.5, sy, 14.5, 0);
     spawn_mob(&world, 93, 13.5, sy, 13.5, 0);
     spawn_mob(&world, 120, 16.5, sy, 16.5, 0);
+    }
+    if !loaded_mobs && monsters {
     spawn_mob(&world, 54, 30.5, sy, 30.5, 0);
     spawn_mob(&world, 51, 32.5, sy, 28.5, 0);
     spawn_mob(&world, 52, 28.5, sy, 32.5, 0);
@@ -27628,6 +27496,11 @@ fn sapling_advance(world: &World, dim: i32, x: i32, y: i32, z: i32, meta: u16, r
         return;
     }
     let kind = meta & 7;
+    // Chene noir (toujours), sapin et jungle geants : quatre pousses en carre.
+    if matches!(kind, 1 | 3 | 5) && big_tree_grow(world, dim, x, y, z, kind, rng) {
+        return;
+    }
+    if kind == 5 { return; }
     let (low, more) = match kind { 0 => (4, 3), 1 => (6, 4), 2 => (5, 3), 3 => (4, 7), 4 => (5, 3), _ => return };
     let height = low + v19_rand_below(rng, more);
     if y + height + 1 > 255 { return; }
@@ -27651,6 +27524,49 @@ fn sapling_advance(world: &World, dim: i32, x: i32, y: i32, z: i32, meta: u16, r
         }}
     }
     for dy in 0..height { set_block_dim(world, dim, x, y + dy, z, (log << 4) | (kind & 3)); }
+}
+
+// Grand arbre sur quatre pousses : chene noir, sapin ou jungle. Faux si le
+// carre n'est pas complet (la pousse seule suit alors sa regle).
+fn big_tree_grow(world: &World, dim: i32, x: i32, y: i32, z: i32, kind: u16, rng: &mut u64) -> bool {
+    let is_sapling = |sx: i32, sz: i32| -> bool {
+        let s = block_at_dim(world, dim, sx, y, sz);
+        s >> 4 == 6 && s & 7 == kind
+    };
+    let corner = [(0i32, 0i32), (-1, 0), (0, -1), (-1, -1)].iter().map(|d| (x + d.0, z + d.1))
+        .find(|c| is_sapling(c.0, c.1) && is_sapling(c.0 + 1, c.1) && is_sapling(c.0, c.1 + 1) && is_sapling(c.0 + 1, c.1 + 1));
+    let (ox, oz) = match corner { Some(v) => v, None => return false };
+    let height = match kind {
+        1 => 13 + v19_rand_below(rng, 6),
+        3 => 12 + v19_rand_below(rng, 8),
+        _ => 6 + v19_rand_below(rng, 3),
+    };
+    if y + height + 2 > 255 { return true; }
+    for dy in 1..=height + 1 {
+        for dx in -1..=2 { for dz in -1..=2 {
+            let id = block_at_dim(world, dim, ox + dx, y + dy, oz + dz) >> 4;
+            if !matches!(id, 0 | 6 | 18 | 31 | 106 | 161) { return true; }
+        }}
+    }
+    let (log, leaf, variant): (u16, u16, u16) = if kind == 5 { (162, 161, 1) } else { (17, 18, kind) };
+    for dy in height - 2..=height + 1 {
+        let around: i32 = if dy >= height { 1 } else { 2 };
+        for dx in -around..=around + 1 { for dz in -around..=around + 1 {
+            let edge_x = dx == -around || dx == around + 1;
+            let edge_z = dz == -around || dz == around + 1;
+            if edge_x && edge_z { continue; }
+            if block_at_dim(world, dim, ox + dx, y + dy, oz + dz) == 0 {
+                set_block_dim(world, dim, ox + dx, y + dy, oz + dz, (leaf << 4) | variant);
+            }
+        }}
+    }
+    set_block_dim(world, dim, ox, y - 1, oz, 3 << 4);
+    for dy in 0..height {
+        for (dx, dz) in [(0i32, 0i32), (1, 0), (0, 1), (1, 1)].iter() {
+            set_block_dim(world, dim, ox + dx, y + dy, oz + dz, (log << 4) | variant);
+        }
+    }
+    true
 }
 
 fn v19_crop_random_tick(world: &World, dim: i32, x: i32, y: i32, z: i32,
@@ -27812,7 +27728,8 @@ fn v19_crop_random_tick(world: &World, dim: i32, x: i32, y: i32, z: i32,
             // faible ; sinon 4 tentatives de propagation.
             let above = block_at_dim_bmap(world, dim, x, y + 1, z, bmap) >> 4;
             let above_light = v19_light_at(world, dim, x, y + 1, z, day, bmap);
-            if v17_is_opaque(above) && above_light < 4 {
+            // Sous un bloc qui mange la lumiere (opacite > 2), l'herbe meurt.
+            if light_opacity(above) > 2 {
                 set_block_dim(world, dim, x, y, z, 3 << 4);
             } else if above_light >= 9 {
                 for _ in 0..4 {
@@ -28998,9 +28915,10 @@ fn spawn_drop_meta(world: &World, item: i16, meta: i16, x: i32, y: i32,
 fn v19_support_top(state: u16) -> f64 {
     let id = state >> 4;
     let meta = state & 15;
-    if mech_replaceable(id) || mech_is_fluid(id) || id == 51 { return 0.0; }
+    if mech_replaceable(id) || mech_is_fluid(id) || id == 51 || id == 30 { return 0.0; }
     if id == 44 || id == 126 { return if meta < 8 { 0.5 } else { 1.0 }; }
     if id == 78 { return (meta as f64 + 1.0) / 8.0; }
+    if id == 88 { return 0.875; }
     if id == 171 { return 0.0625; }
     if !is_solid_id(id) { return 0.0; }
     1.0
@@ -29313,10 +29231,16 @@ fn v19_item_tick(world: &World, counter: u64) {
                 // Flottement : poussee vers la surface + drag fort.
                 d.vy += 0.0005;
                 if d.vy > 0.05 { d.vy = 0.05; }
-                d.vx *= 0.99; d.vz *= 0.99;
+                let (fx, fz) = {
+                    let g = world.lock();
+                    survival::flow_at(edits_ref(&g, d.dim), bx, by, bz)
+                };
+                d.vx = (d.vx + fx * 0.014) * 0.82;
+                d.vz = (d.vz + fz * 0.014) * 0.82;
             } else if here_id == 30 {
-                d.vx *= 0.25; d.vy *= 0.05; d.vz *= 0.25;
-                d.vy -= 0.04;
+                // Toile : tout le mouvement est mange, reste une lente descente.
+                d.vx = 0.0; d.vz = 0.0;
+                d.vy = -0.002;
             } else {
                 d.vy -= 0.04;
             }

@@ -1236,6 +1236,7 @@ def run_all():
         a.chat(f"/setblock {cx + 6} {by} {fz} 60 5")
         a.chat(f"/setblock {cx + 8} {by} {bz} 18 0")
         a.chat(f"/setblock {cx + 10} {by} {bz} 79")
+        a.chat(f"/setblock {cx + 11} {by} {bz} 89")  # ice melts by block light, not by daylight
         a.move(cx + 6.5, by + 1.0, bz + 3.0)
         # Sugar cane grows after 16 random ticks: about 66 ticks at this speed.
         a.wait_until(lambda c: (c.blocks.get((cx + 4, by + 1, cz), 0) >> 4) == 83, 20.0)

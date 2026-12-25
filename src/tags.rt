@@ -88,6 +88,9 @@ pub fn save_tiles(g: &Shared) -> String {
     for (pos, v) in g.beacons.iter() {
         s.push_str(&format!("BEA {} {} {} {} {} {}\n", pos.0, pos.1, pos.2, pos.3, v.0, v.1));
     }
+    for (pos, v) in g.decor.iter() {
+        s.push_str(&format!("DEC {} {} {} {} {} {}\n", pos.0, pos.1, pos.2, pos.3, v.0, save_field(v.1)));
+    }
     for (pos, v) in g.note_pitches.iter() {
         s.push_str(&format!("NOTE {} {} {} {} {}\n", pos.0, pos.1, pos.2, pos.3, v));
     }
@@ -106,6 +109,7 @@ pub fn load_tile(g: &mut Shared, parts: &Vec<&str>) -> bool {
         }
     } else if kind == "FUS" { g.furnace_state.insert(pos, (num(5), num(6), num(7), num(8)));
     } else if kind == "BRT" { g.brew_timer.insert(pos, num(5));
+    } else if kind == "DEC" { g.decor.insert(pos, (num(5) as i16, load_field(parts, 6)));
     } else if kind == "BEA" { g.beacons.insert(pos, (num(5), num(6)));
     } else if kind == "NOTE" { g.note_pitches.insert(pos, num(5).clamp(0, 24) as u8);
     } else if kind == "SIGN" {
@@ -128,6 +132,13 @@ pub fn send_chunk_tiles(tx: &Arc<Mutex<TcpStream>>, world: &World, cx: i32, cz: 
             let id = match edits_ref(&g, dim).get(&(pos.0, pos.1, pos.2)) { Some(v) => *v >> 4, None => 0 };
             if id == 63 || id == 68 {
                 out.push((0x33, bridge::world::special_sign_packet_0x33(pos.0, pos.1, pos.2, lines)));
+            }
+        }
+        for (pos, v) in g.decor.iter() {
+            if pos.3 != dim || chunk_coord(pos.0 as f64) != cx || chunk_coord(pos.2 as f64) != cz { continue; }
+            let id = match edits_ref(&g, dim).get(&(pos.0, pos.1, pos.2)) { Some(v) => *v >> 4, None => 0 };
+            if matches!(id, 144 | 176 | 177) {
+                out.push((0x35, decor_packet((pos.0, pos.1, pos.2), id, v.0, v.1)));
             }
         }
     }
@@ -181,4 +192,51 @@ fn json_string(t: &str, start: usize) -> String {
         }
     }
     out
+}
+
+// 0x35 d'une tete (action 4) ou d'une banniere (action 6).
+// variante : type de tete ou couleur ; tag : rotation d'une tete, NBT d'une banniere.
+pub fn decor_packet(pos: (i32, i32, i32), id: u16, variant: i16, tag: i32) -> Vec<u8> {
+    let mut n: Vec<u8> = vec![10, 0, 0];
+    let mut name = |n: &mut Vec<u8>, kind: u8, key: &str| {
+        n.push(kind);
+        n.extend_from_slice(&(key.len() as u16).to_be_bytes());
+        n.extend_from_slice(key.as_bytes());
+    };
+    name(&mut n, 3, "x"); n.extend_from_slice(&pos.0.to_be_bytes());
+    name(&mut n, 3, "y"); n.extend_from_slice(&pos.1.to_be_bytes());
+    name(&mut n, 3, "z"); n.extend_from_slice(&pos.2.to_be_bytes());
+    let action: u8;
+    if id == 144 {
+        action = 4;
+        name(&mut n, 8, "id"); n.extend_from_slice(&[0, 5]); n.extend_from_slice(b"Skull");
+        name(&mut n, 1, "SkullType"); n.push(variant as u8);
+        name(&mut n, 1, "Rot"); n.push(tag as u8);
+    } else {
+        action = 6;
+        name(&mut n, 8, "id"); n.extend_from_slice(&[0, 6]); n.extend_from_slice(b"Banner");
+        name(&mut n, 3, "Base"); n.extend_from_slice(&(variant as i32).to_be_bytes());
+        if let Some(list) = banner_patterns(&blob(tag)) { n.extend_from_slice(&list); }
+    }
+    n.push(0);
+    let mut p = Vec::new();
+    p.extend_from_slice(&encode_pos(pos.0, pos.1, pos.2).to_be_bytes());
+    p.push(action);
+    p.extend_from_slice(&n);
+    p
+}
+
+// La liste Patterns (entete compris) du BlockEntityTag d'un objet banniere.
+fn banner_patterns(nbt: &[u8]) -> Option<Vec<u8>> {
+    for (name, start, end) in v19_nbt_top_tags(nbt).iter() {
+        if name != "BlockEntityTag" { continue; }
+        // Contenu du compound : entete (1 type, 2 longueur, nom) puis les tags.
+        let body = nbt.get(*start + 3 + name.len()..*end)?;
+        let mut wrapped: Vec<u8> = vec![10, 0, 0];
+        wrapped.extend_from_slice(body);
+        for (n2, s2, e2) in v19_nbt_top_tags(&wrapped).iter() {
+            if n2 == "Patterns" { return wrapped.get(*s2..*e2).map(|v| v.to_vec()); }
+        }
+    }
+    None
 }
