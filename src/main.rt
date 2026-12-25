@@ -827,7 +827,7 @@ fn carve_block(x: i32, y: i32, z: i32, h: i32) -> i32 {
 //   redstone   8 x  8, y 0..16                p =  8/64  = 1250
 //   diamant    1 x  8, y 0..16                p =  1/64  =  156
 //   lapis      1 x  7, centre y=16 triang.    p = 156 * (1-|y-16|/16)
-//   emeraude  ~5 x  1, y 4..32, extreme hills p =  5/112 =  446 (biome 3/34)
+//   emeraude  3..8 (moy 5.5) x 1, y 4..31, extreme hills (3/20/34) p = 5.5/112 = 491 (sans masque 68%)
 //   terre     20 x 33, y 0..80                p = 20/320 =  625
 //   gravier   10 x 33, y 0..80                p =  313
 //   granite/diorite/andesite 10 x 33 chacun   p =  313 (1:1 / 1:3 / 1:5)
@@ -841,8 +841,12 @@ fn ore_cell_type(roll: u64, cy: i32, biome: u8) -> (u16, i32, f32, f32) {
     let mut acc: u64 = 0;
     // Bandes cumulatives : la largeur de chaque bande = sa probabilite.
     if cy < 16 { acc += 156; if roll < acc { return (56 << 4, 90, 1.7, 1.1); } } // diamant
-    if (biome == 3 || biome == 34) && cy >= 4 && cy < 32 {
-        acc += 446; if roll < acc { return (129 << 4, 85, 0.55, 0.55); } // emeraude, bloc unique
+    // RC-16 vanilla 1.8.9 (BiomeGenHills.decorate): 3 + rand.nextInt(6)
+    // (3..8, moy. 5.5) tentatives d'1 bloc/chunk, y 4..31, biomes 3/20/34.
+    // Biome 20 ajoute (dormant tant que GenLayer ne l'emet pas).
+    // 5.5 / 112 cellules ~= 491/10000 ; masque 68% exempte dans ore_at.
+    if (biome == 3 || biome == 20 || biome == 34) && cy >= 4 && cy < 32 {
+        acc += 491; if roll < acc { return (129 << 4, 85, 0.55, 0.55); } // emeraude, bloc unique
     }
     if cy < 32 { // lapis, distribution triangulaire centree y=16
         let tri = 1.0 - ((cy - 16).abs() as f32) / 16.0;
@@ -896,7 +900,7 @@ fn ore_at(x: i32, y: i32, z: i32, biome: u8) -> u16 {
                 let dy = (y - oy) as f32 / ry;
                 let dz = (z - oz) as f32 / rxz;
                 if dx * dx + dy * dy + dz * dz <= 1.0
-                    && hash3i(x, y, z, 921) % 100 < 68
+                    && (state == (129 << 4) || hash3i(x, y, z, 921) % 100 < 68)
                 {
                     best = state;
                     best_prio = prio;
