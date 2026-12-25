@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""AURA-Rattle v20-A : liaison portails + boussole/horloge + grottes
+"""RattleCraft v20-A : liaison portails + boussole/horloge + grottes
 Nether (faux client Minecraft 1.8.9, protocole 47).
 
 A lancer APRES integration de v20-parts/portal-nether.txt, sur un

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Faux client Minecraft 1.8.9 (protocole 47) — tests du serveur AURA-Rattle v2.
+Faux client Minecraft 1.8.9 (protocole 47) — tests du serveur RattleCraft v2.
 
 Usage : python3 test_v2.py [port]        (defaut : 25566)
 
@@ -558,7 +558,7 @@ def describe_player_lists(client):
 
 
 def main():
-    print(f"Tests AURA-Rattle v2 sur {HOST}:{PORT} (protocole {PROTOCOL})")
+    print(f"Tests RattleCraft v2 sur {HOST}:{PORT} (protocole {PROTOCOL})")
     client_a = None
     client_b = None
     try:

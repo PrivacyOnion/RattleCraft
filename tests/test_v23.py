@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""AURA-Rattle v23: persistance joueur, Click Window modes, pose
+"""RattleCraft v23: persistance joueur, Click Window modes, pose
 serveur-autoritaire, enchantements table/enclume/combat, login.
 
 Instance fraiche dediee uniquement:
@@ -61,44 +61,7 @@ def click_mode(client, window, slot, button=0, mode=0, action=7):
     client.conn.send_packet(0x0E, payload)
 
 
-def _nbt_skip(data, pos, tag):
-    if tag == 1:
-        return pos + 1
-    if tag == 2:
-        return pos + 2
-    if tag in (3, 5):
-        return pos + 4
-    if tag in (4, 6):
-        return pos + 8
-    if tag == 7:
-        n = struct.unpack(">i", data[pos:pos+4])[0]
-        return pos + 4 + n
-    if tag == 8:
-        n = struct.unpack(">H", data[pos:pos+2])[0]
-        return pos + 2 + n
-    if tag == 9:
-        elem = data[pos]
-        n = struct.unpack(">i", data[pos+1:pos+5])[0]
-        pos += 5
-        for _ in range(n):
-            pos = _nbt_skip(data, pos, elem)
-        return pos
-    if tag == 10:
-        while True:
-            ttag = data[pos]
-            pos += 1
-            if ttag == 0:
-                return pos
-            n = struct.unpack(">H", data[pos:pos+2])[0]
-            pos += 2 + n
-            pos = _nbt_skip(data, pos, ttag)
-    if tag == 11:
-        n = struct.unpack(">i", data[pos:pos+4])[0]
-        return pos + 4 + 4 * n
-    if tag == 12:
-        n = struct.unpack(">i", data[pos:pos+4])[0]
-        return pos + 4 + 8 * n
-    raise ValueError(f"tag NBT {tag}")
+_nbt_skip = t.nbt_skip
 
 
 def parse_window_items(payload):
@@ -120,8 +83,6 @@ def parse_window_items(payload):
             # compound racine: nom puis contenu
             n = struct.unpack(">H", payload[pos:pos+2])[0]
             pos += 2 + n
-            pos = _nbt_skip(payload, pos - 1 - 2 - n, 10) \
-                if False else pos
             # parcourir les tags du compound
             while True:
                 ttag = payload[pos]

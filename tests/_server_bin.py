@@ -3,7 +3,7 @@ import os
 import sys
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-_CANDIDATE_NAMES = ("rattlecraft", "aura_rattle")
+BIN_NAME = "rattlecraft"
 
 
 def resolve_server_bin() -> str:
@@ -12,20 +12,13 @@ def resolve_server_bin() -> str:
     Priority:
       1. ``RATTLECRAFT_BIN`` environment variable (if set and non-blank),
          normalized with ``os.path.abspath``.
-      2. First existing file among ``<repo_root>/target/release/rattlecraft``
-         and ``<repo_root>/target/release/aura_rattle``.
-      3. Default fallback ``<repo_root>/target/release/aura_rattle``.
+      2. ``<repo_root>/target/release/rattlecraft``.
     """
     override = os.environ.get("RATTLECRAFT_BIN", "").strip()
     if override:
         return os.path.abspath(override)
 
-    release_dir = os.path.join(REPO_ROOT, "target", "release")
-    for name in _CANDIDATE_NAMES:
-        candidate = os.path.join(release_dir, name)
-        if os.path.isfile(candidate):
-            return candidate
-    return os.path.join(release_dir, "aura_rattle")
+    return os.path.join(REPO_ROOT, "target", "release", BIN_NAME)
 
 
 def require_server_bin() -> str:

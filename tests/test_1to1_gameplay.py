@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""AURA-Rattle v24 Track B: 1-to-1 Minecraft 1.8.9 (Protocol 47) Gameplay Suite.
+"""RattleCraft v24 Track B: 1-to-1 Minecraft 1.8.9 (Protocol 47) Gameplay Suite.
 
 Tests every Track B subsystem over live protocol 47:
   - Cat 7:  Items, food, durability, stack limits, records/jukebox, book edit/sign,

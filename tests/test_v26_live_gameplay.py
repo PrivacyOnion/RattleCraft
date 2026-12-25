@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""AURA-Rattle v26: Live TCP Protocol 47 Gameplay Proof Suite.
+"""RattleCraft v26: Live TCP Protocol 47 Gameplay Proof Suite.
 
 Covers EVERY yellow (🟡) row in Categories 6, 7, 8, 9, 10, 11, 12, 18, 19 of
 FEATURES-RATTLE.md (75 rows total; Category 10 already has 0 yellow rows and
 red 1.9+ rows Meule / Bouclier are intentionally excluded).
 
 Isolation:
-  - Spawns `./target/release/aura_rattle` on an ephemeral free port (never 25566)
+  - Spawns `./target/release/rattlecraft` on an ephemeral free port (never 25566)
     inside a fresh temporary working directory.
   - Cleans up strictly via child PID termination (terminate -> wait -> kill).
   - Writes `/tmp/v26_proof_gameplay.json` mapping each EXACT French row name
@@ -323,7 +323,7 @@ def main():
     binary = require_server_bin()
 
     port = find_free_port()
-    tmpdir = tempfile.mkdtemp(prefix="aura_v26_gameplay_")
+    tmpdir = tempfile.mkdtemp(prefix="rattlecraft_v26_gameplay_")
     props_path = os.path.join(tmpdir, "server.properties")
     with open(props_path, "w", encoding="utf-8") as f:
         f.write(
@@ -511,9 +511,12 @@ def main():
             ok_items = all(verify_give_item(i)[0] for i in (298, 302, 306, 314, 310))
             mark_b = b.snapshot()
             creative_set(c, 5, 310, 1, 0)
-            p04 = wait_packet(b, mark_b, 0x04, 1.5)
-            eq = parse_0x04_equip(p04) if p04 else None
-            return ok_items and eq is not None and eq[1] == 4 and eq[2][0] == 310, f"items={ok_items} obs_0x04={eq}"
+            # The packet of the item held just before may still arrive after the mark.
+            helmet = lambda c: [e for e in map(parse_0x04_equip, all_packets(c, mark_b, 0x04))
+                                if e and e[1] == 4]
+            b.wait_until(lambda c: bool(helmet(c)), 1.5)
+            eq = helmet(b)
+            return ok_items and bool(eq) and eq[-1][2][0] == 310, f"items={ok_items} obs_0x04={eq}"
 
         record(C7, "Armures (cuir, mailles, fer, or, diamant)", c7_armor_and_0x04)
 
@@ -881,9 +884,12 @@ def main():
             time.sleep(0.1)
             mark = c.snapshot()
             place_block(c, fx, fy, fz, 1, 259, 1, 0)
-            p23 = wait_packet(c, mark, 0x23, 1.5)
-            parsed = parse_0x23_block_change(p23) if p23 else None
-            return parsed is not None and parsed[3] == 51, f"flint_fire_0x23={parsed}"
+            # Other blocks change too (random ticks): look only at the one above the stone.
+            above = lambda cl: [b for b in map(parse_0x23_block_change, all_packets(cl, mark, 0x23))
+                                if b and tuple(b[:3]) == (fx, fy + 1, fz)]
+            c.wait_until(lambda cl: bool(above(cl)), 1.5)
+            parsed = above(c)
+            return bool(parsed) and parsed[0][3] == 51, f"flint_fire_0x23={parsed}"
 
         record(C18, "Briquet, cisailles, seau : interactions", c18_flint_shears_bucket)
 

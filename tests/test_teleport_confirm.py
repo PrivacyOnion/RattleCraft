@@ -59,7 +59,7 @@ def main():
     override = os.environ.get("RATTLECRAFT_BIN", "").strip()
     expected_candidates = {
         os.path.join(repo, "target", "release", name)
-        for name in sb._CANDIDATE_NAMES
+        for name in (sb.BIN_NAME,)
     }
 
     def _valid_bin_path(value):

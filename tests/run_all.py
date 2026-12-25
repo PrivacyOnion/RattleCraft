@@ -250,6 +250,12 @@ SUITES: Tuple[SuiteSpec, ...] = (
         notes="static + self-managed RC-30 op-access checks; receives RATTLECRAFT_BIN (excluded by --fast)",
     ),
     SuiteSpec(
+        name="test_rc19_fluids.py",
+        file="test_rc19_fluids.py",
+        kind="self_managed",
+        notes="self-managed RC-19 water and lava spread, timing and mixing (excluded by --fast)",
+    ),
+    SuiteSpec(
         name="test_rc31_neg_coords.py",
         file="test_rc31_neg_coords.py",
         kind="self_managed",
@@ -260,6 +266,12 @@ SUITES: Tuple[SuiteSpec, ...] = (
         file="test_rc33_fuzz_packets.py",
         kind="self_managed",
         notes="self-managed RC-33 malformed-packet regressions + fuzzer; receives RATTLECRAFT_BIN (excluded by --fast)",
+    ),
+    SuiteSpec(
+        name="test_rc06_migration.py",
+        file="test_rc06_migration.py",
+        kind="self_managed",
+        notes="RC-06 worlds saved before the rename still open (excluded by --fast)",
     ),
     SuiteSpec(
         name="test_rc13_random_tick.py",
@@ -291,6 +303,12 @@ SUITES: Tuple[SuiteSpec, ...] = (
         file="test_rc42_chunk_edits.py",
         kind="self_managed",
         notes="RC-42 edits indexed by chunk (excluded by --fast)",
+    ),
+    SuiteSpec(
+        name="test_rc54_plugins.py",
+        file="test_rc54_plugins.py",
+        kind="self_managed",
+        notes="RC-54 example plugins (excluded by --fast)",
     ),
     SuiteSpec(
         name="test_v26_live_world.py",
@@ -333,7 +351,6 @@ def _resolve_binary(cli_bin: Optional[str]) -> Tuple[Optional[Path], str]:
 
     defaults = [
         REPO_ROOT / "target" / "release" / "rattlecraft",
-        REPO_ROOT / "target" / "release" / "aura_rattle",
     ]
     for p in defaults:
         if p.is_file() and os.access(p, os.X_OK):

@@ -1,0 +1,4 @@
+// Vanilla 1.8.9 rules as plain functions: no I/O, no server state.
+pub mod world;
+pub mod gameplay;
+pub mod entities;

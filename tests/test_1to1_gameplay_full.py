@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""AURA-Rattle v25 Track B: Full Live Gameplay Matrix Test Suite (Protocol 47 / MC 1.8.9).
+"""RattleCraft v25 Track B: Full Live Gameplay Matrix Test Suite (Protocol 47 / MC 1.8.9).
 
 Comprehensive live checks covering Categories 7, 8, 9, 10, 11, 12, 18, 19:
   - Cat 7:  Creative slot + full NBT roundtrip (display, ench, book tags),

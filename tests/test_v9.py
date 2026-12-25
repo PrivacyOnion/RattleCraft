@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Tests AURA-Rattle v9: recettes 366 w13, plugins home/economie/cooldown, pvar fix."""
+"""Tests RattleCraft v9: recettes 366 w13, plugins home/economie/cooldown, pvar fix."""
 import os, struct, sys, time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import test_v4 as t

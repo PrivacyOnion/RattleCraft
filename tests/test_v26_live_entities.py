@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """
-AURA-Rattle v26 — Standalone Live TCP Protocol 47 Proof Suite
+RattleCraft v26 — Standalone Live TCP Protocol 47 Proof Suite
 Categories 13, 14, 15, 16, 17, 20, 22, 23, 24, 25, 26 (+ Cat 27 Plugins)
 
-Spawns its own isolated `./target/release/aura_rattle` binary on an ephemeral
+Spawns its own isolated `./target/release/rattlecraft` binary on an ephemeral
 port inside a fresh `/tmp` directory (NEVER touches port 25566), cleans up
 strictly via PID kill (never `pkill -f`), and writes `/tmp/v26_proof_entities.json`
 mapping each EXACT French row name from FEATURES-RATTLE.md to:
@@ -148,7 +148,7 @@ class IsolatedServer:
         bin_path = require_server_bin()
         props = (
             f"server-port={self.port}\n"
-            f"motd=AURA-Rattle v26 Proof\n"
+            f"motd=RattleCraft v26 Proof\n"
             f"max-players=10\n"
             f"level-seed=424242\n"
             f"resource-pack=https://example.invalid/v26.zip\n"
@@ -526,7 +526,7 @@ def run_fuzz_probe(port: int):
 def main():
     require_server_bin()
 
-    tmpdir = tempfile.mkdtemp(prefix="aura_v26_proof_")
+    tmpdir = tempfile.mkdtemp(prefix="rattlecraft_v26_proof_")
     port = free_port()
     srv = IsolatedServer(tmpdir, port)
     try:
@@ -538,7 +538,7 @@ def main():
             f.write("command /v26ping say V26_PLUGIN_OK\n")
 
         srv.start()
-        print(f"Isolated AURA-Rattle running on {HOST}:{port} (tmpdir={tmpdir})", flush=True)
+        print(f"Isolated RattleCraft running on {HOST}:{port} (tmpdir={tmpdir})", flush=True)
 
         # ---- Status / MOTD / Properties ----
         st = status_ping(port)
@@ -800,6 +800,8 @@ def main():
         gr_res = alice.chat("/gamerule doDaylightCycle true", 0.25)
         alice.chat("/weather clear", 0.2)
         record("/gamerule, /difficulty, /weather, /toggledownfall", "Cat 22", any("doDaylightCycle" in c for c in gr_res), str(gr_res[-1:]))
+        # The bosses summoned above may have destroyed this block since the start.
+        alice.chat(f"/setblock {bx} {by} {bz} 1", 0.3)
         tf_res = alice.chat(f"/testforblock {bx} {by} {bz} 1", 0.3)
         bd_res = alice.chat(f"/blockdata {bx} {by} {bz} {{CustomName:\"V26\"}}", 0.3)
         dbg_s = alice.chat("/debug start", 0.2)
@@ -881,7 +883,7 @@ def main():
         srv.stop()
 
         # Verify state file exists on disk
-        state_path = os.path.join(tmpdir, "aura-rattle-state.txt")
+        state_path = os.path.join(tmpdir, "rattlecraft-state.txt")
         state_exists = os.path.exists(state_path) and os.path.getsize(state_path) > 0
 
         # Restart and verify block + world persisted

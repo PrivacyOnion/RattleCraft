@@ -1,0 +1,5 @@
+# Only operators can build within 16 blocks of the world's centre.
+plugin protect-spawn
+requires chat
+on block_break if notop and x>-17 and x<17 and z>-17 and z<17 do cancel ; tell Le spawn est protege.
+on block_place if notop and x>-17 and x<17 and z>-17 and z<17 do cancel ; tell Le spawn est protege.

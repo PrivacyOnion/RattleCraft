@@ -16,7 +16,7 @@ Covers:
 
 Usage:
     python3 tests/test_rc13_random_tick.py
-    RATTLECRAFT_BIN=/path/to/aura_rattle python3 tests/test_rc13_random_tick.py
+    RATTLECRAFT_BIN=/path/to/rattlecraft python3 tests/test_rc13_random_tick.py
 """
 import os
 import re
@@ -36,7 +36,7 @@ def resolve_bin():
     for candidate in (
         os.environ.get("RATTLECRAFT_BIN"),
         os.path.join(REPO_ROOT, "tests", "_server_bin"),
-        os.path.join(REPO_ROOT, "target", "release", "aura_rattle"),
+        os.path.join(REPO_ROOT, "target", "release", "rattlecraft"),
     ):
         if candidate and os.path.isfile(candidate) and os.access(candidate, os.X_OK):
             return candidate

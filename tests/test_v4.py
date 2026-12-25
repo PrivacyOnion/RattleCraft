@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Faux client Minecraft 1.8.9 (protocole 47) — tests du serveur AURA-Rattle v3.
+Faux client Minecraft 1.8.9 (protocole 47) — tests du serveur RattleCraft v3.
 
 Usage : python3 test_v3.py [port]        (defaut : 25566)
 
@@ -265,9 +265,50 @@ def connect(timeout=8.0):
 # (retournent None si illisibles, jamais d'exception vers l'appelant)
 # ---------------------------------------------------------------------------
 
+def nbt_skip(data, pos, tag):
+    """Position just after the payload of one NBT tag."""
+    if tag == 1:
+        return pos + 1
+    if tag == 2:
+        return pos + 2
+    if tag in (3, 5):
+        return pos + 4
+    if tag in (4, 6):
+        return pos + 8
+    if tag == 7:
+        n = struct.unpack(">i", data[pos:pos+4])[0]
+        return pos + 4 + n
+    if tag == 8:
+        n = struct.unpack(">H", data[pos:pos+2])[0]
+        return pos + 2 + n
+    if tag == 9:
+        elem = data[pos]
+        n = struct.unpack(">i", data[pos+1:pos+5])[0]
+        pos += 5
+        for _ in range(n):
+            pos = nbt_skip(data, pos, elem)
+        return pos
+    if tag == 10:
+        while True:
+            ttag = data[pos]
+            pos += 1
+            if ttag == 0:
+                return pos
+            n = struct.unpack(">H", data[pos:pos+2])[0]
+            pos += 2 + n
+            pos = nbt_skip(data, pos, ttag)
+    if tag == 11:
+        n = struct.unpack(">i", data[pos:pos+4])[0]
+        return pos + 4 + 4 * n
+    if tag == 12:
+        n = struct.unpack(">i", data[pos:pos+4])[0]
+        return pos + 4 + 8 * n
+    raise ValueError(f"tag NBT {tag}")
+
+
 def parse_slot(data, pos):
-    """Slot 1.8 : i16 id ; si != -1 : u8 count, i16 damage, u8 NBT (0=absent).
-    Retourne ((id, count, damage), pos) ou (None, pos) si NBT present/illisible."""
+    """Slot 1.8 : i16 id ; si != -1 : u8 count, i16 damage, NBT (0=absent).
+    Retourne ((id, count, damage), pos) ou (None, pos) si le paquet est illisible."""
     if pos + 2 > len(data):
         return None, len(data)
     item_id = struct.unpack(">h", data[pos:pos + 2])[0]
@@ -281,7 +322,11 @@ def parse_slot(data, pos):
     nbt = data[pos + 3]
     pos += 4
     if nbt != 0:
-        return None, len(data)  # NBT non parse : on abandonne ce paquet
+        try:
+            pos += 2 + struct.unpack(">H", data[pos:pos + 2])[0]  # nom de la racine
+            pos = nbt_skip(data, pos, nbt)
+        except (IndexError, ValueError, struct.error):
+            return None, len(data)
     return (item_id, count, damage), pos
 
 

@@ -2,7 +2,7 @@
 """Tests v13 EntStore IA w19 : ombre (100 ticks) -> autorite.
 
 Serveur frais requis (etat vierge, plugins copies) :
-  ./target/release/aura_rattle 25571   (cwd temporaire)
+  ./target/release/rattlecraft 25571   (cwd temporaire)
   python3 test_v13_entities.py 25571
 Le log serveur doit contenir la ligne de promotion [entstore].
 Preuves autorite distinctives vs ancienne IA : metadata variant

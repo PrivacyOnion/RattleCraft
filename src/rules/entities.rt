@@ -1,5 +1,5 @@
 // =====================================================================
-// AURA-Rattle v24 Track C — Pure Rattle 1.8.9 (Protocol 47) Module
+// RattleCraft v24 Track C — Pure Rattle 1.8.9 (Protocol 47) Module
 // Mobs/AI/Bosses, Villagers/Trading, Vehicles, Commands/Selectors/Tab,
 // Multiplayer/Chat/OP/Anti-cheat, Sounds/Particles, Anvil 256,
 // Protocol/Keepalive/TPS, Offline UUID MD5, Plugin mtime watch.
@@ -2187,7 +2187,7 @@ pub struct ServerProperties {
 pub fn server_properties_default() -> ServerProperties {
     ServerProperties {
         server_port: 25565,
-        motd: "AURA-Rattle 1.8.9".to_string(),
+        motd: "RattleCraft 1.8.9".to_string(),
         max_players: 20,
         view_distance: 10,
         allow_flight: false,

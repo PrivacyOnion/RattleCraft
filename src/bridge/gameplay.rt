@@ -1,4 +1,4 @@
-// AURA-Rattle v25 Track B: Full Live Gameplay Matrix Bridge (Minecraft 1.8.9 / Protocol 47)
+// RattleCraft v25 Track B: Full Live Gameplay Matrix Bridge (Minecraft 1.8.9 / Protocol 47)
 // Pure standalone Rattle Foundation module — zero crate:: dependencies, zero panics.
 // Every struct/enum derives Drop; zero .unwrap() / .expect() / panic!() / unchecked indexing.
 //

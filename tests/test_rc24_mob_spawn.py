@@ -15,7 +15,7 @@ from collections import Counter
 
 DEFAULT_BIN = os.path.join(
     os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-    "target", "release", "aura_rattle",
+    "target", "release", "rattlecraft",
 )
 
 HOSTILE_NAMES = {
@@ -396,9 +396,10 @@ def run_all(bin_path):
             max_live_seen = 0
             live_mobs = {}
 
-            # Cycle through up to 6 fresh areas (>300 blocks apart) so we sample many spawns
-            # and naturally verify >128 despawning between waves too.
-            for wave in range(6):
+            # Cycle through fresh areas (>300 blocks apart) so we sample many spawns and
+            # naturally verify >128 despawning between waves too. Endermen are only 2% of
+            # vanilla spawns, so go on until one shows up: 6 areas missed it 1 time in 14.
+            for wave in range(18):
                 wx = wave * 350
                 c1.tp(wx, 85, 0)
                 px, py, pz = c1.x, c1.y, c1.z

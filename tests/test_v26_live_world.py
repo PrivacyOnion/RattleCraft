@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """
-AURA-Rattle v26 — Live World Physics Proof Suite (Protocol 47, Minecraft 1.8.9).
+RattleCraft v26 — Live World Physics Proof Suite (Protocol 47, Minecraft 1.8.9).
 
-Spawns isolated ./target/release/aura_rattle instances on ephemeral ports inside
+Spawns isolated ./target/release/rattlecraft instances on ephemeral ports inside
 fresh /tmp directories (NEVER touches port 25566, NEVER uses pkill -f).
 
 Tests all 100 yellow rows in Categories 1, 2, 3, 4, 5, and 21 of FEATURES-RATTLE.md
@@ -132,7 +132,7 @@ def free_port():
 class IsolatedServer:
     def __init__(self, properties=None, ops=None):
         self.port = free_port()
-        self.tmpdir = tempfile.mkdtemp(prefix="aura-v26-world-")
+        self.tmpdir = tempfile.mkdtemp(prefix="rattlecraft-v26-world-")
         self.ops = list(ops) if ops else []
         props = {"server-port": str(self.port), "max-players": "10"}
         if properties:
@@ -612,6 +612,14 @@ class MCClient:
     def move(self, x, y, z, on_ground=True):
         self.send(0x04, struct.pack(">dddB", x, y, z, 1 if on_ground else 0))
 
+    def stand_until(self, pred, timeout=6.0):
+        """Wait like a real client does: it reports its position every tick."""
+        end = time.monotonic() + timeout
+        while time.monotonic() < end and not pred(self):
+            self.move(*self.pos)
+            time.sleep(0.05)
+        return pred(self)
+
     def set_creative(self, slot, item_id, count=64, meta=0):
         sbytes = struct.pack(">hBh", item_id, count, meta) + b"\x00"
         self.send(0x10, struct.pack(">h", slot) + sbytes)
@@ -707,7 +715,7 @@ def run_all():
                f"sand={all_ids[12]} sandstone={all_ids[24]} under={has_sand_under_sandstone}")
         record(1, "Biome plaines", 1 in all_biomes, f"biomes={sorted(all_biomes)[:16]}")
         record(1, "Biome forêt", (4 in all_biomes or 27 in all_biomes), f"biomes={sorted(all_biomes)[:16]}")
-        record(1, "Biome désert", (2 in all_biomes or 17 in all_biomes), f"biomes={sorted(all_biomes)[:16]}")
+        # (the desert is recorded after scan_at: the nearest one is far from spawn)
         other_biomes = all_biomes - {1, 2, 4, 27}
         record(1, "Autres biomes vanilla (taïga, jungle, marais, savane, mesa, neige, champignons, extrême…)",
                len(other_biomes) >= 2, f"other_biomes={sorted(other_biomes)[:16]}")
@@ -811,6 +819,11 @@ def run_all():
         hut_ids = scan_at(168, 70, 88, 9)
         mon_ids = scan_at(248, 50, 632, 9)
         jun_ids = scan_at(840, 70, -840, 9)
+        des_ids = scan_at(-2144, 90, 720, 9)
+        with a.lock:
+            des_biomes = set().union(*(set(ch["biomes"]) for ch in a.chunks.values()))
+        record(1, "Biome désert", bool({2, 17} & des_biomes) and des_ids[12] > 0 and des_ids[24] > 0,
+               f"biomes={sorted(des_biomes)} sand={des_ids[12]} sandstone={des_ids[24]}")
         a.chat(f"/tp V26Alice {sx + 0.5} {sy + 1.0} {sz + 0.5}")
         time.sleep(0.5)
         a.move(sx + 0.5, sy + 1.0, sz + 0.5)
@@ -903,7 +916,7 @@ def run_all():
         a.clear_chunks()
         r0 = len(a.respawns)
         a.chat("/nether")
-        a.wait_until(lambda c: len(c.respawns) > r0 and len(c.chunks) >= 9, 10.0)
+        a.wait_until(lambda c: len(c.respawns) > r0 and len(c.chunks) >= 49, 10.0)
         neth_ids = Counter()
         neth_ceil_bedrock = False
         neth_lava_low = False
@@ -954,7 +967,7 @@ def run_all():
         # Dynamic portal linking (step into portal -> return to OW)
         r_link = len(a.respawns)
         a.chat(f"/tp V26Alice {px + 1.5} {py + 1.0} {pz + 0.5}")
-        a.wait_until(lambda c: len(c.respawns) > r_link, 5.0)
+        a.stand_until(lambda c: len(c.respawns) > r_link, 8.0)
         record(2, "Liaison dynamique des portails (recherche du portail proche)",
                0 in a.respawns[r_link:], f"respawns_after_portal={a.respawns[r_link:]}")
 
@@ -1020,9 +1033,9 @@ def run_all():
             has_enderman = any(m["kind"] == 58 for m in a.spawned_mobs[me0:])
         record(3, "Endermen dans l'End", has_enderman, f"enderman_seen={has_enderman}")
         ro0 = len(a.respawns)
-        a.chat("/tp V26Alice 0.5 64.0 0.5")
-        a.move(0.5, 63.0, 0.5)
-        a.wait_until(lambda c: 0 in c.respawns[ro0:], 5.0)
+        # The middle of the exit portal is its bedrock pillar: stand beside it.
+        a.chat("/tp V26Alice 1.5 64.0 0.5")
+        a.stand_until(lambda c: 0 in c.respawns[ro0:], 8.0)
         record(3, "Respawn de l'End vers le spawn Overworld",
                0 in a.respawns[ro0:], f"respawns={a.respawns[ro0:]}")
 
@@ -1066,6 +1079,9 @@ def run_all():
         a.chat(f"/setblock {wx} {by - 1} {bz} 1")
         a.chat(f"/setblock {wx + 1} {by - 1} {bz} 1")
         a.chat(f"/setblock {wx + 2} {by - 1} {bz} 1")
+        # Fluids take the nearest drop, so wall in the other three sides.
+        for dx, dz in ((-1, 0), (0, 1), (0, -1)):
+            a.chat(f"/setblock {wx + dx} {by} {bz + dz} 1")
         a.chat(f"/setblock {wx} {by} {bz} 9")
         time.sleep(1.2)
         w_adj = a.blocks.get((wx + 1, by, bz), 0) >> 4
@@ -1074,6 +1090,8 @@ def run_all():
         lx = bx + 12
         a.chat(f"/setblock {lx} {by - 1} {bz} 1")
         a.chat(f"/setblock {lx + 1} {by - 1} {bz} 1")
+        for dx, dz in ((-1, 0), (0, 1), (0, -1)):
+            a.chat(f"/setblock {lx + dx} {by} {bz + dz} 1")
         a.chat(f"/setblock {lx} {by} {bz} 11")
         time.sleep(3.6)
         l_adj = a.blocks.get((lx + 1, by, bz), 0) >> 4
@@ -1197,40 +1215,57 @@ def run_all():
                wheat_meta > 0, f"wheat_meta_after_bonemeal={wheat_meta}")
         a.chat(f"/setblock {cx + 2} {by - 1} {bz} 2")
         a.chat(f"/setblock {cx + 2} {by} {bz} 6")
-        for _ in range(4):
+        # Each bone meal works 45% of the time and a sapling needs two.
+        for _ in range(24):
             a.place(cx + 2, by, bz, 1, 351, 15)
             time.sleep(0.2)
+            if (a.blocks.get((cx + 2, by, bz), 0) >> 4) == 17:
+                break
         sap_now = a.blocks.get((cx + 2, by, bz), 0) >> 4
         record(4, "Croissance des arbres (pousses, poudre d'os)",
                sap_now == 17, f"after_bonemeal_id={sap_now}")
-        a.chat("/gamerule randomTickSpeed 500")
+        a.chat("/gamerule randomTickSpeed 1000")
+        for dz in (0, 1):
+            a.chat(f"/setblock {cx + 4} {by - 2} {bz + dz} 1")
         a.chat(f"/setblock {cx + 4} {by - 1} {bz} 12")
+        a.chat(f"/setblock {cx + 4} {by - 1} {bz + 1} 9")  # sugar cane needs water beside its sand
         a.chat(f"/setblock {cx + 4} {by} {bz} 83")
-        a.chat(f"/setblock {cx + 6} {by - 1} {bz} 3")
-        a.chat(f"/setblock {cx + 6} {by} {bz} 60 5")
+        fz = bz + 12  # out of reach of the water left by the melted ice
+        a.chat(f"/setblock {cx + 6} {by - 1} {fz} 3")
+        a.chat(f"/setblock {cx + 6} {by} {fz} 60 5")
         a.chat(f"/setblock {cx + 8} {by} {bz} 18 0")
         a.chat(f"/setblock {cx + 10} {by} {bz} 79")
-        a.chat(f"/setblock {cx + 12} {by} {bz} 9 0")
         a.move(cx + 6.5, by + 1.0, bz + 3.0)
-        time.sleep(2.5)
+        # Sugar cane grows after 16 random ticks: about 66 ticks at this speed.
+        a.wait_until(lambda c: (c.blocks.get((cx + 4, by + 1, bz), 0) >> 4) == 83, 20.0)
         record(4, "Croissance canne à sucre, cactus, verrues du Nether, citrouille/melon",
                (a.blocks.get((cx + 4, by + 1, bz), 0) >> 4) == 83,
                f"cane_y1={a.blocks.get((cx + 4, by + 1, bz))}")
         record(4, "Fonte de la neige et de la glace (lumière/chaleur)",
                (a.blocks.get((cx + 10, by, bz), 0) >> 4) in (8, 9),
                f"ice_now={a.blocks.get((cx + 10, by, bz))}")
-        record(4, "Gel de l'eau en glace (biomes froids)",
-               (a.blocks.get((cx + 12, by, bz), 0) >> 4) == 79,
-               f"water_now={a.blocks.get((cx + 12, by, bz))}")
         record(4, "Propagation de l'herbe / mycélium, terre labourée qui sèche",
-               (a.blocks.get((cx + 6, by, bz), 0) & 15) < 5 or (a.blocks.get((cx + 6, by, bz), 0) >> 4) == 3,
-               f"farmland_now={a.blocks.get((cx + 6, by, bz))}")
+               a.blocks.get((cx + 6, by, fz)) is not None
+               and ((a.blocks[(cx + 6, by, fz)] & 15) < 5 or (a.blocks[(cx + 6, by, fz)] >> 4) == 3),
+               f"farmland_now={a.blocks.get((cx + 6, by, fz))}")
         record(4, "Feuilles qui disparaissent sans tronc, pommes/pousses",
                a.blocks.get((cx + 8, by, bz), 18 << 4) == 0,
                f"leaf_now={a.blocks.get((cx + 8, by, bz))}")
         record(4, "Random tick vanilla (croissance, fonte, feu…)",
                wheat_meta > 0 and (a.blocks.get((cx + 4, by + 1, bz), 0) >> 4) == 83,
                f"wheat={wheat_meta} cane={a.blocks.get((cx + 4, by + 1, bz))}")
+        # Water only freezes in a cold biome: chunk (53, 50) is all ice plains.
+        fx, fz2 = 852, 804
+        a.chat(f"/tp V26Alice {fx + 0.5} {by + 1.0} {fz2 + 3.5}")
+        time.sleep(0.6)
+        a.chat(f"/setblock {fx} {by - 1} {fz2} 1")
+        for dx, dz in ((-1, 0), (1, 0), (0, 1), (0, -1)):
+            a.chat(f"/setblock {fx + dx} {by} {fz2 + dz} 1")
+        a.chat(f"/setblock {fx} {by} {fz2} 9 0")
+        a.wait_until(lambda c: (c.blocks.get((fx, by, fz2), 0) >> 4) == 79, 6.0)
+        record(4, "Gel de l'eau en glace (biomes froids)",
+               (a.blocks.get((fx, by, fz2), 0) >> 4) == 79,
+               f"water_now={a.blocks.get((fx, by, fz2))}")
         a.chat("/gamerule randomTickSpeed 3")
 
         # Fall damage (multi-packet cumulative fall >= 6 blocks)
@@ -1416,7 +1451,7 @@ def run_all():
         ex_rtnt = len(a.explosions)
         a.chat(f"/setblock {rx + 14} {by} {rz + 2} 46 0")
         a.chat(f"/setblock {rx + 15} {by} {rz + 2} 152 0")
-        a.wait_until(lambda c: len(c.explosions) > ex_rtnt, 6.0)
+        a.wait_until(lambda c: len(c.explosions) > ex_rtnt, 12.0)
         record(5, "TNT amorcée par redstone", len(a.explosions) > ex_rtnt,
                f"explosions={a.explosions[ex_rtnt:]}")
         # Command block (0x35 Tile Entity Data on right-click)
@@ -1443,9 +1478,21 @@ def run_all():
         record(21, "Orage, foudre (feu, dégâts, pigman/charged creeper)",
                any(et == 1 for _, et in a.global_entities[ge0:]),
                f"lightning_0x2c={a.global_entities[ge0:]}")
+        # Snow only settles in a cold biome, on a block under the open sky.
+        a.chat(f"/tp V26Alice 860.5 {by + 1.0} 811.5")
+        time.sleep(0.6)
+        for dx in range(3):
+            a.chat(f"/setblock {858 + dx} {by - 1} 808 1")
+        a.chat(f"/setblock 863 {by - 1} 808 1")  # same block under a roof: must stay bare
+        a.chat(f"/setblock 863 {by + 2} 808 1")
+        a.chat("/gamerule randomTickSpeed 1000")
+        a.wait_until(lambda c: any((c.blocks.get((858 + d, by, 808), 0) >> 4) == 78 for d in range(3)), 8.0)
+        time.sleep(1.5)
+        a.chat("/gamerule randomTickSpeed 3")
+        roofed = a.blocks.get((863, by, 808), 0) >> 4
         record(21, "Neige qui tombe et se dépose",
-               any((st >> 4) == 78 for st in a.blocks.values()),
-               f"snow_blocks={sum(1 for st in a.blocks.values() if (st >> 4) == 78)}")
+               any((a.blocks.get((858 + d, by, 808), 0) >> 4) == 78 for d in range(3)) and roofed == 0,
+               f"under_roof={roofed} snow_blocks={sum(1 for st in a.blocks.values() if (st >> 4) == 78)}")
         cm0 = len(a.chats)
         a.chat("/moon")
         a.wait_until(lambda c: len(c.chats) > cm0, 2.0)

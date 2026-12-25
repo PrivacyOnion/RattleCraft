@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""AURA-Rattle v16: server.properties, favicon, seed, actionbar,
+"""RattleCraft v16: server.properties, favicon, seed, actionbar,
 /inventaire, jukebox. Serveur frais requis avec, dans son cwd:
   server.properties: server-port=<port>, motd=Serveur Test V16,
                      max-players=7, level-seed=123456789

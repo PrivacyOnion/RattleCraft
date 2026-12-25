@@ -1,8 +1,8 @@
 {
-  "name": "aura_rattle",
+  "name": "rattlecraft",
   "version": "0.1.0",
   "crates": {
-    "aura_rattle": {
+    "rattlecraft": {
       "path": ".",
       "deps": [
         "std"

@@ -1,4 +1,4 @@
-// AURA-Rattle v2: serveur Minecraft 1.8.9 (protocole 47) en Rattle Foundation uniquement.
+// RattleCraft v2: serveur Minecraft 1.8.9 (protocole 47) en Rattle Foundation uniquement.
 // Handshake + statut/ping + compression zlib maison + login offline + Join Game +
 // vraie generation de chunks (worldgen w3) + streaming + mouvement diffuse +
 // chat broadcast + pose/casse de blocs diffusees + inventaire creatif +
@@ -15,14 +15,10 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::Duration;
 
-mod v24_world;
-mod v24_gameplay;
-mod v24_entities_proto;
-mod v25_world_bridge;
-mod v25_gameplay_bridge;
-mod v25_entities_bridge;
+mod rules;
+mod bridge;
 
-// ---------- VarInt protocole (module prouve dans aura-varint) ----------
+// ---------- VarInt protocole (contrat verifiable) ----------
 #[total]
 fn varint_len(v: u32) -> u8
     ensures { 1 ≤ result }
@@ -780,24 +776,24 @@ fn cave_at(x: i32, y: i32, z: i32, h: i32) -> bool {
 // Ravin simplifie : contour de bruit 2D (longues failles ~7 blocs de large),
 // fond irregulier y~22..40. Vanilla creuse aussi les parois en minerais
 // exposes : automatique ici, les filons du §2 sont coupes par le ravin.
-fn ravine_at(x: i32, y: i32, z: i32, h: i32) -> bool {
-    if h <= 64 || y > h || y < 8 {
-        return false;
+// Fond du ravin de la colonne, i32::MAX s'il n'y en a pas : ne depend pas de y.
+fn ravine_bottom(x: i32, z: i32, h: i32) -> i32 {
+    if h <= 64 {
+        return i32::MAX;
     }
     let n = fbm(x as f32 / 160.0, z as f32 / 160.0, 910, 2);
     if (n - 0.5).abs() > 0.012 {
-        return false;
+        return i32::MAX;
     }
-    let bottom = 22 + (fbm(x as f32 / 70.0, z as f32 / 70.0, 911, 2) * 18.0) as i32;
-    y > bottom
+    22 + (fbm(x as f32 / 70.0, z as f32 / 70.0, 911, 2) * 18.0) as i32
 }
 
 // A appeler dans generated_block_v5 AVANT minerais/pierre, APRES structure
 // et bedrock (les structures ne sont jamais percees). Retourne :
 //   -1 = pas de creusement, sinon state a poser (air, ou lave en profondeur
 //   comme les lacs de lave vanilla sous y=10).
-fn carve_block(x: i32, y: i32, z: i32, h: i32) -> i32 {
-    if cave_at(x, y, z, h) || ravine_at(x, y, z, h) {
+fn carve_block(x: i32, y: i32, z: i32, h: i32, ravine: i32) -> i32 {
+    if (y >= 8 && y <= h && y > ravine) || cave_at(x, y, z, h) {
         if y <= 8 {
             return 11 << 4; // lave stagnante de fond de grotte
         }
@@ -967,12 +963,13 @@ fn biome_is_mesa(biome: u8) -> bool {
 // ============================================================================
 
 fn generated_block(x: i32, y: i32, z: i32) -> u16 {
-    generated_block_map(x, y, z, None)
+    generated_block_dim_map(0, x, y, z, None)
 }
 
 // v13: map = cache biome partage du chunk (centre+halo) en bulk,
 // None = requete isolee (block_at). Meme resultat, fonction pure.
-fn generated_block_map(x: i32, y: i32, z: i32, map: Option<&GlBiomeMap>) -> u16 {
+fn generated_block_map(x: i32, y: i32, z: i32, map: Option<&GlBiomeMap>,
+                       h: i32, ravine: i32) -> u16 {
     if y < 0 || y > 127 {
         return 0;
     }
@@ -980,7 +977,6 @@ fn generated_block_map(x: i32, y: i32, z: i32, map: Option<&GlBiomeMap>) -> u16 
     if structure >= 0 {
         return structure as u16;
     }
-    let h = overworld_height(x, z);
     if y >= h - 3 && y <= h + 5 {
         let well = v20_desert_well_block(x, y, z, map);
         if well >= 0 { return well as u16; }
@@ -995,7 +991,7 @@ fn generated_block_map(x: i32, y: i32, z: i32, map: Option<&GlBiomeMap>) -> u16 
     // Grottes / ravins : percent pierre, filons et sous-sol, jamais les
     // structures (teste plus haut) ni la bedrock.
     if y <= h {
-        let carved = carve_block(x, y, z, h);
+        let carved = carve_block(x, y, z, h, ravine);
         if carved >= 0 {
             return carved as u16;
         }
@@ -1586,7 +1582,6 @@ struct Shared {
     pending: Vec<(i32, i32, i32, i32, i32)>,
     mech_pending: Vec<(i32, u8, i32, i32, i32, i32)>,
     mech_aux: HashMap<(i32, i32, i32, i32), u16>,
-    mech_gen_cache: HashMap<(i32, i32, i32, i32), u16>,
     mech_lock: Arc<Mutex<i32>>,
     chests: HashMap<(i32, i32, i32, i32), Vec<(i16, u8, i16, i32)>>,
     furnaces: HashMap<(i32, i32, i32, i32), Vec<(i16, u8, i16, i32)>>,
@@ -1641,6 +1636,8 @@ struct Shared {
     chunk_cache_hits: u64,
     chunk_cache_misses: u64,
     biome_chunk_cache: HashMap<(i32, i32), Arc<GlBiomeMap>>,
+    // Terrain genere (sans editions ni grottes) par (dim, cx, cz), 64 Kio chacun.
+    base_chunk_cache: HashMap<(i32, i32, i32), Arc<Vec<u16>>>,
     // v16 server.properties
     motd: String,
     max_players: i32,
@@ -1679,26 +1676,26 @@ struct Shared {
     // alors pas l'ecraser avec l'etat persiste (AWL/DGM).
     props_has_white_list: bool,
     props_has_gamemode: bool,
-    tps: v24_entities_proto::TpsTracker,
+    tps: rules::entities::TpsTracker,
     // --- v26 live world/entities state ---
     signs: HashMap<(i32, i32, i32, i32), Vec<String>>,
-    redstone_burnout: v25_world_bridge::RedstoneLiveBurnout,
-    redstone_lamp_off: v25_world_bridge::RedstoneLampOffQueue,
-    dragon_live: v25_world_bridge::DragonLiveState,
+    redstone_burnout: bridge::world::RedstoneLiveBurnout,
+    redstone_lamp_off: bridge::world::RedstoneLampOffQueue,
+    dragon_live: bridge::world::DragonLiveState,
     world_rng: u64,
     note_pitches: HashMap<(i32, i32, i32, i32), u8>,
     lightning_cooldown: i32,
     charged_creepers: HashSet<i32>,
-    wither_live: HashMap<i32, v25_entities_bridge::WitherLiveState>,
-    spawner_live: HashMap<(i32, i32, i32, i32), v25_entities_bridge::SpawnerLiveState>,
-    stats_live: v25_entities_bridge::StatsLiveStore,
-    ignore_live: v25_entities_bridge::IgnoreLiveMgr,
-    zombie_cures: HashMap<i32, v25_entities_bridge::ZombieCureState>,
+    wither_live: HashMap<i32, bridge::entities::WitherLiveState>,
+    spawner_live: HashMap<(i32, i32, i32, i32), bridge::entities::SpawnerLiveState>,
+    stats_live: bridge::entities::StatsLiveStore,
+    ignore_live: bridge::entities::IgnoreLiveMgr,
+    zombie_cures: HashMap<i32, bridge::entities::ZombieCureState>,
     cart_fuel: HashMap<i32, i32>,
     cart_fuse: HashMap<i32, i32>,
     cart_inv: HashMap<i32, Vec<(i16, u8, i16, i32)>>,
     village_rep: i32,
-    plugin_mtimes: Vec<v25_entities_bridge::PluginMtimeSnapshot>,
+    plugin_mtimes: Vec<bridge::entities::PluginMtimeSnapshot>,
 }
 
 type World = Arc<Mutex<Shared>>;
@@ -1728,7 +1725,7 @@ fn block_at(world: &World, x: i32, y: i32, z: i32) -> u16 {
 // Payload Chunk Data 0x21 avec vraie generation + arbres + editions.
 // ===== v8: lumiere inter-chunks halo =====
 fn light_opacity(id: u16) -> u8 {
-    v24_world::light_opacity_1to1(id)
+    rules::world::light_opacity_1to1(id)
 }
 // * ajouts transparents : 34 tete piston, 53/67/156 escaliers,
 //   85 cloture, 101 barreaux, 139 muret. * retraits : 10/11, 174.
@@ -1740,39 +1737,74 @@ fn light_opacity(id: u16) -> u8 {
 
 // Emission vanilla 1.8.9 (w11-light).
 fn light_emission(id: u16) -> u8 {
-    v24_world::light_emission_1to1(id)
+    rules::world::light_emission_1to1(id)
 }
 
 // Halo 15 = exact. Baisser a 8 si le bench chunk souffre : les coutures ne
 // subsistent alors que pour les sources a 9..15 blocs de l'autre cote.
 const LIGHT_HALO: i32 = 15; // v8: halo 8 (perf streaming), coutures sources >8 blocs
 
+// 256 chunks = 16 Mio au plus. Un joueur a distance de vue 2 en utilise 49.
+const BASE_CHUNK_CACHE_MAX: usize = 256;
+
+// Terrain genere d'un chunk pour y < 128, index (y*16 + lz)*16 + lx. L'eclairage
+// d'un chunk lit aussi ses 8 voisins : sans cache, chacun est genere 9 fois.
+fn base_chunk(world: &World, dim: i32, cx: i32, cz: i32) -> Arc<Vec<u16>> {
+    let key = (dim, cx, cz);
+    {
+        let g = world.lock();
+        if let Some(hit) = g.base_chunk_cache.get(&key) { return Arc::clone(hit); }
+    }
+    let map = if dim == 0 { gl_biome_map_halo(cx, cz, 8) } else { gl_biome_map(0, 0, 1, 1) };
+    let mut blocks: Vec<u16> = vec![0; 32768];
+    for lz in 0..16i32 {
+        for lx in 0..16i32 {
+            let x = cx.wrapping_mul(16).wrapping_add(lx);
+            let z = cz.wrapping_mul(16).wrapping_add(lz);
+            let col = terrain_column(dim, x, z);
+            for y in 0..128i32 {
+                let b = generated_block_col(dim, x, y, z,
+                    if dim == 0 { Some(&map) } else { None }, col);
+                if b != 0 {
+                    if let Some(slot) = blocks.get_mut(((y * 16 + lz) * 16 + lx) as usize) {
+                        *slot = b;
+                    }
+                }
+            }
+        }
+    }
+    let made = Arc::new(blocks);
+    let mut g = world.lock();
+    if g.base_chunk_cache.len() >= BASE_CHUNK_CACHE_MAX { g.base_chunk_cache.clear(); }
+    g.base_chunk_cache.insert(key, Arc::clone(&made));
+    made
+}
+
 fn compute_light_halo(world: &World, dim: i32, cx: i32, cz: i32,
-                      grid: &Vec<u16>, biome_map: &GlBiomeMap) -> (Vec<u8>, Vec<u8>) {
+                      grid: &Vec<u16>) -> (Vec<u8>, Vec<u8>) {
     let halo = LIGHT_HALO;
     let w = 16 + halo * 2; // 46 avec halo 15
     let vol = (w * 128 * w) as usize;
     let idx = |x: i32, y: i32, z: i32| -> usize { ((y * w + z) * w + x) as usize };
     let mut blocks: Vec<u16> = vec![0; vol];
-    // Remplissage : centre copie depuis grid, anneau genere + editions.
-    for lz in 0..w {
-        for lx in 0..w {
-            let wx = cx * 16 + lx - halo;
-            let wz = cz * 16 + lz - halo;
-            let in_center = lx >= halo && lx < halo + 16 && lz >= halo && lz < halo + 16;
-            for y in 0..128i32 {
-                let b = if in_center {
-                    match grid.get(((y * 16 + (lz - halo)) * 16 + (lx - halo)) as usize) {
-                        Some(v) => *v,
-                        None => 0,
-                    }
-                } else {
-                    generated_block_dim_map(dim, wx, y, wz,
-                        if dim == 0 { Some(biome_map) } else { None })
-                };
-                if b != 0 {
-                    if let Some(slot) = blocks.get_mut(idx(lx, y, lz)) {
-                        *slot = b;
+    // Remplissage : centre copie depuis grid, anneau depuis les chunks voisins.
+    for dcz in -1..=1i32 {
+        for dcx in -1..=1i32 {
+            let near = if dcx == 0 && dcz == 0 { None }
+                else { Some(base_chunk(world, dim, cx.wrapping_add(dcx), cz.wrapping_add(dcz))) };
+            for lz in 0..16i32 {
+                let hz = dcz * 16 + lz + halo;
+                if hz < 0 || hz >= w { continue; }
+                for lx in 0..16i32 {
+                    let hx = dcx * 16 + lx + halo;
+                    if hx < 0 || hx >= w { continue; }
+                    for y in 0..128i32 {
+                        let from = ((y * 16 + lz) * 16 + lx) as usize;
+                        let cell = match near { Some(ref c) => c.get(from), None => grid.get(from) };
+                        let b = match cell { Some(v) => *v, None => 0 };
+                        if b != 0 {
+                            if let Some(slot) = blocks.get_mut(idx(hx, y, hz)) { *slot = b; }
+                        }
                     }
                 }
             }
@@ -1804,6 +1836,8 @@ fn compute_light_halo(world: &World, dim: i32, cx: i32, cz: i32,
     // cellule coute max(1, opacite), sauf sky 15 descendant dans du vide).
     let mut sky_full: Vec<u8> = vec![0; vol];
     let mut blk_full: Vec<u8> = vec![0; vol];
+    let dirs: [(i32, i32, i32); 6] =
+        [(1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0), (0, 0, 1), (0, 0, -1)];
     let mut queue: VecDeque<(i32, i32, i32, u8, bool)> = VecDeque::new();
     if dim != -1 {
         for lz in 0..w {
@@ -1820,9 +1854,27 @@ fn compute_light_halo(world: &World, dim: i32, cx: i32, cz: i32,
                     if let Some(slot) = sky_full.get_mut(idx(lx, y, lz)) {
                         *slot = level;
                     }
-                    if level > 0 {
-                        queue.push_back((lx, y, lz, level, true));
+                }
+            }
+        }
+        // Ne partir que des cellules qui eclairent mieux une voisine. La colonne
+        // etant deja remplie, c'est une petite minorite.
+        for y in 0..128i32 {
+            for lz in 0..w {
+                for lx in 0..w {
+                    let level = match sky_full.get(idx(lx, y, lz)) { Some(v) => *v, None => 0 };
+                    if level <= 1 { continue; }
+                    let mut useful = false;
+                    for d in dirs.iter() {
+                        let (nx, ny, nz) = (lx + d.0, y + d.1, lz + d.2);
+                        if nx < 0 || nx >= w || nz < 0 || nz >= w || ny < 0 || ny > 127 { continue; }
+                        let cur = match sky_full.get(idx(nx, ny, nz)) { Some(v) => *v, None => 0 };
+                        if cur.saturating_add(1) >= level { continue; }
+                        let b = match blocks.get(idx(nx, ny, nz)) { Some(v) => *v, None => 0 };
+                        let op = light_opacity(b >> 4);
+                        if op < 15 && level.saturating_sub(op.max(1)) > cur { useful = true; break; }
                     }
+                    if useful { queue.push_back((lx, y, lz, level, true)); }
                 }
             }
         }
@@ -1841,8 +1893,6 @@ fn compute_light_halo(world: &World, dim: i32, cx: i32, cz: i32,
             }
         }
     }
-    let dirs: [(i32, i32, i32); 6] =
-        [(1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0), (0, 0, 1), (0, 0, -1)];
     while let Some((x, y, z, level, is_sky)) = queue.pop_front() {
         if level <= 1 {
             continue;
@@ -1979,12 +2029,9 @@ fn chunk_payload_dim_uncached(world: &World, cx: i32, cz: i32, dim: i32) -> Vec<
     let mut grid: Vec<u16> = vec![0; 65536];
     let mut heights: Vec<i32> = vec![0; 256];
     let lt = match WORLD_TYPE.get() { Some(v) => *v, None => 0 };
-    let biome_map = if dim == 0 {
-        gl_biome_map_halo(cx, cz, LIGHT_HALO + 8)
-    } else {
-        gl_biome_map(0, 0, 1, 1)
-    };
-    let max_gen_y: i32 = if dim == -1 { 128 } else { 256 };
+    let biome_map = if dim == 0 { gl_biome_map_chunk(cx, cz) } else { gl_biome_map(0, 0, 1, 1) };
+    let base = base_chunk(world, dim, cx, cz);
+    for (slot, b) in grid.iter_mut().zip(base.iter()) { *slot = *b; }
     for lz in 0..16i32 {
         for lx in 0..16i32 {
             let x = cx.wrapping_mul(16).wrapping_add(lx);
@@ -1993,19 +2040,12 @@ fn chunk_payload_dim_uncached(world: &World, cx: i32, cz: i32, dim: i32) -> Vec<
             if let Some(slot) = heights.get_mut((lz * 16 + lx) as usize) {
                 *slot = h;
             }
-            for y in 0..max_gen_y {
-                let b = if dim == 0 && y >= 128 && y > h {
-                    0
-                } else if dim == 0 && y >= 128 && y <= h {
-                    if y == h { 2 << 4 } else if y >= h - 3 { 3 << 4 } else { 1 << 4 }
-                } else {
-                    generated_block_dim_map(dim, x, y, z,
-                        if dim == 0 { Some(&biome_map) } else { None })
-                };
-                if b != 0 {
-                    if let Some(slot) = grid.get_mut(((y * 16 + lz) * 16 + lx) as usize) {
-                        *slot = b;
-                    }
+            // Au-dessus de y=127 (monde amplifie), seulement herbe, terre et pierre.
+            if dim != 0 { continue; }
+            for y in 128..(h + 1).min(256) {
+                let b = if y == h { 2 << 4 } else if y >= h - 3 { 3 << 4 } else { 1 << 4 };
+                if let Some(slot) = grid.get_mut(((y * 16 + lz) * 16 + lx) as usize) {
+                    *slot = b;
                 }
             }
         }
@@ -2016,7 +2056,7 @@ fn chunk_payload_dim_uncached(world: &World, cx: i32, cz: i32, dim: i32) -> Vec<
     if !(dim == 0 && lt == 1) && !skip_spawn_ow {
         let x0 = cx.wrapping_mul(16);
         let z0 = cz.wrapping_mul(16);
-        let ov = v25_world_bridge::structure_overrides_for_chunk(world_seed(), cx, cz, dim);
+        let ov = bridge::world::structure_overrides_for_chunk(world_seed(), cx, cz, dim);
         for item in ov.iter() {
             let (wx, wy, wz, st) = *item;
             let lx = wx.wrapping_sub(x0);
@@ -2078,10 +2118,10 @@ fn chunk_payload_dim_uncached(world: &World, cx: i32, cz: i32, dim: i32) -> Vec<
         }
     }
     let (sky, blk) = if sections <= 8 {
-        compute_light_halo(world, dim, cx, cz, &grid, &biome_map)
+        compute_light_halo(world, dim, cx, cz, &grid)
     } else {
-        let (sky_lo, blk_lo) = compute_light_halo(world, dim, cx, cz, &grid, &biome_map);
-        let (mut sky_hi, mut blk_hi) = v25_world_bridge::chunk_256_light_compute(&grid, dim == 0);
+        let (sky_lo, blk_lo) = compute_light_halo(world, dim, cx, cz, &grid);
+        let (mut sky_hi, mut blk_hi) = bridge::world::chunk_256_light_compute(&grid, dim == 0);
         for i in 0..32768usize {
             if let (Some(dst), Some(src)) = (sky_hi.get_mut(i), sky_lo.get(i)) { *dst = *src; }
             if let (Some(dst), Some(src)) = (blk_hi.get_mut(i), blk_lo.get(i)) { *dst = *src; }
@@ -2365,7 +2405,7 @@ fn uuid_bytes(uuid: &str) -> Vec<u8> {
 }
 
 fn offline_uuid(name: &str) -> String {
-    v24_entities_proto::offline_uuid_md5_1to1(name)
+    rules::entities::offline_uuid_md5_1to1(name)
 }
 
 fn player_list_add_payload(uuid: &str, name: &str) -> Vec<u8> {
@@ -2465,28 +2505,28 @@ fn slot_bytes(out: &mut Vec<u8>, slot: (i16, u8, i16, i32)) {
     }
 }
 
-// ---------- v4: tables vanilla 1.8.9 (deleguees a v24_gameplay) ----------
+// ---------- v4: tables vanilla 1.8.9 (deleguees a rules::gameplay) ----------
 fn max_durability(item: i16) -> i32 {
-    v24_gameplay::item_max_durability_1to1(item)
+    rules::gameplay::item_max_durability_1to1(item)
 }
 fn weapon_damage(item: i16) -> f32 {
-    v24_gameplay::weapon_base_dmg_1to1(item)
+    rules::gameplay::weapon_base_dmg_1to1(item)
 }
 fn armor_points(item: i16) -> i32 {
-    v24_gameplay::armor_points_1to1(item)
+    rules::gameplay::armor_points_1to1(item)
 }
 fn stack_limit(item: i16) -> u8 {
-    v24_gameplay::max_stack_size_1to1(item)
+    rules::gameplay::max_stack_size_1to1(item)
 }
 fn food_saturation(item: i16) -> f32 {
-    let info = v24_gameplay::food_info_1to1(item, 0);
-    if info.hunger > 0 { v24_gameplay::food_saturation_gain(&info) } else { 0.0 }
+    let info = rules::gameplay::food_info_1to1(item, 0);
+    if info.hunger > 0 { rules::gameplay::food_saturation_gain(&info) } else { 0.0 }
 }
 fn fuel_ticks(item: i16) -> i32 {
-    v24_gameplay::furnace_fuel_ticks_1to1(item)
+    rules::gameplay::furnace_fuel_ticks_1to1(item)
 }
 fn smelt_xp(item: i16) -> f32 {
-    match v24_gameplay::furnace_recipe_1to1(item, 0) {
+    match rules::gameplay::furnace_recipe_1to1(item, 0) {
         Some(r) => r.xp,
         None => 0.0,
     }
@@ -2622,12 +2662,9 @@ fn set_block(world: &World, x: i32, y: i32, z: i32, state: u16) {
 }
 
 // ---------- v3: dimensions ----------
-fn generated_block_nether(x: i32, y: i32, z: i32) -> u16 {
+fn generated_block_nether(x: i32, y: i32, z: i32, floor: i32, ceil: i32) -> u16 {
     if y < 0 || y > 127 { return 0; }
     if y == 0 || y == 127 { return 7 << 4; }
-    let n = fbm(x as f32 / 34.0, z as f32 / 34.0, 131, 3);
-    let floor = 28 + (n * 22.0) as i32;
-    let ceil = 96 + (fbm(x as f32 / 40.0, z as f32 / 40.0, 137, 2) * 24.0) as i32;
     // Forteresse simplifiee: ponts en croix tous les 256 blocs
     let fx = x.rem_euclid(256);
     let fz = z.rem_euclid(256);
@@ -2652,7 +2689,7 @@ fn generated_block_nether(x: i32, y: i32, z: i32) -> u16 {
     0
 }
 
-fn generated_block_end(x: i32, y: i32, z: i32) -> u16 {
+fn generated_block_end(x: i32, y: i32, z: i32, h: i32) -> u16 {
     if y < 0 || y > 127 { return 0; }
     let d2 = (x as i64).wrapping_mul(x as i64).wrapping_add((z as i64).wrapping_mul(z as i64));
     // Piliers d'obsidienne en cercle rayon 42, cristaux glowstone au sommet
@@ -2670,7 +2707,6 @@ fn generated_block_end(x: i32, y: i32, z: i32) -> u16 {
     if x.abs() <= 2 && z.abs() <= 2 && y == 63 { return 7 << 4; }
     if x == 0 && z == 0 && y >= 64 && y <= 66 { return 7 << 4; }
     if d2 > 8100 { return 0; } // ile rayon ~90
-    let h = 62 - ((d2 / 900) as i32).clamp(0, 14) + (fbm(x as f32 / 26.0, z as f32 / 26.0, 149, 2) * 4.0) as i32;
     if y <= h && y > h - 18 { return 121 << 4; } // end stone
     0
 }
@@ -2679,11 +2715,34 @@ fn generated_block_dim(dim: i32, x: i32, y: i32, z: i32) -> u16 {
     generated_block_dim_map(dim, x, y, z, None)
 }
 
+// Partie du terrain qui ne depend que de (x, z). La calculer une fois par
+// colonne au lieu d'une fois par bloc rend un chunk plusieurs fois moins cher.
+// Overworld : (hauteur, fond du ravin). Nether : (sol, plafond). End : (hauteur, 0).
+fn terrain_column(dim: i32, x: i32, z: i32) -> (i32, i32) {
+    let (fx, fz) = (x as f32, z as f32);
+    if dim == -1 {
+        (28 + (fbm(fx / 34.0, fz / 34.0, 131, 3) * 22.0) as i32,
+         96 + (fbm(fx / 40.0, fz / 40.0, 137, 2) * 24.0) as i32)
+    } else if dim == 1 {
+        let d2 = (x as i64).wrapping_mul(x as i64).wrapping_add((z as i64).wrapping_mul(z as i64));
+        (62 - ((d2 / 900) as i32).clamp(0, 14) + (fbm(fx / 26.0, fz / 26.0, 149, 2) * 4.0) as i32, 0)
+    } else {
+        let h = overworld_height(x, z);
+        (h, ravine_bottom(x, z, h))
+    }
+}
+
+fn generated_block_col(dim: i32, x: i32, y: i32, z: i32,
+                       map: Option<&GlBiomeMap>, col: (i32, i32)) -> u16 {
+    if dim == -1 { generated_block_nether(x, y, z, col.0, col.1) }
+    else if dim == 1 { generated_block_end(x, y, z, col.0) }
+    else { generated_block_map(x, y, z, map, col.0, col.1) }
+}
+
 fn generated_block_dim_map(dim: i32, x: i32, y: i32, z: i32,
                            map: Option<&GlBiomeMap>) -> u16 {
-    if dim == -1 { generated_block_nether(x, y, z) }
-    else if dim == 1 { generated_block_end(x, y, z) }
-    else { generated_block_map(x, y, z, map) }
+    if y < 0 || y > 127 { return 0; }
+    generated_block_col(dim, x, y, z, map, terrain_column(dim, x, z))
 }
 
 fn edits_ref<'a>(g: &'a Shared, dim: i32) -> &'a ChunkEdits {
@@ -4344,7 +4403,7 @@ fn set_block_dim(world: &World, dim: i32, x: i32, y: i32, z: i32, state: u16) {
         mech_schedule_typed(world, 2, 2, x, y, z, dim);
     } else if id == 51 {
         mech_schedule_typed(world, 30, 3, x, y, z, dim);
-    } else if id == 6 || id == 60 {
+    } else if id == 60 {
         schedule(world, 100, x, y, z, dim);
     }
     if id == 55 || id == 69 || id == 70 || id == 72 || id == 75 || id == 76 || id == 77
@@ -4372,8 +4431,7 @@ fn set_block_dim(world: &World, dim: i32, x: i32, y: i32, z: i32, state: u16) {
 // effects mappes sons/drops/projectiles/degats. Hopper : transfert
 // garde dans hopper_tick (slots natifs, meta/enchant preserves),
 // regles w20 (verrou fort/quasi, faces, fuel cote) appliquees la.
-// Cache generation Shared.mech_gen_cache : generated_block_dim est
-// deterministe, les edits sont superposes apres le cache.
+// Terrain lu dans base_chunk (deterministe), editions superposees ensuite.
 fn mech_schedule_typed(world: &World, delay: i32, kind: u8, x: i32, y: i32, z: i32, dim: i32) {
     let mut g = world.lock();
     if g.mech_pending.len() >= 20000 { return; }
@@ -4447,32 +4505,61 @@ fn mech_bridge(world: &World, dim: i32, cx: i32, cy: i32, cz: i32, mode: i32, ki
         let (ox, oy, oz) = (cx - r, cy - y_down, cz - r);
         let (w, h, d) = (2 * r + 1, y_down + y_up + 1, 2 * r + 1);
         let mut sim = MechSim::mech_new(w, h, d);
+        // --- terrain genere, hors verrou ---
+        let cells = |ccx: i32, ccz: i32| -> (i32, i32, i32, i32) {
+            // Partie de la boite qui tombe dans ce chunk : x0..x1, z0..z1 (monde).
+            ((ccx * 16).max(ox), (ccx * 16 + 16).min(ox + w),
+             (ccz * 16).max(oz), (ccz * 16 + 16).min(oz + d))
+        };
+        let mut near: Vec<(i32, i32)> = Vec::new();
+        for ccx in ox.div_euclid(16)..=(ox + w - 1).div_euclid(16) {
+            for ccz in oz.div_euclid(16)..=(oz + d - 1).div_euclid(16) { near.push((ccx, ccz)); }
+        }
+        for c in near.iter() {
+            let base = base_chunk(world, dim, c.0, c.1);
+            let (x0, x1, z0, z1) = cells(c.0, c.1);
+            for y in oy.max(0)..(oy + h).min(128) { for z in z0..z1 { for x in x0..x1 {
+                let from = ((y * 16 + z - c.1 * 16) * 16 + x - c.0 * 16) as usize;
+                let to = (((y - oy) * d + z - oz) * w + x - ox) as usize;
+                if let (Some(slot), Some(b)) = (sim.blocks.get_mut(to), base.get(from)) { *slot = *b; }
+            }}}
+        }
         // --- snapshot sous verrou Shared (court) ---
-        let mut misses: Vec<(usize, i32, i32, i32)> = Vec::new();
         let mut daylight_changes: Vec<(i32, i32, i32, u16)> = Vec::new();
         let mut snap_containers: Vec<(i32, (i32, i32, i32, i32), Vec<(u16, u8)>)> = Vec::new();
         {
             let mut g = world.lock();
             sim.raining = g.weather > 0;
             sim.nether = dim == -1;
-            for ly in 0..h { for lz in 0..d { for lx in 0..w {
-                let (wx, wy, wz) = (ox + lx, oy + ly, oz + lz);
-                let idx = ((ly * d + lz) * w + lx) as usize;
-                let edited = match edits_ref(&g, dim).get(&(wx, wy, wz)) {
-                    Some(v) => Some(*v), None => None,
-                };
-                let state = match edited {
-                    Some(v) => v,
-                    None => match g.mech_gen_cache.get(&(dim, wx, wy, wz)) {
-                        Some(v) => *v,
-                        None => { misses.push((idx, wx, wy, wz)); 0 }
-                    },
-                };
-                if let Some(s) = sim.blocks.get_mut(idx) { *s = state; }
-                if let Some(av) = g.mech_aux.get(&(wx, wy, wz, dim)) {
-                    if let Some(s) = sim.aux.get_mut(idx) { *s = *av; }
+            let local = |x: i32, y: i32, z: i32| -> Option<usize> {
+                let (lx, ly, lz) = (x - ox, y - oy, z - oz);
+                if lx < 0 || ly < 0 || lz < 0 || lx >= w || ly >= h || lz >= d { return None; }
+                Some(((ly * d + lz) * w + lx) as usize)
+            };
+            for c in near.iter() {
+                let bucket = match edits_ref(&g, dim).chunk(c.0, c.1) { Some(v) => v, None => continue };
+                let (x0, x1, z0, z1) = cells(c.0, c.1);
+                // Parcourir le plus petit des deux : les editions du chunk ou la boite.
+                if bucket.len() as i32 <= (x1 - x0) * (z1 - z0) * h {
+                    for (pos, state) in bucket.iter() {
+                        if let Some(at) = local(pos.0, pos.1, pos.2) {
+                            if let Some(slot) = sim.blocks.get_mut(at) { *slot = *state; }
+                        }
+                    }
+                } else {
+                    for y in oy..oy + h { for z in z0..z1 { for x in x0..x1 {
+                        if let (Some(state), Some(at)) = (bucket.get(&(x, y, z)), local(x, y, z)) {
+                            if let Some(slot) = sim.blocks.get_mut(at) { *slot = *state; }
+                        }
+                    }}}
                 }
-            }}}
+            }
+            for (key, value) in g.mech_aux.iter() {
+                if key.3 != dim { continue; }
+                if let Some(at) = local(key.0, key.1, key.2) {
+                    if let Some(slot) = sim.aux.get_mut(at) { *slot = *value; }
+                }
+            }
             // conteneurs lecture seule (comparateur) + delta dispenser/dropper
             let maps: [(i32, &HashMap<(i32, i32, i32, i32), Vec<(i16, u8, i16, i32)>>); 3] =
                 [(0, &g.chests), (1, &g.furnaces), (2, &g.brewing)];
@@ -4491,26 +4578,13 @@ fn mech_bridge(world: &World, dim: i32, cx: i32, cy: i32, cz: i32, mode: i32, ki
                 }
             }
         }
-        // generation des cellules manquantes hors verrou, puis cache
-        if !misses.is_empty() {
-            let mut filled: Vec<(usize, i32, i32, i32, u16)> = Vec::new();
-            for m in misses.iter() {
-                filled.push((m.0, m.1, m.2, m.3, generated_block_dim(dim, m.1, m.2, m.3)));
-            }
-            let mut g = world.lock();
-            if g.mech_gen_cache.len() > 200000 { g.mech_gen_cache.clear(); }
-            for f in filled.iter() {
-                g.mech_gen_cache.insert((dim, f.1, f.2, f.3), f.4);
-                if let Some(s) = sim.blocks.get_mut(f.0) { *s = f.4; }
-            }
-        }
-        // detecteur de jour : courbe vanilla 1.8.9 (v24_world)
+        // detecteur de jour : courbe vanilla 1.8.9 (rules::world)
         {
             let (day_time, weather_now) = { let g = world.lock(); (g.time.rem_euclid(24000), g.weather) };
             let rain_s: f32 = if weather_now >= 1 { 1.0 } else { 0.0 };
             let thunder_s: f32 = if weather_now >= 2 { 1.0 } else { 0.0 };
-            let p_norm = v24_world::daylight_sensor_power(day_time, 15, rain_s, thunder_s, false) as u16;
-            let p_inv = v24_world::daylight_sensor_power(day_time, 15, rain_s, thunder_s, true) as u16;
+            let p_norm = rules::world::daylight_sensor_power(day_time, 15, rain_s, thunder_s, false) as u16;
+            let p_inv = rules::world::daylight_sensor_power(day_time, 15, rain_s, thunder_s, true) as u16;
             for ly in 0..h { for lz in 0..d { for lx in 0..w {
                 let idx = ((ly * d + lz) * w + lx) as usize;
                 let state = match sim.blocks.get(idx) { Some(v) => *v, None => 0 };
@@ -4714,7 +4788,7 @@ fn mech_bridge(world: &World, dim: i32, cx: i32, cy: i32, cz: i32, mode: i32, ki
             let burned = {
                 let mut g = world.lock();
                 let now = g.tick;
-                v25_world_bridge::redstone_torch_burnout_step(&mut g.redstone_burnout, a.0, a.1, a.2, now)
+                bridge::world::redstone_torch_burnout_step(&mut g.redstone_burnout, a.0, a.1, a.2, now)
             };
             if burned {
                 broadcast_dim(world, dim, -1, 0x29, &sound_payload("random.fizz", a.0 as f64, a.1 as f64, a.2 as f64, 0.5, 100));
@@ -4723,7 +4797,7 @@ fn mech_bridge(world: &World, dim: i32, cx: i32, cy: i32, cz: i32, mode: i32, ki
         } else if new_id == 123 {
             let mut g = world.lock();
             let now = g.tick;
-            v25_world_bridge::redstone_lamp_schedule_off(&mut g.redstone_lamp_off, a.0, a.1, a.2, now);
+            bridge::world::redstone_lamp_schedule_off(&mut g.redstone_lamp_off, a.0, a.1, a.2, now);
             continue;
         }
         broadcast_dim(world, dim, -1, 0x23, &block_change_payload(a.0, a.1, a.2, a.3));
@@ -4930,7 +5004,7 @@ fn explode_with_power(world: &World, dim: i32, cx: i32, cy: i32, cz: i32, power:
     }
     let res = {
         let mut g = world.lock();
-        v25_world_bridge::explosion_live_apply(
+        bridge::world::explosion_live_apply(
             cx as f64 + 0.5, cy as f64 + 0.5, cz as f64 + 0.5,
             power, sets_fire, &blocks, &mut g.world_rng,
         )
@@ -4974,7 +5048,7 @@ fn explode_with_power(world: &World, dim: i32, cx: i32, cy: i32, cz: i32, power:
         let mut out = Vec::new();
         for p in g.players.iter_mut() {
             if p.dim == dim && p.gamemode == 0 {
-                let raw = v25_world_bridge::explosion_entity_damage(
+                let raw = bridge::world::explosion_entity_damage(
                     cx as f64 + 0.5, cy as f64 + 0.5, cz as f64 + 0.5,
                     p.x, p.y, p.z, power,
                 );
@@ -4987,7 +5061,7 @@ fn explode_with_power(world: &World, dim: i32, cx: i32, cy: i32, cz: i32, power:
         }
         for m in g.mobs.iter_mut() {
             if m.dim == dim {
-                let raw = v25_world_bridge::explosion_entity_damage(
+                let raw = bridge::world::explosion_entity_damage(
                     cx as f64 + 0.5, cy as f64 + 0.5, cz as f64 + 0.5,
                     m.x, m.y, m.z, power,
                 );
@@ -5022,22 +5096,6 @@ fn physics_step(world: &World, dim: i32, x: i32, y: i32, z: i32) {
         mech_bridge(world, dim, x, y, z, 1, 3);
     } else if id == 77 || id == 143 {
         set_block_dim(world, dim, x, y, z, state & !8);
-    } else if id == 6 {
-        // Pousse en arbre
-        set_block_dim(world, dim, x, y, z, 17 << 4);
-        for dy in 1..5i32 {
-            set_block_dim(world, dim, x, y + dy, z, 17 << 4);
-        }
-        for dy in 3..6i32 {
-            for dx in -1..=1i32 {
-                for dz in -1..=1i32 {
-                    if dx == 0 && dz == 0 && dy < 5 { continue; }
-                    if block_at_dim(world, dim, x + dx, y + dy, z + dz) == 0 {
-                        set_block_dim(world, dim, x + dx, y + dy, z + dz, 18 << 4);
-                    }
-                }
-            }
-        }
     } else if id == 60 {
         schedule(world, 200, x, y, z, dim);
     }
@@ -5045,7 +5103,7 @@ fn physics_step(world: &World, dim: i32, x: i32, y: i32, z: i32) {
 
 // ---------- v3: craft / four ----------
 fn smelt_result(item: i16) -> i16 {
-    match v24_gameplay::furnace_recipe_1to1(item, 0) {
+    match rules::gameplay::furnace_recipe_1to1(item, 0) {
         Some(r) => r.out_id,
         None => -1,
     }
@@ -5103,9 +5161,9 @@ fn furnace_tick(world: &World) {
         }
     }
 }
-// Alambic 1.8.9: 400 ticks (20 s), table complete 14 lignees v24_gameplay.
+// Alambic 1.8.9: 400 ticks (20 s), table complete 14 lignees rules::gameplay.
 fn brew_result(potion_damage: i16, ingredient: i16) -> i16 {
-    match v24_gameplay::brew_step_1to1(potion_damage, ingredient, 0) {
+    match rules::gameplay::brew_step_1to1(potion_damage, ingredient, 0) {
         Some(dmg) => dmg,
         None => -1,
     }
@@ -5810,22 +5868,22 @@ fn craft_any(grid: &Vec<(i16, u8, i16, i32)>) -> (i16, u8, i16) {
     if id9 > 0 { return (id9, count9, meta9); }
     let (id, count, meta) = craft_result_v5(grid);
     if id > 0 { return (id, count, meta); }
-    let mut g25: Vec<v25_gameplay_bridge::LiveSlot> = Vec::new();
+    let mut g25: Vec<bridge::gameplay::LiveSlot> = Vec::new();
     for s in grid.iter() {
-        g25.push(v25_gameplay_bridge::live_slot_simple(s.0, s.1, s.2));
+        g25.push(bridge::gameplay::live_slot_simple(s.0, s.1, s.2));
     }
-    if let Some(res25) = v25_gameplay_bridge::craft_with_nbt_live(&g25) {
+    if let Some(res25) = bridge::gameplay::craft_with_nbt_live(&g25) {
         if res25.output.id > 0 {
             return (res25.output.id, res25.output.count, res25.output.damage);
         }
     }
-    let mut g24: Vec<v24_gameplay::ItemSlot> = Vec::new();
+    let mut g24: Vec<rules::gameplay::ItemSlot> = Vec::new();
     for s in grid.iter() {
-        g24.push(v24_gameplay::ItemSlot {
+        g24.push(rules::gameplay::ItemSlot {
             id: s.0, count: s.1, damage: s.2, nbt: Vec::new(),
         });
     }
-    if let Some(dyn_res) = v24_gameplay::dynamic_craft_match(&g24, 3, 3) {
+    if let Some(dyn_res) = rules::gameplay::dynamic_craft_match(&g24, 3, 3) {
         if dyn_res.output.id > 0 {
             return (dyn_res.output.id, dyn_res.output.count, dyn_res.output.damage);
         }
@@ -5967,7 +6025,7 @@ fn craft_result(grid: &Vec<(i16, u8, i16, i32)>) -> (i16, u8) {
 }
 
 fn food_value(item: i16) -> i32 {
-    v24_gameplay::food_info_1to1(item, 0).hunger
+    rules::gameplay::food_info_1to1(item, 0).hunger
 }
 
 // ---------- v3: persistance disque ----------
@@ -6135,10 +6193,10 @@ fn write_file_synced(path: &str, data: &[u8]) -> Result<(), String> {
 
 #[unconfined]
 fn save_state(world: &World) -> bool {
-    let main_path = "aura-rattle-state.txt";
-    let tmp_path = "aura-rattle-state.txt.tmp";
-    let bak_path = "aura-rattle-state.txt.bak";
-    let bak_tmp_path = "aura-rattle-state.txt.bak.tmp";
+    let main_path = "rattlecraft-state.txt";
+    let tmp_path = "rattlecraft-state.txt.tmp";
+    let bak_path = "rattlecraft-state.txt.bak";
+    let bak_tmp_path = "rattlecraft-state.txt.bak.tmp";
     let save_lock = {
         let g = world.lock();
         Arc::clone(&g.save_lock)
@@ -6348,9 +6406,21 @@ fn load_mob_locked(g: &mut Shared, kind: i32, variant: i32,
 
 #[unconfined]
 fn load_state(world: &World) {
-    let main_path = "aura-rattle-state.txt";
-    let bak_path = "aura-rattle-state.txt.bak";
-    let tmp_path = "aura-rattle-state.txt.tmp";
+    // RC-06: a world saved before the rename is read from its old files, which are
+    // never written or removed. The next save writes the new name.
+    let has_new = ["rattlecraft-state.txt", "rattlecraft-state.txt.bak", "rattlecraft-state.txt.tmp"]
+        .iter().any(|p| std::fs::metadata(p).is_ok());
+    let has_old = ["aura-rattle-state.txt", "aura-rattle-state.txt.bak", "aura-rattle-state.txt.tmp"]
+        .iter().any(|p| std::fs::metadata(p).is_ok());
+    let migrating = !has_new && has_old;
+    let (main_path, bak_path, tmp_path) = if migrating {
+        ("aura-rattle-state.txt", "aura-rattle-state.txt.bak", "aura-rattle-state.txt.tmp")
+    } else {
+        ("rattlecraft-state.txt", "rattlecraft-state.txt.bak", "rattlecraft-state.txt.tmp")
+    };
+    if migrating {
+        println!("[save] ancienne sauvegarde {} lue, la prochaine sera rattlecraft-state.txt", main_path);
+    }
     let mut loaded_text: Option<String> = None;
     let main_exists = std::fs::metadata(main_path).is_ok();
     if main_exists {
@@ -6359,17 +6429,17 @@ fn load_state(world: &World) {
                 loaded_text = Some(t);
             }
             _ => {
-                eprintln!("[save] ATTENTION: aura-rattle-state.txt endommage/invalide, tentative de repli sur backup");
+                eprintln!("[save] ATTENTION: {} endommage/invalide, tentative de repli sur backup", main_path);
                 if let Ok(t) = std::fs::read_to_string(bak_path) {
                     if save_is_valid(&t) {
-                        eprintln!("[save] restaure depuis aura-rattle-state.txt.bak");
+                        eprintln!("[save] restaure depuis {}", bak_path);
                         loaded_text = Some(t);
                     }
                 }
                 if loaded_text.is_none() {
                     if let Ok(t) = std::fs::read_to_string(tmp_path) {
                         if save_is_valid(&t) {
-                            eprintln!("[save] restaure depuis aura-rattle-state.txt.tmp");
+                            eprintln!("[save] restaure depuis {}", tmp_path);
                             loaded_text = Some(t);
                         }
                     }
@@ -6383,14 +6453,14 @@ fn load_state(world: &World) {
     } else {
         if let Ok(t) = std::fs::read_to_string(bak_path) {
             if save_is_valid(&t) {
-                eprintln!("[save] ATTENTION: aura-rattle-state.txt absent, restaure depuis aura-rattle-state.txt.bak");
+                eprintln!("[save] ATTENTION: {} absent, restaure depuis {}", main_path, bak_path);
                 loaded_text = Some(t);
             }
         }
         if loaded_text.is_none() {
             if let Ok(t) = std::fs::read_to_string(tmp_path) {
                 if save_is_valid(&t) {
-                    eprintln!("[save] ATTENTION: aura-rattle-state.txt absent, restaure depuis aura-rattle-state.txt.tmp");
+                    eprintln!("[save] ATTENTION: {} absent, restaure depuis {}", main_path, tmp_path);
                     loaded_text = Some(t);
                 }
             }
@@ -7303,7 +7373,7 @@ fn try_spawn_wither(world: &World, dim: i32, x: i32, y: i32, z: i32) -> bool {
             }
             let (lx, lz) = if axis == 0 { (cx - 1, cz) } else { (cx, cz - 1) };
             let (rx, rz) = if axis == 0 { (cx + 1, cz) } else { (cx, cz + 1) };
-            let pattern_ok = v25_entities_bridge::wither_t_pattern_valid(
+            let pattern_ok = bridge::entities::wither_t_pattern_valid(
                 block_at_dim(world, dim, cx, y - 2, cz) >> 4,
                 block_at_dim(world, dim, cx, y - 1, cz) >> 4,
                 block_at_dim(world, dim, lx, y - 1, lz) >> 4,
@@ -7323,11 +7393,11 @@ fn try_spawn_wither(world: &World, dim: i32, x: i32, y: i32, z: i32) -> bool {
                 boss_register(world, eid, 64, dim, true);
                 {
                     let mut g = world.lock();
-                    let mut wst = v25_entities_bridge::wither_live_new();
+                    let mut wst = bridge::entities::wither_live_new();
                     wst.hp = 100.0;
                     g.wither_live.insert(eid, wst);
                 }
-                let meta = v25_entities_bridge::wither_metadata_0x1c(eid, 100.0, 220);
+                let meta = bridge::entities::wither_metadata_0x1c(eid, 100.0, 220);
                 broadcast_dim(world, dim, -1, 0x1C, &meta);
                 broadcast_dim(world, dim, -1, 0x2A,
                     &particle_payload(11, cx as f64 + 0.5, y as f64, cz as f64 + 0.5, 60));
@@ -7490,11 +7560,11 @@ fn wither_dragon_tick(world: &World, counter: u64) {
             let wres = {
                 let mut g = world.lock();
                 let wst = g.wither_live.entry(*boss_eid)
-                    .or_insert_with(|| v25_entities_bridge::wither_live_new());
+                    .or_insert_with(|| bridge::entities::wither_live_new());
                 wst.hp = hp as f32;
                 wst.invul_ticks = invul;
                 let blue_roll = (hash2i(*boss_eid, counter as i32, 0xB10E) % 4) as i32;
-                v25_entities_bridge::wither_live_step(wst, *boss_eid, nearest.is_some(), blue_roll)
+                bridge::entities::wither_live_step(wst, *boss_eid, nearest.is_some(), blue_roll)
             };
             if wres.did_spawn_explosion {
                 explode_with_power(world, dim, block_coord(x), block_coord(y) + 1, block_coord(z), 7.0, false);
@@ -7598,7 +7668,7 @@ fn wither_dragon_tick(world: &World, counter: u64) {
                 }
             }
         } else {
-            // ---------------- Ender Dragon (v26 live v25_world_bridge) ----------------
+            // ---------------- Ender Dragon (v26 live bridge::world) ----------------
             let crystal_tuples: Vec<(f64, f64, f64, bool)> = {
                 let g = world.lock();
                 g.crystals.iter().filter(|c| c.dim == dim)
@@ -7615,20 +7685,20 @@ fn wither_dragon_tick(world: &World, counter: u64) {
                 g.dragon_live.y = y;
                 g.dragon_live.z = z;
                 g.dragon_live.angle = angle;
-                let r = v25_world_bridge::dragon_live_step(&mut g.dragon_live, &crystal_tuples, ppos);
+                let r = bridge::world::dragon_live_step(&mut g.dragon_live, &crystal_tuples, ppos);
                 x = g.dragon_live.x;
                 y = g.dragon_live.y;
                 z = g.dragon_live.z;
                 angle = g.dragon_live.angle;
                 hp = g.dragon_live.hp.round() as i32;
                 phase = match g.dragon_live.phase {
-                    v25_world_bridge::DragonLivePhase::Circling => 0,
-                    v25_world_bridge::DragonLivePhase::Strafing => 1,
-                    v25_world_bridge::DragonLivePhase::ApproachPerch => 2,
-                    v25_world_bridge::DragonLivePhase::Perched => 3,
-                    v25_world_bridge::DragonLivePhase::Takeoff => 4,
-                    v25_world_bridge::DragonLivePhase::Dying => 5,
-                    v25_world_bridge::DragonLivePhase::Dead => 6,
+                    bridge::world::DragonLivePhase::Circling => 0,
+                    bridge::world::DragonLivePhase::Strafing => 1,
+                    bridge::world::DragonLivePhase::ApproachPerch => 2,
+                    bridge::world::DragonLivePhase::Perched => 3,
+                    bridge::world::DragonLivePhase::Takeoff => 4,
+                    bridge::world::DragonLivePhase::Dying => 5,
+                    bridge::world::DragonLivePhase::Dead => 6,
                 };
                 r
             };
@@ -8599,6 +8669,8 @@ fn v17_random_tick(world: &World, counter: u64) {
     let mut local_edits: HashMap<(i32, i32, i32, i32), u16> = HashMap::new();
     let mut chunk_bmaps: HashMap<(i32, i32), Arc<GlBiomeMap>> = HashMap::new();
     let mut missing_bmaps: Vec<(i32, i32)> = Vec::new();
+    let mut bases: HashMap<(i32, i32), Arc<Vec<u16>>> = HashMap::new();
+    let mut missing_base: Option<(i32, i32)> = None;
     {
         let g = world.lock();
         // RC-42: read only the buckets of the active chunks, never the whole world.
@@ -8616,17 +8688,27 @@ fn v17_random_tick(world: &World, counter: u64) {
                     mask = mask | (1u16 << (ey.div_euclid(16) as u16));
                 }
             }
+            // La neige se pose sur un bloc, parfois dans la section du dessus.
+            if weather > 0 { mask = mask | (mask << 1); }
             if mask != 0 { section_masks.insert(key, mask); }
         }
         for (dim_ref, cx_ref, cz_ref) in active.iter() {
             if *dim_ref == 0 {
                 let ck = (*cx_ref, *cz_ref);
+                match g.base_chunk_cache.get(&(0, ck.0, ck.1)) {
+                    Some(b) => { bases.insert(ck, Arc::clone(b)); }
+                    None => { if missing_base.is_none() { missing_base = Some(ck); } }
+                }
                 match g.biome_chunk_cache.get(&ck) {
                     Some(m) => { chunk_bmaps.insert(ck, Arc::clone(m)); }
                     None => { missing_bmaps.push(ck); }
                 }
             }
         }
+    }
+    // Un seul chunk de terrain regenere par tick, hors verrou : tous d'un coup le ralentiraient.
+    if let Some(ck) = missing_base {
+        if !is_flat { bases.insert(ck, base_chunk(world, 0, ck.0, ck.1)); }
     }
     // Build any missing halo-4 biome maps outside the world lock, then cache them (bounded 1024).
     if !missing_bmaps.is_empty() {
@@ -8668,6 +8750,7 @@ fn v17_random_tick(world: &World, counter: u64) {
         };
         let base_x = cx * 16;
         let base_z = cz * 16;
+        let base = if dim == 0 { bases.get(&(cx, cz)) } else { None };
         for sy in 0..16i32 {
             let sy_bit = 1u16 << (sy as u16);
             if (mask & sy_bit) == 0u16 { continue; }
@@ -8680,11 +8763,20 @@ fn v17_random_tick(world: &World, counter: u64) {
                 if y < 1 || y > 254 { continue; }
                 let cand = match local_edits.get(&(dim, x, y, z)) {
                     Some(st) => *st,
+                    None if weather > 0 && dim == 0 && y > 63
+                        && v17_is_opaque(local_edits.get(&(dim, x, y - 1, z)).copied().unwrap_or(0) >> 4) => {
+                        // Air au-dessus d'une construction, a toute hauteur.
+                        if y > 127 { 0 } else { block_at_dim_bmap(world, dim, x, y, z, bmap_opt) }
+                    }
                     None => {
                         if dim != 0 || y > 127 { continue; }
+                        if let Some(b) = base {
+                            let st = match b.get(((y * 16 + z - base_z) * 16 + x - base_x) as usize) { Some(v) => *v, None => 0 };
+                            if !v17_is_random_tickable(st >> 4, dim, weather) { continue; }
+                        }
                         let h = if is_flat { 63 } else { overworld_height(x, z) };
                         if y != 63 && (y < h - 1 || y > h + 14) { continue; }
-                        generated_block_map(x, y, z, bmap_opt)
+                        generated_block_dim_map(0, x, y, z, bmap_opt)
                     }
                 };
                 if !v17_is_random_tickable(cand >> 4, dim, weather) { continue; }
@@ -8709,7 +8801,7 @@ fn v17_random_tick(world: &World, counter: u64) {
                         if day && dim == 0 && !biome_cold {
                             set_block_dim(world, dim, x, y, z, 0);
                         } else if weather > 0 && dim == 0 && biome_cold && meta < 7 {
-                            let nm = v25_world_bridge::weather_snow_accumulate(meta as u8, 7);
+                            let nm = bridge::world::weather_snow_accumulate(meta as u8, 7);
                             set_block_dim(world, dim, x, y, z, (78 << 4) | (nm as u16));
                         }
                     }
@@ -8726,10 +8818,16 @@ fn v17_random_tick(world: &World, counter: u64) {
                         }
                     }
                     0 => {
-                        // Neige qui se depose: pluie + biome froid + support.
+                        // Neige qui se depose: pluie + biome froid + support + ciel libre.
                         if weather > 0 && dim == 0 && biome_cold {
                             let below = block_at_dim_bmap(world, dim, x, y - 1, z, bmap_opt) >> 4;
-                            if v17_is_opaque(below) {
+                            let covered = |yy: i32| -> bool {
+                                match local_edits.get(&(0, x, yy, z)) {
+                                    Some(st) => *st != 0,
+                                    None => yy < 128 && block_at_dim_bmap(world, 0, x, yy, z, bmap_opt) != 0,
+                                }
+                            };
+                            if v17_is_opaque(below) && !(y + 1..256).any(covered) {
                                 set_block_dim(world, dim, x, y, z, 78 << 4);
                             }
                         }
@@ -8894,14 +8992,14 @@ fn v18_spawner_tick(world: &World, counter: u64) {
             let sp = g.spawner_live.entry((*x, *y, *z, *dim))
                 .or_insert_with(|| {
                     let id = if kind == 61 { "Blaze" } else if kind == 52 { "Spider" } else { "Zombie" };
-                    let mut st = v25_entities_bridge::spawner_live_new(id);
+                    let mut st = bridge::entities::spawner_live_new(id);
                     st.delay_ticks = 0;
                     st
                 });
-            let mut rng = v25_entities_bridge::java_lcg_new((counter as i64) ^ ((*x as i64) << 16) ^ (*z as i64));
+            let mut rng = bridge::entities::java_lcg_new((counter as i64) ^ ((*x as i64) << 16) ^ (*z as i64));
             let mut total = 0;
             for _ in 0..20 {
-                total = v25_entities_bridge::spawner_live_step(sp, min_dist, nearby, &mut rng);
+                total = bridge::entities::spawner_live_step(sp, min_dist, nearby, &mut rng);
                 if total > 0 { break; }
             }
             total
@@ -9087,7 +9185,7 @@ fn rc24_fast_block_ow(edits: &ChunkEdits,
         let r = hash2i(x.wrapping_mul(7).wrapping_add(y), z.wrapping_mul(11), 31337) % 100;
         if r < (100 - y * 22) as u64 { return 7 << 4; }
     }
-    let carved = carve_block(x, y, z, surf);
+    let carved = carve_block(x, y, z, surf, ravine_bottom(x, z, surf));
     if carved >= 0 { return carved as u16; }
     1 << 4
 }
@@ -9204,7 +9302,7 @@ fn rc24_sky_light_at(dim: i32, edits: &ChunkEdits,
 fn rc24_pick_monster_kind(dim: i32, rng: &mut u64) -> i32 {
     if dim == -1 {
         // Vanilla 1.8.9 Nether weights: Pigman 100, Ghast 50, Magma Cube 1
-        let r = v25_world_bridge::v25_rng_int(rng, 151);
+        let r = bridge::world::v25_rng_int(rng, 151);
         if r < 100 { 57 }
         else if r < 150 { 56 }
         else { 62 }
@@ -9214,7 +9312,7 @@ fn rc24_pick_monster_kind(dim: i32, rng: &mut u64) -> i32 {
     } else {
         // Vanilla 1.8.9 Overworld weights: Spider 100, Zombie 100, Skeleton 100,
         // Creeper 100, Enderman 10, Witch 5 (total 415)
-        let r = v25_world_bridge::v25_rng_int(rng, 415);
+        let r = bridge::world::v25_rng_int(rng, 415);
         if r < 100 { 52 }
         else if r < 200 { 54 }
         else if r < 300 { 51 }
@@ -9264,7 +9362,7 @@ fn rc24_pick_candidate_y(dim: i32, edits: &ChunkEdits,
             Some(ry) => ry >= surf + 1,
             None => false,
         };
-        if can_surface_spawn && (v25_world_bridge::v25_rng_int(rng, 2) == 0 || surf <= 10) {
+        if can_surface_spawn && (bridge::world::v25_rng_int(rng, 2) == 0 || surf <= 10) {
             let sy = surf + 1;
             if rc24_space_and_floor_ok(0, edits, bx, sy, bz, kind, surf) {
                 return Some(sy);
@@ -9286,7 +9384,7 @@ fn rc24_pick_candidate_y(dim: i32, edits: &ChunkEdits,
             let span = surf - 6;
             let mut tries = 0;
             while tries < 6 {
-                let cy = 6 + v25_world_bridge::v25_rng_int(rng, span);
+                let cy = 6 + bridge::world::v25_rng_int(rng, span);
                 if rc24_space_and_floor_ok(0, edits, bx, cy, bz, kind, surf) {
                     return Some(cy);
                 }
@@ -9305,7 +9403,7 @@ fn rc24_pick_candidate_y(dim: i32, edits: &ChunkEdits,
         // Try primary generated Nether floor first (when above lava sea level 31).
         let n = fbm(bx as f32 / 34.0, bz as f32 / 34.0, 131, 3);
         let floor_y = 28 + (n * 22.0) as i32;
-        if floor_y >= 31 && v25_world_bridge::v25_rng_int(rng, 4) != 0 {
+        if floor_y >= 31 && bridge::world::v25_rng_int(rng, 4) != 0 {
             let fy = floor_y + 1;
             if rc24_space_and_floor_ok(-1, edits, bx, fy, bz, kind, 0) {
                 return Some(fy);
@@ -9313,7 +9411,7 @@ fn rc24_pick_candidate_y(dim: i32, edits: &ChunkEdits,
         }
         let mut tries = 0;
         while tries < 4 {
-            let cy = 32 + v25_world_bridge::v25_rng_int(rng, 84);
+            let cy = 32 + bridge::world::v25_rng_int(rng, 84);
             if rc24_space_and_floor_ok(-1, edits, bx, cy, bz, kind, 0) {
                 return Some(cy);
             }
@@ -9390,7 +9488,7 @@ fn rc24_despawn_hostiles(world: &World) {
                 out.push((m.eid, m.dim));
                 dead_set.insert(m.eid);
             } else if min_d2 > RC24_DESPAWN_RANDOM_D2 && m.age > 600
-                && v25_world_bridge::v25_rng_int(&mut rng, 800) == 0 {
+                && bridge::world::v25_rng_int(&mut rng, 800) == 0 {
                 out.push((m.eid, m.dim));
                 dead_set.insert(m.eid);
             }
@@ -9528,28 +9626,28 @@ fn rc24_hostile_spawn_tick(world: &World, _counter: u64) {
             let mut att = 0usize;
             while att < attempts && hostiles < cap {
                 att += 1;
-                let ci = v25_world_bridge::v25_rng_int(&mut rng, eligible_len as i32) as usize;
+                let ci = bridge::world::v25_rng_int(&mut rng, eligible_len as i32) as usize;
                 let (cx, cz) = match eligible_chunks.get(ci) {
                     Some(&v) => v,
                     None => continue,
                 };
-                let bx0 = cx * 16 + v25_world_bridge::v25_rng_int(&mut rng, 16);
-                let bz0 = cz * 16 + v25_world_bridge::v25_rng_int(&mut rng, 16);
+                let bx0 = cx * 16 + bridge::world::v25_rng_int(&mut rng, 16);
+                let bz0 = cz * 16 + bridge::world::v25_rng_int(&mut rng, 16);
                 let kind = rc24_pick_monster_kind(dim, &mut rng);
                 let surf0 = if dim == 0 { overworld_height(bx0, bz0) } else { 0 };
                 let by0 = match rc24_pick_candidate_y(dim, edits, &opaque_roof, bx0, bz0, sky_dark, kind, surf0, &mut rng) {
                     Some(v) => v,
                     None => continue,
                 };
-                let pack_size = if kind == 56 { 1 } else { 1 + v25_world_bridge::v25_rng_int(&mut rng, 4) };
+                let pack_size = if kind == 56 { 1 } else { 1 + bridge::world::v25_rng_int(&mut rng, 4) };
                 let mut mx = bx0;
                 let mut mz = bz0;
                 let on_surface = dim == 0 && by0 == surf0 + 1;
                 let mut m_idx = 0;
                 while m_idx < pack_size && hostiles < cap {
                     if m_idx > 0 {
-                        mx += v25_world_bridge::v25_rng_int(&mut rng, 11) - 5;
-                        mz += v25_world_bridge::v25_rng_int(&mut rng, 11) - 5;
+                        mx += bridge::world::v25_rng_int(&mut rng, 11) - 5;
+                        mz += bridge::world::v25_rng_int(&mut rng, 11) - 5;
                     }
                     let surf_m = if dim == 0 {
                         if m_idx == 0 { surf0 } else { overworld_height(mx, mz) }
@@ -9676,7 +9774,7 @@ fn world_tick(world: World, queue: LogQueue) {
         let lamp_offs: Vec<(i32, i32, i32)> = {
             let mut g = world.lock();
             let now = g.tick;
-            v25_world_bridge::redstone_lamp_pop_due(&mut g.redstone_lamp_off, now)
+            bridge::world::redstone_lamp_pop_due(&mut g.redstone_lamp_off, now)
         };
         for (lx, ly, lz) in lamp_offs.iter() {
             let cur_id = block_at_dim(&world, 0, *lx, *ly, *lz) >> 4;
@@ -9708,8 +9806,8 @@ fn world_tick(world: World, queue: LogQueue) {
                 if g.weather == 2 && g.lightning_cooldown <= 0 {
                     let target_pos: Option<(f64, f64)> = g.players.iter().find(|p| p.dim == 0).map(|p| (p.x, p.z));
                     if let Some((px_l, pz_l)) = target_pos {
-                        let rx = px_l + ((v25_world_bridge::v25_rng_int(&mut g.world_rng, 25) - 12) as f64);
-                        let rz = pz_l + ((v25_world_bridge::v25_rng_int(&mut g.world_rng, 25) - 12) as f64);
+                        let rx = px_l + ((bridge::world::v25_rng_int(&mut g.world_rng, 25) - 12) as f64);
+                        let rz = pz_l + ((bridge::world::v25_rng_int(&mut g.world_rng, 25) - 12) as f64);
                         let ry = overworld_height(block_coord(rx), block_coord(rz)) as f64 + 1.0;
                         let leid = g.next_eid;
                         g.next_eid = g.next_eid.wrapping_add(1);
@@ -9719,7 +9817,7 @@ fn world_tick(world: World, queue: LogQueue) {
                 } else { None }
             };
             if let Some((leid, ldim, lx, ly, lz)) = strike {
-                let pkt = v25_world_bridge::weather_lightning_packet_0x2c(leid, lx, ly, lz);
+                let pkt = bridge::world::weather_lightning_packet_0x2c(leid, lx, ly, lz);
                 broadcast_dim(&world, ldim, -1, 0x2C, &pkt);
                 broadcast_dim(&world, ldim, -1, 0x29, &sound_payload("ambient.weather.thunder", lx, ly, lz, 100.0, 80));
                 if block_at_dim(&world, ldim, block_coord(lx), block_coord(ly), block_coord(lz)) == 0 {
@@ -9729,7 +9827,7 @@ fn world_tick(world: World, queue: LogQueue) {
                 let mut charged_ids: Vec<i32> = Vec::new();
                 for m in g.mobs.iter_mut() {
                     if m.dim == ldim && (m.x - lx).abs() <= 3.0 && (m.z - lz).abs() <= 3.0 {
-                        if let Some((new_kind, charged)) = v25_world_bridge::weather_lightning_transform(m.kind) {
+                        if let Some((new_kind, charged)) = bridge::world::weather_lightning_transform(m.kind) {
                             m.kind = new_kind;
                             if charged { charged_ids.push(m.eid); }
                         }
@@ -9743,7 +9841,7 @@ fn world_tick(world: World, queue: LogQueue) {
             let curr = v26_scan_plugin_mtimes("plugins");
             let changed = {
                 let mut g = world.lock();
-                let diff = v25_entities_bridge::plugin_mtime_diff(&g.plugin_mtimes, &curr);
+                let diff = bridge::entities::plugin_mtime_diff(&g.plugin_mtimes, &curr);
                 let any = !diff.added.is_empty() || !diff.modified.is_empty() || !diff.removed.is_empty();
                 if any { g.plugin_mtimes = curr; }
                 any
@@ -9754,7 +9852,7 @@ fn world_tick(world: World, queue: LogQueue) {
         {
             let elapsed_ms = tick_start.elapsed().as_secs_f64() * 1000.0;
             let mut g = world.lock();
-            v24_entities_proto::tps_record_tick(&mut g.tps, elapsed_ms);
+            rules::entities::tps_record_tick(&mut g.tps, elapsed_ms);
         }
         // v23 feu entites/joueurs (Fire Aspect/Flame): 1 degat/s.
         if counter % 20 == 0 {
@@ -9831,7 +9929,7 @@ fn world_tick(world: World, queue: LogQueue) {
                         pl.regen_timer = 0;
                     }
                     let edits_dim = if pl.dim == -1 { edits_ne } else if pl.dim == 1 { edits_end } else { edits_ow };
-                    // v26 Noyade: v24_world::drowning_air_tick + metadata 0x1C index 1 Air
+                    // v26 Noyade: rules::world::drowning_air_tick + metadata 0x1C index 1 Air
                     let head = match edits_dim.get(&(block_coord(pl.x), block_coord(pl.y) + 1, block_coord(pl.z))) {
                         Some(v) => *v,
                         None => generated_block_dim(pl.dim, block_coord(pl.x), block_coord(pl.y) + 1, block_coord(pl.z)),
@@ -9840,7 +9938,7 @@ fn world_tick(world: World, queue: LogQueue) {
                     let helmet_nbt = match pl.armor_nbt.get(0) { Some(v) => v.clone(), None => Vec::new() };
                     let resp_lvl = ench_level_of(helmet, &helmet_nbt, 5);
                     let submerged = head >> 4 == 8 || head >> 4 == 9;
-                    let (next_air, drown_dmg) = v24_world::drowning_air_tick(pl.air, submerged, resp_lvl, &mut wrng);
+                    let (next_air, drown_dmg) = rules::world::drowning_air_tick(pl.air, submerged, resp_lvl, &mut wrng);
                     let air_changed = next_air != pl.air;
                     pl.air = next_air;
                     if air_changed && (submerged || counter % 5 == 0) {
@@ -10128,10 +10226,10 @@ fn world_tick(world: World, queue: LogQueue) {
                 let dres = {
                     let mut g = world.lock();
                     g.dragon_live.hp = 0.0;
-                    g.dragon_live.phase = v25_world_bridge::DragonLivePhase::Dying;
+                    g.dragon_live.phase = bridge::world::DragonLivePhase::Dying;
                     g.dragon_live.death_ticks = 0;
                     g.dragon_defeated = true;
-                    v25_world_bridge::dragon_live_step(&mut g.dragon_live, &[], (0.0, 68.0, 0.0))
+                    bridge::world::dragon_live_step(&mut g.dragon_live, &[], (0.0, 68.0, 0.0))
                 };
                 broadcast(&world, -1, 0x02, &chat_payload("Le dragon de l'End est vaincu !"));
                 for (dpx, dpy, dpz, st) in dres.portal_blocks.iter() {
@@ -10156,7 +10254,7 @@ fn world_tick(world: World, queue: LogQueue) {
                 let credits = if !dres.credits_pkt_0x2b.is_empty() {
                     dres.credits_pkt_0x2b
                 } else {
-                    v25_world_bridge::weather_change_state_0x2b(4, 1.0)
+                    bridge::world::weather_change_state_0x2b(4, 1.0)
                 };
                 broadcast_dim(&world, 1, -1, 0x2B, &credits);
             }
@@ -10296,7 +10394,7 @@ fn send_dimension(tx: &Arc<Mutex<TcpStream>>, world: &World, eid: i32, dim: i32,
 
 
 
-fn block_hardness(id: u16) -> f32 { v24_world::block_hardness_1to1(id) }
+fn block_hardness(id: u16) -> f32 { rules::world::block_hardness_1to1(id) }
 fn tool_speed(item: i16, block: u16) -> f32 { mech_tool_speed_for(item, block) }
 fn can_harvest(item: i16, block: u16) -> bool { mech_can_harvest_i16(item, block) }
 fn armor_reduction(armor: &Vec<(i16, u8, i16, i32)>) -> f32 {
@@ -11134,7 +11232,7 @@ fn admin_send_admin_state(tx: &Arc<Mutex<TcpStream>>, world: &World, eid: i32, n
     }
 }
 
-// ---------- Persistance (lignes du fichier aura-rattle-state.txt) ----------
+// ---------- Persistance (lignes du fichier rattlecraft-state.txt) ----------
 fn admin_save_lines(g: &Shared) -> String {
     let mut lines: Vec<String> = Vec::new();
     for e in g.ops.iter() {
@@ -12907,7 +13005,7 @@ fn admin_exec(world: &World, ctx: &CmdCtx,
             (names.len() as i32, format!("Joueurs ({}): {}",
                 names.len(), names.join(", ")))
         }
-        "seed" => (1, format!("Seed: {} (AURA-Rattle)", world_seed())),
+        "seed" => (1, format!("Seed: {} (RattleCraft)", world_seed())),
         "save-all" => {
             if save_state(world) {
                 (1, "Monde sauvegarde".to_string())
@@ -13660,7 +13758,7 @@ fn admin_exec(world: &World, ctx: &CmdCtx,
                 if want_low == "explosion" { pid = 0; }
                 else {
                     for id_i in 0..=41i32 {
-                        if let Some(nm) = v25_entities_bridge::particle_name_0x2a(id_i) {
+                        if let Some(nm) = bridge::entities::particle_name_0x2a(id_i) {
                             if admin_lower(&nm) == want_low { pid = id_i; break; }
                         }
                     }
@@ -13678,7 +13776,7 @@ fn admin_exec(world: &World, ctx: &CmdCtx,
             let extra: [i32; 2] = [1, 0];
             match (x, y, z) {
                 (Some(x), Some(y), Some(z)) if pid >= 0 && pid <= 41 => {
-                    if let Some(pkt) = v25_entities_bridge::particle_catalog_0x2a(
+                    if let Some(pkt) = bridge::entities::particle_catalog_0x2a(
                         pid, long_dist, x as f32, y as f32, z as f32, ox, oy, oz, speed, count, &extra,
                     ) {
                         broadcast_dim(world, ctx.dim, -1, 0x2A, &pkt);
@@ -13768,7 +13866,7 @@ fn admin_exec(world: &World, ctx: &CmdCtx,
             let raw_item = arg(2);
             let item = match raw_item.parse::<i16>() {
                 Ok(n) => n,
-                Err(_) => match v24_entities_proto::item_id_from_name_1to1(&raw_item) {
+                Err(_) => match rules::entities::item_id_from_name_1to1(&raw_item) {
                     Some(id) => id,
                     None => -1,
                 },
@@ -13985,11 +14083,11 @@ fn admin_exec(world: &World, ctx: &CmdCtx,
                         let elapsed_ms = duration.saturating_mul(50);
                         let (tps, mspt, chunks_n, ents_n, players_n) = {
                             let g = world.lock();
-                            (v24_entities_proto::tps_avg_tps(&g.tps),
-                             v24_entities_proto::tps_avg_mspt(&g.tps),
+                            (rules::entities::tps_avg_tps(&g.tps),
+                             rules::entities::tps_avg_mspt(&g.tps),
                              g.chunk_cache.len(), g.mobs.len(), g.players.len())
                         };
-                        let text = v25_entities_bridge::debug_profile_write_text(
+                        let text = bridge::entities::debug_profile_write_text(
                             elapsed_ms, duration, tps, mspt, chunks_n, ents_n, players_n,
                         );
                         let saved = v26_write_debug_profile(v20_now_ms().max(0) as u64, &text);
@@ -14060,7 +14158,7 @@ fn admin_exec(world: &World, ctx: &CmdCtx,
                         let _raw_len = raw.len();
                         g.block_data.insert(key, raw.clone());
                         // v25: appliquer reellement les champs SNBT aux TileEntities
-                        let bp = v25_entities_bridge::apply_blockdata_snbt(&rest(4));
+                        let bp = bridge::entities::apply_blockdata_snbt(&rest(4));
                         if let Some(cmd_str) = bp.command {
                             g.cmdblocks.insert((key.3, key.0, key.1, key.2), cmd_str);
                         }
@@ -14112,7 +14210,7 @@ fn admin_exec(world: &World, ctx: &CmdCtx,
                         raw.push('}');
                         g.entity_data.insert(key, raw.clone());
                         // v25: appliquer reellement les champs SNBT aux entites/joueurs
-                        let ep = v25_entities_bridge::apply_entitydata_snbt(&rest(2));
+                        let ep = bridge::entities::apply_entitydata_snbt(&rest(2));
                         if !t.is_player {
                             if let Some(hp_v) = ep.health {
                                 for m in g.mobs.iter_mut() {
@@ -14410,6 +14508,7 @@ fn parse_cond(raw: &str) -> Option<PlCond> {
     let s = raw.trim();
     if s == "op" { return Some(PlCond { kind: "op".to_string(), a: String::new(), b: 0 }); }
     if s == "notop" { return Some(PlCond { kind: "notop".to_string(), a: String::new(), b: 0 }); }
+    if s == "notcancelled" { return Some(PlCond { kind: "notcancelled".to_string(), a: String::new(), b: 0 }); }
     if let Some(rest) = s.strip_prefix("msg contains ") {
         let w = rest.trim();
         if !w.is_empty() && w.len() <= 64 {
@@ -14963,7 +15062,10 @@ fn plugin_dispatch(host: &mut PlHost, e: &PlEvent) -> PlOutcome {
             for cond in rule.conds.iter() {
                 spent += 1;
                 if spent > budget { blew_budget = true; break; }
-                if !eval_cond(cond, e, &plugin.vars, &plugin.pvars, rule.line) {
+                // notcancelled depend des regles deja passees, pas de l'evenement.
+                let ok = if cond.kind == "notcancelled" { !out.cancelled }
+                    else { eval_cond(cond, e, &plugin.vars, &plugin.pvars, rule.line) };
+                if !ok {
                     conds_ok = false;
                     break;
                 }
@@ -15394,7 +15496,7 @@ fn gamerule_bool(world: &World, name: &str, default: bool) -> bool {
 
 // ===== v11 integration genlayer (voir v11-parts/genlayer.rt.txt) =====
 // ============================================================================
-// AURA-Rattle v11 — GenLayer / Perlin / worms / structures (module w18)
+// RattleCraft v11 — GenLayer / Perlin / worms / structures (module w18)
 // Code pret a coller dans src/main.rt v10 (12194 lignes). NE PAS coller
 // tel quel sans les edits ci-dessous: sans eux, biome_at par bloc =
 // ~0,08-0,15 ms x 131072 appels generated_block par chunk_payload
@@ -15450,7 +15552,7 @@ fn gamerule_bool(world: &World, name: &str, default: bool) -> bool {
 //                -> generated_block_dim_map(dim, x, y, z,
 //                       if dim == 0 { Some(&biome_map) } else { None })
 //       Ligne 1684: compute_light_halo(world, dim, cx, cz, &grid)
-//                -> compute_light_halo(world, dim, cx, cz, &grid, &biome_map)
+//                -> compute_light_halo(world, dim, cx, cz, &grid)
 //    e. compute_light_halo (1459): signature + map: &GlBiomeMap;
 //       ligne 1479 generated_block_dim(dim, wx, y, wz) ->
 //       generated_block_dim_map(dim, wx, y, wz,
@@ -15576,7 +15678,7 @@ fn gamerule_bool(world: &World, name: &str, default: bool) -> bool {
 //   Map vs requete isolee: 0 divergence / 1024 colonnes (coords neg.).
 // ============================================================================
 
-// AURA-Rattle w18: generation vanilla 1.8.9 recherche + implementation
+// RattleCraft w18: generation vanilla 1.8.9 recherche + implementation
 // Chaine GenLayer (island->zoom->snow/edge->deep ocean->biome->edge->hills->
 // rare->shore->smooth, branche riviere, river mix, voronoi), GlPerlin Improved
 // Noise + octaves (Java Random exact), grottes worms MapGenCaves, placement
@@ -16449,7 +16551,7 @@ fn gl_dungeon_attempts() -> i32 { 8 }
 
 // ===== v11 integration entities (voir v11-parts/entities.rt.txt) =====
 // ============================================================================
-// AURA-Rattle v11 partie ENTITES : integration du module w19-entities
+// RattleCraft v11 partie ENTITES : integration du module w19-entities
 // (32 kinds vanilla 1.8.9, stats/drops/XP/IA/commerce villageois).
 // Code pret a coller dans src/main.rt. Protocole 47, zero dependance,
 // anti-panic, memes conventions que main.rt v10 (snapshot analyse :
@@ -16869,9 +16971,9 @@ fn gl_dungeon_attempts() -> i32 { 8 }
 //   l'integrateur tranche par tranche.
 // ============================================================================
 
-// AURA-Rattle fidelite B : entites / IA vanilla 1.8.9 exacte (au plus pres
+// RattleCraft fidelite B : entites / IA vanilla 1.8.9 exacte (au plus pres
 // mesurable), Rattle Foundation uniquement, zero dependance, anti-panic total.
-// Module autonome testable, pense pour integration aura-rattle : copier les
+// Module autonome testable, pense pour integration : copier les
 // types/fonctions hors main de test, un EntStore dans Shared, tick 20x/s,
 // traduire les evenements en paquets 1.8.9 (voir REPORT-w19.md).
 //
@@ -18848,7 +18950,7 @@ fn ent_kind_from_lower_name(name: &str) -> (i32, i32) {
 
 // ===== v11 integration mechanics (voir v11-parts/mechanics.rt.txt) =====
 // =====================================================================
-// AURA-Rattle v11 — mechanics.rt.txt : mecaniques vanilla 1.8.9 (w20)
+// RattleCraft v11 — mechanics.rt.txt : mecaniques vanilla 1.8.9 (w20)
 // =====================================================================
 // Provenance : ~/workspace/rattle-exp/w20-mechanics/src/main.rt
 // (1554 lignes, 47/47 tests, voir REPORT-w20.md), copie ci-dessous
@@ -19390,6 +19492,26 @@ fn mech_replaceable(id: u16) -> bool {
     id == MECH_AIR || id == MECH_FIRE || id == MECH_TALLGRASS || id == MECH_FLOWER || id == MECH_SAPLING
         || id == MECH_DEADBUSH || id == MECH_SNOW_LAYER || id == MECH_VINE || id == MECH_MUSHROOM
 }
+// Vanilla 1.8.9 Material.blocksMovement, plus the blocks a fluid never enters
+// (doors, signs, ladder, sugar cane, portals).
+fn mech_fluid_blocked(id: u16) -> bool {
+    match id {
+        0 | 6 | 8 | 9 | 10 | 11 | 27 | 28 | 30 | 31 | 32 | 37 | 38 | 39 | 40 | 50 | 51 | 55 | 59
+        | 66 | 69 | 75 | 76 | 77 | 78 | 93 | 94 | 104 | 105 | 106 | 111 | 115 | 127 | 131 | 132
+        | 140 | 141 | 142 | 143 | 144 | 149 | 150 | 157 | 171 | 175 => false,
+        _ => true,
+    }
+}
+// Item left by a block that water washes away, 0 for none.
+fn mech_washed_item(id: u16) -> i32 {
+    match id {
+        55 => 331, 59 => 295, 75 | 76 => 76, 93 | 94 => 356, 104 => 361, 105 => 362,
+        115 => 372, 127 => 351, 131 => 131, 132 => 287, 140 => 390, 141 => 391, 142 => 392,
+        144 => 397, 149 | 150 => 404,
+        6 | 27 | 28 | 37 | 38 | 39 | 40 | 50 | 66 | 69 | 77 | 111 | 143 | 157 | 171 => id as i32,
+        _ => 0,
+    }
+}
 fn mech_falls(id: u16) -> bool { id == MECH_SAND || id == MECH_GRAVEL || id == MECH_ANVIL }
 fn mech_immovable(id: u16) -> bool { // piston cannot move (1.8.9)
     match id {
@@ -19807,143 +19929,121 @@ impl MechSim {
         }
         self.mech_notify(x, y, z);
     }
-    // ---- fluids with slope seeking ----
-    fn mech_fluid_level(&self, x: i32, y: i32, z: i32) -> i32 {
+    // ---- fluids: BlockDynamicLiquid of vanilla 1.8.9 ----
+    // Level of the same fluid: 0 source, 1..7 flowing, 8.. falling, -1 anything else.
+    fn mech_fluid_level(&self, x: i32, y: i32, z: i32, water: bool) -> i32 {
         let id = self.mech_id(x, y, z);
-        if !mech_is_fluid(id) { return -1; }
-        let m = self.mech_meta(x, y, z) as i32;
-        if m >= 8 { 0 } else { m } // falling counts as level 0 for spread height
+        let same = if water { mech_is_water(id) } else { mech_is_lava(id) };
+        if same { self.mech_meta(x, y, z) as i32 } else { -1 }
     }
-    fn mech_slope_distance(&self, x: i32, y: i32, z: i32, max_dist: i32) -> i32 {
-        // BFS over mech_replaceable cells at same y seeking a drop below (vanilla)
-        let mut visited: Vec<(i32, i32, i32)> = vec![(x, y, z)];
-        let mut frontier: Vec<(i32, i32, i32)> = vec![(x, y, z)];
-        let mut dist = 0;
-        while dist < max_dist {
-            dist += 1;
-            let mut next: Vec<(i32, i32, i32)> = Vec::new();
-            for p in frontier.iter() {
-                let dirs: [(i32, i32); 4] = [(1, 0), (-1, 0), (0, 1), (0, -1)];
-                for d in dirs.iter() {
-                    let (nx, nz) = (p.0 + d.0, p.2 + d.1);
-                    let nid = self.mech_id(nx, y, nz);
-                    if !mech_replaceable(nid) && !mech_is_fluid(nid) { continue; }
-                    let below = self.mech_id(nx, y - 1, nz);
-                    if mech_replaceable(below) || mech_is_fluid(below) { return dist; }
-                    let mut seen = false;
-                    for q in visited.iter() { if q.0 == nx && q.2 == nz { seen = true; } }
-                    if !seen {
-                        visited.push((nx, y, nz));
-                        next.push((nx, y, nz));
-                    }
-                }
+    // Side cells a flow may cross: open, and not a source of the same fluid.
+    fn mech_fluid_open(&self, x: i32, y: i32, z: i32, water: bool) -> bool {
+        !mech_fluid_blocked(self.mech_id(x, y, z)) && self.mech_fluid_level(x, y, z, water) != 0
+    }
+    // Steps to the nearest drop, at most 4 blocks from the flow, or 1000.
+    fn mech_slope_distance(&self, x: i32, y: i32, z: i32, water: bool,
+                           steps: i32, from: (i32, i32)) -> i32 {
+        let dirs: [(i32, i32); 4] = [(1, 0), (-1, 0), (0, 1), (0, -1)];
+        let mut best = 1000;
+        for d in dirs.iter() {
+            if d.0 == from.0 && d.1 == from.1 { continue; }
+            let (nx, nz) = (x + d.0, z + d.1);
+            if !self.mech_fluid_open(nx, y, nz, water) { continue; }
+            if !mech_fluid_blocked(self.mech_id(nx, y - 1, nz)) { return steps; }
+            if steps < 4 {
+                let far = self.mech_slope_distance(nx, y, nz, water, steps + 1, (-d.0, -d.1));
+                if far < best { best = far; }
             }
-            frontier = next;
-            if frontier.is_empty() { break; }
         }
-        1000
+        best
+    }
+    fn mech_fluid_into(&mut self, x: i32, y: i32, z: i32, water: bool, level: i32) {
+        let id = self.mech_id(x, y, z);
+        if mech_is_lava(id) || (water && mech_is_water(id)) || mech_fluid_blocked(id) { return; }
+        let item = if water { mech_washed_item(id) } else { 0 };
+        if item > 0 { self.effects.push((MECH_FX_DROP, x, y, z, item)); }
+        self.mech_set(x, y, z, if water { MECH_WATER_F } else { MECH_LAVA_F }, level as u8);
+        self.mech_mix_around(x, y, z);
+    }
+    // Lava that touches water on any side but below hardens: a source becomes
+    // obsidian, a flow of level 1 to 4 becomes cobblestone.
+    fn mech_mix_around(&mut self, x: i32, y: i32, z: i32) {
+        let cells: [(i32, i32, i32); 7] =
+            [(0,0,0),(1,0,0),(-1,0,0),(0,0,1),(0,0,-1),(0,-1,0),(0,1,0)];
+        let touch: [(i32, i32, i32); 5] = [(1,0,0),(-1,0,0),(0,0,1),(0,0,-1),(0,1,0)];
+        for c in cells.iter() {
+            let (lx, ly, lz) = (x + c.0, y + c.1, z + c.2);
+            let level = self.mech_fluid_level(lx, ly, lz, false);
+            if level < 0 || level > 4 { continue; }
+            if touch.iter().any(|t| mech_is_water(self.mech_id(lx + t.0, ly + t.1, lz + t.2))) {
+                self.mech_set(lx, ly, lz, if level == 0 { MECH_OBSIDIAN } else { MECH_COBBLE }, 0);
+            }
+        }
     }
     fn mech_fluid_tick(&mut self, x: i32, y: i32, z: i32) {
+        self.mech_mix_around(x, y, z);
         let id = self.mech_id(x, y, z);
         if !mech_is_fluid(id) { return; }
         let water = mech_is_water(id);
-        let meta = self.mech_meta(x, y, z) as i32;
-        let falling = meta >= 8;
-        let level = if falling { 0 } else { meta };
-        let reach = if water || self.nether { 7 } else { 3 };
         let flow_id = if water { MECH_WATER_F } else { MECH_LAVA_F };
-        let src_id = if water { MECH_WATER_S } else { MECH_LAVA_S };
-        // decay: flowing without a feeding neighbour dries up
-        if level > 0 && !falling {
-            let mut fed = false;
-            let dirs: [(i32, i32, i32); 5] = [(1,0,0),(-1,0,0),(0,0,1),(0,0,-1),(0,1,0)];
-            for d in dirs.iter() {
-                let nid = self.mech_id(x + d.0, y + d.1, z + d.2);
-                if (water && mech_is_water(nid)) || (!water && mech_is_lava(nid)) {
-                    let nl = self.mech_fluid_level(x + d.0, y + d.1, z + d.2);
-                    if d.1 == 1 || nl < level { fed = true; }
-                }
-            }
-            if !fed {
-                if level >= reach { self.mech_set(x, y, z, MECH_AIR, 0); }
-                else { self.mech_set(x, y, z, flow_id, (level + 1) as u8); }
-                return;
-            }
-        }
-        // infinite water source: 2+ adjacent sources over solid ground
-        if water && level > 0 {
+        let mut level = self.mech_meta(x, y, z) as i32;
+        let step = if water || self.nether { 1 } else { 2 };
+        let dirs: [(i32, i32); 4] = [(1, 0), (-1, 0), (0, 1), (0, -1)];
+        // A flow takes its level from what feeds it, or dries up.
+        if level > 0 {
+            let mut lowest = -1;
             let mut sources = 0;
-            let dirs: [(i32, i32); 4] = [(1,0),(-1,0),(0,1),(0,-1)];
             for d in dirs.iter() {
-                if self.mech_id(x + d.0, y, z + d.1) == MECH_WATER_S { sources += 1; }
+                let near = self.mech_fluid_level(x + d.0, y, z + d.1, water);
+                if near < 0 { continue; }
+                if near == 0 { sources += 1; }
+                let near = if near >= 8 { 0 } else { near };
+                if lowest < 0 || near < lowest { lowest = near; }
             }
-            let below = self.mech_id(x, y - 1, z);
-            if sources >= 2 && below != MECH_AIR && !mech_is_fluid(below) {
-                self.mech_set(x, y, z, MECH_WATER_S, 0);
-                return;
+            let mut next = if lowest < 0 || lowest + step >= 8 { -1 } else { lowest + step };
+            let above = self.mech_fluid_level(x, y + 1, z, water);
+            if above >= 0 { next = if above >= 8 { above } else { above + 8 }; }
+            if water && sources >= 2 {
+                let below = self.mech_id(x, y - 1, z);
+                if (mech_fluid_blocked(below) && !mech_is_fluid(below))
+                    || self.mech_fluid_level(x, y - 1, z, true) == 0 { next = 0; }
             }
-        }
-        // flow down first
-        let below = self.mech_id(x, y - 1, z);
-        if mech_replaceable(below) {
-            self.mech_set(x, y - 1, z, flow_id, 8);
-            return;
-        }
-        if (water && mech_is_lava(below)) || (!water && mech_is_water(below)) {
-            self.mech_interact(x, y - 1, z, water, true);
-            return;
-        }
-        if level >= reach { return; }
-        // slope seeking: only flow toward nearest drop(s)
-        let slope_max = if water { 4 } else if self.nether { 4 } else { 2 };
-        let dirs: [(i32, i32); 4] = [(1,0),(-1,0),(0,1),(0,-1)];
-        let mut best = 1000;
-        let mut dists: [i32; 4] = [1000, 1000, 1000, 1000];
-        let mut any_open = false;
-        for i in 0..4 {
-            let d = match dirs.get(i) { Some(v) => *v, None => (0, 0) };
-            let (nx, nz) = (x + d.0, z + d.1);
-            let nid = self.mech_id(nx, y, nz);
-            if mech_replaceable(nid) || mech_is_fluid(nid) {
-                any_open = true;
-                let sd = self.mech_slope_distance(nx, y, nz, slope_max);
-                if let Some(s) = dists.get_mut(i) { *s = sd; }
-                if sd < best { best = sd; }
-            }
-        }
-        if !any_open { return; }
-        for i in 0..4 {
-            let d = match dirs.get(i) { Some(v) => *v, None => (0, 0) };
-            let sd = match dists.get(i) { Some(v) => *v, None => 1000 };
-            if best < 1000 && sd != best { continue; } // only toward the drop
-            let (nx, nz) = (x + d.0, z + d.1);
-            let nid = self.mech_id(nx, y, nz);
-            if mech_replaceable(nid) {
-                self.mech_set(nx, y, nz, flow_id, (level + 1) as u8);
-            } else if (water && mech_is_lava(nid)) || (!water && mech_is_water(nid)) {
-                self.mech_interact(nx, y, nz, water, false);
-            } else if mech_is_fluid(nid) && ((water && mech_is_water(nid)) || (!water && mech_is_lava(nid))) {
-                let nl = self.mech_fluid_level(nx, y, nz);
-                if nl > level + 1 && self.mech_meta(nx, y, nz) < 8 {
-                    self.mech_set(nx, y, nz, flow_id, (level + 1) as u8);
+            if next != level {
+                if next < 0 {
+                    self.mech_set(x, y, z, MECH_AIR, 0);
+                    return;
                 }
+                level = next;
+                let id = if level > 0 { flow_id } else if water { MECH_WATER_S } else { MECH_LAVA_S };
+                self.mech_set(x, y, z, id, level as u8);
             }
         }
-        let _ = src_id;
-    }
-    fn mech_interact(&mut self, x: i32, y: i32, z: i32, water_initiator: bool, falling_into: bool) {
-        // vanilla: water + lava source = obsidian; water + flowing lava = cobble;
-        // lava falling into water = stone
-        let target = self.mech_id(x, y, z);
-        if water_initiator && target == MECH_LAVA_S {
-            self.mech_set(x, y, z, MECH_OBSIDIAN, 0);
-        } else if water_initiator && target == MECH_LAVA_F {
-            self.mech_set(x, y, z, MECH_COBBLE, 0);
-        } else if !water_initiator && mech_is_water(target) {
-            if falling_into { self.mech_set(x, y, z, MECH_STONE, 0); }
-            else if target == MECH_WATER_S { self.mech_set(x, y, z, MECH_OBSIDIAN, 0); }
-            else { self.mech_set(x, y, z, MECH_COBBLE, 0); }
+        let below = self.mech_id(x, y - 1, z);
+        if !water && mech_is_water(below) {
+            self.mech_set(x, y - 1, z, MECH_STONE, 0);
+            return;
         }
+        let ground = mech_fluid_blocked(below);
+        let same_below = self.mech_fluid_level(x, y - 1, z, water) >= 0;
+        if !ground && !same_below && !mech_is_lava(below) {
+            self.mech_fluid_into(x, y - 1, z, water, if level >= 8 { level } else { level + 8 });
+            return;
+        }
+        // Only a source, or a flow on solid ground, spreads sideways.
+        if level != 0 && !ground { return; }
+        let out = if level >= 8 { 1 } else { level + step };
+        if out >= 8 { return; }
+        let mut best = 1000;
+        let mut goals: Vec<(i32, i32)> = Vec::new();
+        for d in dirs.iter() {
+            let (nx, nz) = (x + d.0, z + d.1);
+            if !self.mech_fluid_open(nx, y, nz, water) { continue; }
+            let dist = if !mech_fluid_blocked(self.mech_id(nx, y - 1, nz)) { 0 }
+                else { self.mech_slope_distance(nx, y, nz, water, 1, (-d.0, -d.1)) };
+            if dist < best { goals.clear(); best = dist; }
+            if dist <= best { goals.push((nx, nz)); }
+        }
+        for g in goals.iter() { self.mech_fluid_into(g.0, y, g.1, water, out); }
     }
     fn mech_fire_tick(&mut self, x: i32, y: i32, z: i32) {
         if self.mech_id(x, y, z) != MECH_FIRE { return; }
@@ -20454,7 +20554,7 @@ fn mech_note_pitch_byte(note: u8) -> u8 {
 
 // ===== v11 integration protocol (voir v11-parts/protocol.rt.txt) =====
 // =====================================================================
-// AURA-Rattle v11 — protocol.rt.txt : integration du module w21-protocol
+// RattleCraft v11 — protocol.rt.txt : integration du module w21-protocol
 // (auth Mojang online-mode 1.8.9, skins, achievements 34, stats,
 // gamerules 16, worldborder, commandes execute/spreadplayers/trigger/
 // blockdata/entitydata/defaultgamemode/debug/publish/testforblock(s)/
@@ -20472,7 +20572,7 @@ fn mech_note_pitch_byte(note: u8) -> u8 {
 //   module : 122/122 PASS, exit 0, ~0,6 s (keygen RSA 1024 : 66 ms ;
 //   bench AES-CFB8 1 Mio : 405 ms ; SHA1 1 Mio : 5 ms ; RSA decrypt :
 //   1 ms ; stats 100000 inc : 80 ms). Aucun appel reseau dans les tests.
-//   Cible : ~/workspace/rattle-exp/aura-rattle/src/main.rt v10,
+//   Cible : src/main.rt v10,
 //   12194 lignes (serveur offline actuel, port 25566 : NE PAS toucher
 //   au processus en cours, integrer sur copie puis basculer).
 //   PREUVE DE COLLAGE (copies /tmp, rien modifie en place) : ce
@@ -24013,7 +24113,7 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
     let mut held: usize = join_state.held.clamp(0, 8) as usize;
     let mut keepalive_id: u32 = 0;
     let mut keepalive_sent_ms: u64 = v20_now_ms().max(0) as u64;
-    let mut ka_tracker = v24_entities_proto::keepalive_new();
+    let mut ka_tracker = rules::entities::keepalive_new();
     let mut silent_timeouts: i32 = 0;
     let mut pcx: i32 = join_cx;
     let mut pcz: i32 = join_cz;
@@ -24051,7 +24151,7 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
     let mut credits_pending: bool = false;
     let mut last_y: f64 = py;
     let mut fall_dist: f64 = 0.0;
-    let mut ac_state = v25_entities_bridge::AntiCheatState {
+    let mut ac_state = bridge::entities::AntiCheatState {
         air_ticks: 0, last_x: px, last_y: py, last_z: pz,
     };
     // v17-v18 etat client
@@ -24119,10 +24219,10 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                     broadcast(&world, -1, 0x02, &chat_payload(&format!("{} est mort", name)));
                 }
                 let _ = send_packet(&tx, true, 0x42,
-                    &v25_gameplay_bridge::combat_event_0x42(2, eid, -1, &format!("{} est mort", name)));
+                    &bridge::gameplay::combat_event_0x42(2, eid, -1, &format!("{} est mort", name)));
                 let is_hc = { let g = world.lock(); g.hardcore };
                 if is_hc {
-                    gamemode = v25_gameplay_bridge::hardcore_death_gamemode(true);
+                    gamemode = bridge::gameplay::hardcore_death_gamemode(true);
                 }
                 let e = plugin_snapshot(&world, "death", &name, px as i64, py as i64, pz as i64, pdim as i64);
                 let out = plugin_fire(&world, &e);
@@ -24150,10 +24250,10 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                 // KeepAlive reponse: verifier ID exact et mettre a jour RTT Player List
                 if let Some(reply_id) = read_varint(&body, &mut pos) {
                     let now_ms = v20_now_ms().max(0) as u64;
-                    if v24_entities_proto::keepalive_on_reply(&mut ka_tracker, reply_id, now_ms) {
+                    if rules::entities::keepalive_on_reply(&mut ka_tracker, reply_id, now_ms) {
                         let ping_ms = ka_tracker.rtt_ms.clamp(0, 60000) as i32;
                         broadcast(&world, -1, 0x38,
-                            &v24_entities_proto::player_list_latency_0x38(&uuid, ping_ms));
+                            &rules::entities::player_list_latency_0x38(&uuid, ping_ms));
                     }
                 }
             }
@@ -24219,7 +24319,7 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                                     payload.extend_from_slice(&0.05f32.to_be_bytes());
                                     payload.extend_from_slice(&0.1f32.to_be_bytes());
                                     let _ = send_packet(&tx, true, 0x39, &payload);
-                                    broadcast(&world, -1, 0x38, &v24_entities_proto::player_list_gamemode_0x38(&uuid, gamemode));
+                                    broadcast(&world, -1, 0x38, &rules::entities::player_list_gamemode_0x38(&uuid, gamemode));
                                 }
                             }
                         }
@@ -24259,7 +24359,7 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                         broadcast_dim(&world, pdim, eid, 0x18, &teleport_payload(eid, px, py, pz, pyaw, ppitch));
                     } else if cmd == "/give" {
                         let (raw_id, count) = if arg(1).parse::<i16>().is_ok()
-                            || v24_entities_proto::item_id_from_name_1to1(arg(1)).is_some()
+                            || rules::entities::item_id_from_name_1to1(arg(1)).is_some()
                         {
                             (arg(1), arg(2).parse::<i32>().unwrap_or(64))
                         } else {
@@ -24267,7 +24367,7 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                         };
                         let item_id = match raw_id.parse::<i16>() {
                             Ok(n) => n,
-                            Err(_) => match v24_entities_proto::item_id_from_name_1to1(raw_id) {
+                            Err(_) => match rules::entities::item_id_from_name_1to1(raw_id) {
                                 Some(id) => id,
                                 None => -1,
                             },
@@ -24279,15 +24379,15 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                             let _ = send_packet(&tx, true, 0x02, &chat_payload("Item inconnu"));
                         }
                     } else if cmd == "/tps" {
-                        let rep = { let g = world.lock(); v24_entities_proto::tps_report(&g.tps) };
+                        let rep = { let g = world.lock(); rules::entities::tps_report(&g.tps) };
                         let _ = send_packet(&tx, true, 0x02, &chat_payload(&rep));
                     } else if cmd == "/locate" {
                         let target_s = arg(1).to_lowercase();
                         if target_s == "desert_well" || target_s == "well" || target_s == "puits" {
-                            let (wx, wy, wz) = v25_world_bridge::first_desert_well_pos(world_seed());
+                            let (wx, wy, wz) = bridge::world::first_desert_well_pos(world_seed());
                             let _ = send_packet(&tx, true, 0x02, &chat_payload(&format!("Puits du desert trouve en {} {} {}", wx, wy, wz)));
                         } else {
-                            let (sx, sz) = v24_world::stronghold_pos(world_seed(), 0);
+                            let (sx, sz) = rules::world::stronghold_pos(world_seed(), 0);
                             let _ = send_packet(&tx, true, 0x02, &chat_payload(&format!("Structure proche en {} ~ {}", sx, sz)));
                         }
                     } else if cmd == "/gamemode" {
@@ -24307,7 +24407,7 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                         payload.extend_from_slice(&0.05f32.to_be_bytes());
                         payload.extend_from_slice(&0.1f32.to_be_bytes());
                         let _ = send_packet(&tx, true, 0x39, &payload);
-                        broadcast(&world, -1, 0x38, &v24_entities_proto::player_list_gamemode_0x38(&uuid, gamemode));
+                        broadcast(&world, -1, 0x38, &rules::entities::player_list_gamemode_0x38(&uuid, gamemode));
                         let _ = send_packet(&tx, true, 0x02, &chat_payload(&format!("Gamemode {}", gamemode)));
                     } else if cmd == "/time" {
                         let t = arg(2).parse::<i64>().unwrap_or(6000);
@@ -24323,10 +24423,10 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                         broadcast(&world, -1, 0x03, &payload);
                     } else if cmd == "/moon" {
                         let time_now = { let g = world.lock(); g.time };
-                        let phase = v25_world_bridge::weather_moon_phase(time_now);
+                        let phase = bridge::world::weather_moon_phase(time_now);
                         let names: [&str; 8] = ["pleine lune", "gibbeuse decroissante", "dernier quartier", "croissant decroissant", "nouvelle lune", "croissant croissant", "premier quartier", "gibbeuse croissante"];
                         let nm = match names.get(phase as usize) { Some(v) => *v, None => "pleine lune" };
-                        let slime = v25_world_bridge::weather_is_slime_chunk(chunk_coord(px), chunk_coord(pz), world_seed());
+                        let slime = bridge::world::weather_is_slime_chunk(chunk_coord(px), chunk_coord(pz), world_seed());
                         let _ = send_packet(&tx, true, 0x02, &chat_payload(&format!("Phase de lune: {} ({}/8, slime_chunk={})", nm, phase, slime)));
                     } else if cmd == "/weather" {
                         let w = if arg(1) == "rain" || arg(1) == "pluie" { 1 } else if arg(1) == "thunder" || arg(1) == "orage" { 2 } else { 0 };
@@ -24464,7 +24564,7 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                         inventory = vec![(-1, 0, 0, 0); 45];
                         let _ = send_packet(&tx, true, 0x30, &window_items_payload(&inventory));
                     } else if cmd == "/seed" {
-                        let _ = send_packet(&tx, true, 0x02, &chat_payload(&format!("Seed: {} (AURA-Rattle)", world_seed())));
+                        let _ = send_packet(&tx, true, 0x02, &chat_payload(&format!("Seed: {} (RattleCraft)", world_seed())));
                     } else if cmd == "/list" {
                         let names = {
                             let g = world.lock();
@@ -24762,7 +24862,7 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                         let out = if arg(1) == "set" && !arg(2).is_empty() && !arg(3).is_empty() {
                             let val = arg(4).parse::<i32>().unwrap_or(0);
                             let mut g = world.lock();
-                            let ok = v25_entities_bridge::stats_live_update(&mut g.stats_live, arg(2), arg(3), val);
+                            let ok = bridge::entities::stats_live_update(&mut g.stats_live, arg(2), arg(3), val);
                             if ok { format!("Stats {} -> {} ({})", arg(2), arg(3), val) }
                             else { "Type stats invalide".to_string() }
                         } else {
@@ -24783,7 +24883,7 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                             let g = world.lock();
                             g.players.iter()
                                 .filter(|pl| (pl.name == target || target == "@a" || target == "@p")
-                                    && !v25_entities_bridge::ignore_live_blocks(&g.ignore_live, &pl.name, &name))
+                                    && !bridge::entities::ignore_live_blocks(&g.ignore_live, &pl.name, &name))
                                 .map(|pl| Arc::clone(&pl.tx)).collect()
                         };
                         for t in txs.iter() {
@@ -24848,10 +24948,10 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                         // /execute <cible> ~ ~ ~ <commande...> simplifie: re-dispatch chat
                         let _ = send_packet(&tx, true, 0x02, &chat_payload("Execute simplifie: utilisez la commande directement"));
                     } else if cmd == "/replaceitem" {
-                        if let Some(rc) = v25_entities_bridge::replaceitem_live_parse(&msg) {
+                        if let Some(rc) = bridge::entities::replaceitem_live_parse(&msg) {
                             let item_id = match rc.item_name.parse::<i16>() {
                                 Ok(n) => n,
-                                Err(_) => v24_entities_proto::item_id_from_name_1to1(&rc.item_name).unwrap_or(-1),
+                                Err(_) => rules::entities::item_id_from_name_1to1(&rc.item_name).unwrap_or(-1),
                             };
                             if rc.is_block {
                                 let key = (rc.bx, rc.by, rc.bz, pdim);
@@ -25018,7 +25118,7 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                         } else {
                             let now_ignored = {
                                 let mut g = world.lock();
-                                v25_entities_bridge::ignore_live_toggle(&mut g.ignore_live, &name, &target)
+                                bridge::entities::ignore_live_toggle(&mut g.ignore_live, &name, &target)
                             };
                             let txt = if now_ignored {
                                 format!("Vous ignorez maintenant {}", target)
@@ -25030,7 +25130,7 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                     } else if cmd == "/donner" {
                         let item_id = match arg(1).parse::<i16>() {
                             Ok(n) => n,
-                            Err(_) => v24_entities_proto::item_id_from_name_1to1(arg(1)).unwrap_or(-1),
+                            Err(_) => rules::entities::item_id_from_name_1to1(arg(1)).unwrap_or(-1),
                         };
                         let count = arg(2).parse::<i32>().unwrap_or(1).clamp(1, 640);
                         if item_id > 0 {
@@ -25051,7 +25151,7 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                             let recipients: Vec<Arc<Mutex<TcpStream>>> = {
                                 let g = world.lock();
                                 g.players.iter()
-                                    .filter(|pl| !v25_entities_bridge::ignore_live_blocks(&g.ignore_live, &pl.name, &name))
+                                    .filter(|pl| !bridge::entities::ignore_live_blocks(&g.ignore_live, &pl.name, &name))
                                     .map(|pl| Arc::clone(&pl.tx))
                                     .collect()
                             };
@@ -25070,14 +25170,14 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                     let g = world.lock();
                     g.players.iter().map(|pl| pl.name.clone()).collect()
                 };
-                let matches = v24_entities_proto::tab_complete_1to1(&text, &player_names);
-                let payload = v24_entities_proto::tab_complete_payload_0x3a(&matches);
+                let matches = rules::entities::tab_complete_1to1(&text, &player_names);
+                let payload = rules::entities::tab_complete_payload_0x3a(&matches);
                 let _ = send_packet(&tx, true, 0x3A, &payload);
             }
             0x15 => {
                 // Client Settings: locale, view_distance (2..16), chat_mode, displayed_skin_parts
                 let rem: Vec<u8> = body.iter().skip(pos).cloned().collect();
-                if let Some(cs) = v24_entities_proto::parse_client_settings_0x15(&rem) {
+                if let Some(cs) = rules::entities::parse_client_settings_0x15(&rem) {
                     {
                         let mut g = world.lock();
                         for pl in g.players.iter_mut() {
@@ -25085,13 +25185,13 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                         }
                     }
                     broadcast_dim(&world, pdim, -1, 0x1C,
-                        &v24_entities_proto::entity_metadata_skin_payload_0x1c(eid, cs.displayed_skin_parts));
+                        &rules::entities::entity_metadata_skin_payload_0x1c(eid, cs.displayed_skin_parts));
                 }
             }
             0x19 => {
                 // Resource Pack Status: hash + status 0..3
                 let rem: Vec<u8> = body.iter().skip(pos).cloned().collect();
-                let _ = v24_entities_proto::parse_resource_pack_status_0x19(&rem);
+                let _ = rules::entities::parse_resource_pack_status_0x19(&rem);
             }
             0x03 => {
                 // On Ground seul
@@ -25132,7 +25232,7 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                         let bid = block_at_dim(&world, pdim, block_coord(req_x), block_coord(req_y), block_coord(req_z)) >> 4;
                         bid == 8 || bid == 9 || bid == 10 || bid == 11 || bid == 65 || bid == 106
                     };
-                    let verdict = v25_entities_bridge::movement_anticheat_step(
+                    let verdict = bridge::entities::movement_anticheat_step(
                         &mut ac_state, req_x, req_y, req_z, on_ground_pkt, in_liq, false, gamemode,
                     );
                     if verdict.kick {
@@ -25180,11 +25280,11 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                     }
                     prev
                 };
-                let (mpid, mpayload) = v24_entities_proto::choose_entity_move_packet(
+                let (mpid, mpayload) = rules::entities::choose_entity_move_packet(
                     eid, ox_mv, oy_mv, oz_mv, px, py, pz, pyaw, ppitch, on_ground_pkt,
                 );
                 broadcast_dim(&world, pdim, eid, mpid as u32, &mpayload);
-                    // v26: Degats de chute 1:1 (v24_world::fall_damage_1to1)
+                    // v26: Degats de chute 1:1 (rules::world::fall_damage_1to1)
                     if py < last_y {
                         fall_dist += last_y - py;
                     }
@@ -25210,7 +25310,7 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                                 }
                                 (jb, ff)
                             };
-                            let (dmg, bounced) = v24_world::fall_damage_1to1(fall_dist as f32, jump_lvl, feather_lvl, landing_id);
+                            let (dmg, bounced) = rules::world::fall_damage_1to1(fall_dist as f32, jump_lvl, feather_lvl, landing_id);
                             if bounced {
                                 let bounce_vy = (fall_dist * 0.18).clamp(0.45, 1.35);
                                 let _ = send_packet(&tx, true, 0x12, &velocity_payload(eid, 0.0, bounce_vy, 0.0));
@@ -25331,7 +25431,7 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                         }
                     } else if dig_status == 1 {
                         dig_start = None;
-                        broadcast_dim(&world, pdim, eid, 0x25, &v24_world::block_break_anim_0x25(eid, x, y, z, -1));
+                        broadcast_dim(&world, pdim, eid, 0x25, &rules::world::block_break_anim_0x25(eid, x, y, z, -1));
                     } else if (dig_status == 0 || dig_status == 2) && y >= 1 && y < 256 {
                         let broken = block_at_dim(&world, pdim, x, y, z);
                         let bid = broken >> 4;
@@ -25533,7 +25633,7 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                             let vx = (-yaw_r.sin() * pitch_r.cos() * 4000.0) as i16;
                             let vy = (-pitch_r.sin() * 4000.0) as i16;
                             let vz = (yaw_r.cos() * pitch_r.cos() * 4000.0) as i16;
-                            let bob = v25_gameplay_bridge::fishing_bobber_0x0e(beid, eid, px, py + 1.32, pz, vx, vy, vz);
+                            let bob = bridge::gameplay::fishing_bobber_0x0e(beid, eid, px, py + 1.32, pz, vx, vy, vz);
                             broadcast_dim(&world, pdim, -1, 0x0E, &bob);
                             broadcast_dim(&world, pdim, -1, 0x29, &sound_payload("random.splash", px, py, pz, 0.5, 120));
                             broadcast_dim(&world, pdim, -1, 0x2A, &particle_payload(11, px + 2.0, py, pz + 2.0, 8));
@@ -25554,7 +25654,7 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                                 let luck = ench_level_of(rod_slot, &rod_nbt, 61);
                                 let lure = ench_level_of(rod_slot, &rod_nbt, 62);
                                 let mut rng = hash2i(eid, (px * 10.0) as i32, (pz * 10.0) as u64 ^ (xp_total as u64));
-                                let loot = v25_gameplay_bridge::fishing_loot_live(luck, lure, &mut rng);
+                                let loot = bridge::gameplay::fishing_loot_live(luck, lure, &mut rng);
                                 spawn_drop_meta(&world, loot.item_id, loot.item_meta, block_coord(px), block_coord(py) + 1, block_coord(pz), pdim);
                                 xp_add_points(&mut xp_level, &mut xp_progress, &mut xp_total, loot.xp);
                                 let _ = send_packet(&tx, true, 0x1F, &experience_payload_full(xp_level, xp_progress, xp_total));
@@ -25564,7 +25664,7 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                                     g.next_eid = g.next_eid.wrapping_add(8);
                                     id_o
                                 };
-                                for (_oeid, _oval, opkt) in v25_gameplay_bridge::xp_orb_0x11_split(loot.xp, first_orb_eid, px, py + 0.5, pz).iter() {
+                                for (_oeid, _oval, opkt) in bridge::gameplay::xp_orb_0x11_split(loot.xp, first_orb_eid, px, py + 0.5, pz).iter() {
                                     broadcast_dim(&world, pdim, -1, 0x11, opkt);
                                 }
                                 {
@@ -25598,7 +25698,7 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                                     colors.push(c);
                                 }
                             }
-                            let pkt34 = v25_gameplay_bridge::map_live_0x34(map_id, 0, &colors);
+                            let pkt34 = bridge::gameplay::map_live_0x34(map_id, 0, &colors);
                             let _ = send_packet(&tx, true, 0x34, &pkt34);
                             if let Some(slot) = inventory.get_mut(36 + held) {
                                 *slot = (358, 1, map_id as i16, 0);
@@ -25618,7 +25718,7 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                                 out
                             };
                             if gamemode == 0 {
-                                let finfo = v24_gameplay::food_info_1to1(item, held_meta_pre);
+                                let finfo = rules::gameplay::food_info_1to1(item, held_meta_pre);
                                 if let Some(slot) = inventory.get_mut(36 + held) {
                                     if finfo.returns_item > 0 {
                                         *slot = (finfo.returns_item, 1, 0, 0);
@@ -25632,17 +25732,17 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                             let _ = send_packet(&tx, true, 0x30, &window_items_payload_nbt(&inventory, &inv_nbt));
                             broadcast_dim(&world, pdim, -1, 0x29, &sound_payload("random.eat", px, py, pz, 0.6, 100));
                             if item == 322 {
-                                let primary = v24_gameplay::food_info_1to1(322, held_meta_pre);
+                                let primary = rules::gameplay::food_info_1to1(322, held_meta_pre);
                                 if primary.effect_id > 0 {
                                     v19_apply_effect_world(&world, eid, primary.effect_id, primary.effect_amp, primary.effect_duration);
                                 }
-                                for (eff, dur, amp) in v24_gameplay::food_extra_effects_1to1(322, held_meta_pre).iter() {
+                                for (eff, dur, amp) in rules::gameplay::food_extra_effects_1to1(322, held_meta_pre).iter() {
                                     v19_apply_effect_world(&world, eid, *eff, *amp, *dur);
                                 }
                             }
                         } else if item == 373 {
                             let dmgv = held_meta_pre;
-                            let pm = v25_gameplay_bridge::potion_decode_live(dmgv);
+                            let pm = bridge::gameplay::potion_decode_live(dmgv);
                             let yaw_r = (pyaw as f64).to_radians();
                             let pitch_r = (ppitch as f64).to_radians();
                             if pm.is_splash {
@@ -25772,7 +25872,7 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                             g.note_pitches.insert((x, y, z, pdim), next);
                             next
                         };
-                        let (_inst, pitch, pkt24) = v25_world_bridge::redstone_note_block_packet_0x24(x, y, z, below_id, note);
+                        let (_inst, pitch, pkt24) = bridge::world::redstone_note_block_packet_0x24(x, y, z, below_id, note);
                         broadcast_dim(&world, pdim, -1, 0x24, &pkt24);
                         let pitch_byte = (pitch * 63.0).clamp(1.0, 255.0) as u8;
                         broadcast_dim(&world, pdim, -1, 0x29, &sound_payload("note.harp", x as f64, y as f64, z as f64, 3.0, pitch_byte));
@@ -25812,7 +25912,7 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                                 &sound_payload(record, x as f64, y as f64,
                                                z as f64, 4.0, 63));
                             broadcast_dim(&world, pdim, -1, 0x28,
-                                &v25_gameplay_bridge::jukebox_disc_0x28_effect(x, y, z, item));
+                                &bridge::gameplay::jukebox_disc_0x28_effect(x, y, z, item));
                             if gamemode == 0 {
                                 if let Some(slot) = inventory.get_mut(36 + held) {
                                     slot.1 = slot.1.wrapping_sub(1);
@@ -25823,7 +25923,7 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                         } else if meta > 0 {
                             set_block_dim(&world, pdim, x, y, z, 84 << 4);
                             broadcast_dim(&world, pdim, -1, 0x28,
-                                &v25_gameplay_bridge::jukebox_disc_0x28_effect(x, y, z, -1));
+                                &bridge::gameplay::jukebox_disc_0x28_effect(x, y, z, -1));
                             spawn_drop(&world, (2255 + meta as i32) as i16,
                                        x, y + 1, z, pdim);
                         }
@@ -25906,7 +26006,7 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                         };
                         let _ = send_packet(&tx, true, 0x2D, &open_window_payload(2, "minecraft:furnace", "Four", 3));
                         let _ = send_packet(&tx, true, 0x30, &window_items_generic(2, &slots, 3));
-                        for (prop, val) in v24_gameplay::furnace_window_props(fst.0, fst.2, fst.1).iter() {
+                        for (prop, val) in rules::gameplay::furnace_window_props(fst.0, fst.2, fst.1).iter() {
                             send_window_property(&tx, 2, *prop, *val);
                         }
                     } else if target_id == 58 {
@@ -26006,7 +26106,7 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                         let ddx = px - (x as f64 + 0.5);
                         let ddy = py - (y as f64 + 0.5);
                         let ddz = pz - (z as f64 + 0.5);
-                        let bout = v25_gameplay_bridge::bed_sleep_live(wtime, is_thunder, pdim, monster_near, ddx*ddx+ddy*ddy+ddz*ddz, eid, x, y, z);
+                        let bout = bridge::gameplay::bed_sleep_live(wtime, is_thunder, pdim, monster_near, ddx*ddx+ddy*ddy+ddz*ddz, eid, x, y, z);
                         if bout.can_sleep {
                             spawn_dim = 0; spawn_x = x; spawn_y = y; spawn_z = z; spawn_forced = false; has_spawnpoint = true;
                             broadcast_dim(&world, pdim, -1, 0x0A, &bout.use_bed_0x0a_payload);
@@ -26028,7 +26128,7 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                         }
                     } else if target_id == 118 {
                         let cur_lvl = (target_state & 3) as u8;
-                        let (new_lvl, ret_item, changed) = v25_world_bridge::special_cauldron_interact(cur_lvl, item);
+                        let (new_lvl, ret_item, changed) = bridge::world::special_cauldron_interact(cur_lvl, item);
                         if changed {
                             set_block_dim(&world, pdim, x, y, z, (118 << 4) | (new_lvl as u16));
                             if gamemode == 0 {
@@ -26039,7 +26139,7 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                         }
                     } else if target_id == 92 {
                         let meta = (target_state & 15) as u8;
-                        let (next_block, food_gain, sat_gain) = v25_world_bridge::special_cake_bite(meta);
+                        let (next_block, food_gain, sat_gain) = bridge::world::special_cake_bite(meta);
                         if let Some(nb) = next_block { set_block_dim(&world, pdim, x, y, z, nb); }
                         let (h, f) = {
                             let mut g = world.lock();
@@ -26118,11 +26218,11 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                             }
                         } else if item == 325 {
                             let tmeta = target_state & 15;
-                            let mut picked = v25_gameplay_bridge::bucket_pickup_result(target_id, tmeta);
+                            let mut picked = bridge::gameplay::bucket_pickup_result(target_id, tmeta);
                             let (mut px_b, mut py_b, mut pz_b) = (x, y, z);
                             if picked < 0 {
                                 let bstate = block_at_dim(&world, pdim, bx, by, bz);
-                                picked = v25_gameplay_bridge::bucket_pickup_result(bstate >> 4, bstate & 15);
+                                picked = bridge::gameplay::bucket_pickup_result(bstate >> 4, bstate & 15);
                                 px_b = bx; py_b = by; pz_b = bz;
                             }
                             if picked > 0 {
@@ -26133,7 +26233,7 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                             }
                         } else if item == 359 {
                             let mut rng = hash2i(x, z, (y as u64).wrapping_add(0x359));
-                            let sout = v25_gameplay_bridge::shears_interaction(target_id as i32, false, false, 0, &mut rng);
+                            let sout = bridge::gameplay::shears_interaction(target_id as i32, false, false, 0, &mut rng);
                             if sout.valid {
                                 set_block_dim(&world, pdim, x, y, z, 0);
                                 spawn_drop_meta(&world, sout.drop_item_id, sout.drop_meta, x, y, z, pdim);
@@ -26258,9 +26358,19 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                             if meta_held == 15 {
                                 let mut rng = (counter_seed(x,y,z)) as u64;
                                 let na = v19_bonemeal_age(target_id, target_state & 15, &mut rng);
+                                let sapling = na == -2;
+                                if sapling {
+                                    // Vanilla : 45 % de reussite, la poudre est consommee dans tous les cas.
+                                    let mut luck = rng ^ { let g = world.lock(); g.tick as u64 }.wrapping_mul(0x9E3779B97F4A7C15);
+                                    if v19_rand_below(&mut luck, 100) < 45 {
+                                        sapling_advance(&world, pdim, x, y, z, target_state & 15, &mut luck);
+                                    }
+                                }
                                 if na >= 0 {
                                     let nm = if target_id == 127 { ((na as u16) << 2) | (target_state & 3) } else { na as u16 };
                                     set_block_dim(&world, pdim, x, y, z, (target_id << 4) | nm);
+                                }
+                                if na >= 0 || sapling {
                                     if gamemode == 0 {
                                         if let Some(slot) = inventory.get_mut(36 + held) { slot.1 = slot.1.wrapping_sub(1); if slot.1 == 0 { *slot = (-1,0,0,0); } }
                                         let _ = send_packet(&tx, true, 0x30, &window_items_payload(&inventory));
@@ -26279,7 +26389,7 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                                 || item == 29 || item == 23 || item == 158 {
                                 mech_place_meta(item, pyaw)
                             } else {
-                                let (_pid, pmeta) = v24_world::placement_meta_1to1(
+                                let (_pid, pmeta) = rules::world::placement_meta_1to1(
                                     item as u16, (held_meta & 15) as u8, face,
                                     0.5, 0.5, 0.5, pyaw, ppitch,
                                 );
@@ -26297,7 +26407,7 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                                         }
                                     }
                                 }
-                                let absorbed = v25_world_bridge::special_sponge_absorb_bfs(bx, by, bz, &wblocks);
+                                let absorbed = bridge::world::special_sponge_absorb_bfs(bx, by, bz, &wblocks);
                                 if !absorbed.is_empty() {
                                     for (ax, ay, az) in absorbed.iter() { set_block_dim(&world, pdim, *ax, *ay, *az, 0); }
                                     set_block_dim(&world, pdim, bx, by, bz, (19 << 4) | 1);
@@ -26323,9 +26433,9 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                         let hs = match inventory.get(36 + held) { Some(v) => *v, None => (-1, 0, 0, 0) };
                         let hnbt = match inv_nbt.get(36 + held) { Some(v) => v.as_slice(), None => &[] };
                         let pkt04 = if hs.0 > 0 && hs.1 > 0 {
-                            v25_gameplay_bridge::entity_equip_nbt_0x04(eid, 0, hs.0, hs.2, hnbt)
+                            bridge::gameplay::entity_equip_nbt_0x04(eid, 0, hs.0, hs.2, hnbt)
                         } else {
-                            v25_gameplay_bridge::entity_equip_0x04(eid, 0, -1, 0)
+                            bridge::gameplay::entity_equip_0x04(eid, 0, -1, 0)
                         };
                         broadcast_dim(&world, pdim, eid, 0x04, &pkt04);
                     }
@@ -27397,9 +27507,9 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                     let hs = match inventory.get(36 + held) { Some(v) => *v, None => (-1, 0, 0, 0) };
                     let hn = match inv_nbt.get(36 + held) { Some(v) => v.as_slice(), None => &[] };
                     let eq0 = if hs.0 > 0 && hs.1 > 0 {
-                        v25_gameplay_bridge::entity_equip_nbt_0x04(eid, 0, hs.0, hs.2, hn)
+                        bridge::gameplay::entity_equip_nbt_0x04(eid, 0, hs.0, hs.2, hn)
                     } else {
-                        v25_gameplay_bridge::entity_equip_0x04(eid, 0, -1, 0)
+                        bridge::gameplay::entity_equip_0x04(eid, 0, -1, 0)
                     };
                     broadcast_dim(&world, pdim, eid, 0x04, &eq0);
                     for inv_idx in 5..=8usize {
@@ -27407,9 +27517,9 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                         let aslot = match inventory.get(inv_idx) { Some(v) => *v, None => (-1, 0, 0, 0) };
                         let anbt = match inv_nbt.get(inv_idx) { Some(v) => v.as_slice(), None => &[] };
                         let eq_pkt = if aslot.0 > 0 && aslot.1 > 0 {
-                            v25_gameplay_bridge::entity_equip_nbt_0x04(eid, eq_slot, aslot.0, aslot.2, anbt)
+                            bridge::gameplay::entity_equip_nbt_0x04(eid, eq_slot, aslot.0, aslot.2, anbt)
                         } else {
-                            v25_gameplay_bridge::entity_equip_0x04(eid, eq_slot, -1, 0)
+                            bridge::gameplay::entity_equip_0x04(eid, eq_slot, -1, 0)
                         };
                         broadcast_dim(&world, pdim, eid, 0x04, &eq_pkt);
                     }
@@ -27467,7 +27577,7 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                                         if pl.blocking { pre *= 0.5; }
                                         let reduced = pre * ench_damage_multiplier(&pl.armor, &pl.armor_nbt, 0, target_eid as u64 ^ 0x9911);
                                         pl.health = (pl.health - reduced).max(0.0);
-                                        let wear_amt = v24_gameplay::armor_durability_wear(pre);
+                                        let wear_amt = rules::gameplay::armor_durability_wear(pre);
                                         for ai in 0..4usize {
                                             if let (Some(aslot), Some(anbt)) = (pl.armor.get_mut(ai), pl.armor_nbt.get(ai)) {
                                                 let _ = ench_wear(aslot, anbt, wear_amt, true, now_tick ^ (ai as u64));
@@ -27483,7 +27593,7 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                             out
                         };
                         if is_crit && hit_applied {
-                            broadcast_dim(&world, pdim, -1, 0x0B, &v24_entities_proto::animation_payload_0x0b(target_eid, 4));
+                            broadcast_dim(&world, pdim, -1, 0x0B, &rules::entities::animation_payload_0x0b(target_eid, 4));
                         }
                         if let Some(vtx) = victim_tx {
                             let _ = send_packet(&vtx, true, 0x06, &health_payload(vh, vf));
@@ -27613,7 +27723,7 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                                     (dmg as i32).max(1), 0, looting);
                             } else if action_type != 1 && held_slot.0 == 421 {
                                 let raw_name = ench_item_name(&held_nbt);
-                                let (applied_name, persist) = v25_gameplay_bridge::name_tag_apply(&raw_name);
+                                let (applied_name, persist) = bridge::gameplay::name_tag_apply(&raw_name);
                                 if persist && target_kind > 0 && target_kind != 120 {
                                     let mut mp: Vec<u8> = Vec::new();
                                     write_varint(&mut mp, target_eid as u32);
@@ -27623,24 +27733,24 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                                     mp.push((3 << 5) | 0);
                                     mp.push(1);
                                     mp.push(127);
-                                    let _ = v25_gameplay_bridge::name_tag_nbt_bytes(&applied_name, true);
+                                    let _ = bridge::gameplay::name_tag_nbt_bytes(&applied_name, true);
                                     extra_pkt = Some((0x1C, mp));
                                     interact = (true, 1, -1, false, false);
                                 }
                             } else if action_type != 1 && held_slot.0 == 420 && target_kind >= 90 && target_kind <= 101 {
-                                let lout = v25_gameplay_bridge::lead_attach_toggle(target_eid, false, -1, eid, true);
+                                let lout = bridge::gameplay::lead_attach_toggle(target_eid, false, -1, eid, true);
                                 if !lout.attach_0x1b_payload.is_empty() {
                                     extra_pkt = Some((0x1B, lout.attach_0x1b_payload));
                                 }
                                 interact = (true, if lout.consume_lead { 1 } else { 0 }, -1, false, false);
                             } else if action_type != 1 && held_slot.0 == 359 && target_kind == 97 {
                                 let mut rng = hash2i(target_eid, eid, 0x359);
-                                let sout = v25_gameplay_bridge::shears_interaction(97, true, false, 0, &mut rng);
+                                let sout = bridge::gameplay::shears_interaction(97, true, false, 0, &mut rng);
                                 if sout.valid { interact = (true, 3, -1, true, false); }
                             } else if action_type != 1 {
                                 if target_kind == 54 && held_slot.0 == 322 && held_slot.2 == 0 {
-                                    let mut crng = v25_entities_bridge::java_lcg_new((target_eid as i64) ^ 0xC02E);
-                                    let cs = v25_entities_bridge::zombie_villager_start_cure(&mut crng);
+                                    let mut crng = bridge::entities::java_lcg_new((target_eid as i64) ^ 0xC02E);
+                                    let cs = bridge::entities::zombie_villager_start_cure(&mut crng);
                                     g.zombie_cures.insert(target_eid, cs);
                                 }
                                 let (handled, act, repl, mut evs, meta, trade) =
@@ -27735,7 +27845,7 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                                 let orb_xp = if mob_kind == 63 { 12000 } else if mob_kind == 64 { 50 } else { 5 };
                                 xp_add_points(&mut xp_level, &mut xp_progress, &mut xp_total, orb_xp);
                                 let _ = send_packet(&tx, true, 0x1F, &experience_payload_full(xp_level, xp_progress, xp_total));
-                                for (_oeid, _oval, opkt) in v25_gameplay_bridge::xp_orb_0x11_split(orb_xp, first_orb_eid, mx, my, mz).iter() {
+                                for (_oeid, _oval, opkt) in bridge::gameplay::xp_orb_0x11_split(orb_xp, first_orb_eid, mx, my, mz).iter() {
                                     broadcast_dim(&world, pdim, -1, 0x11, opkt);
                                 }
                             }
@@ -27853,7 +27963,7 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                     let (live_stats, earned_achs) = {
                         let g = world.lock();
                         let prefix = format!("{}:", name);
-                        let mut ls: Vec<v25_gameplay_bridge::LiveStat> = Vec::new();
+                        let mut ls: Vec<bridge::gameplay::LiveStat> = Vec::new();
                         for (k, v) in g.stats.iter() {
                             if let Some(short_k) = k.strip_prefix(&prefix) {
                                 let mapped = match short_k {
@@ -27863,18 +27973,18 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                                     "fishCaught" => "stat.fishCaught",
                                     other => other,
                                 };
-                                ls.push(v25_gameplay_bridge::LiveStat { name: mapped.to_string(), value: *v });
+                                ls.push(bridge::gameplay::LiveStat { name: mapped.to_string(), value: *v });
                             }
                         }
                         let mut achs: Vec<String> = Vec::new();
                         for a in g.achievements.iter() {
                             let key = if a.starts_with("achievement.") { a.clone() } else { format!("achievement.{}", a) };
-                            ls.push(v25_gameplay_bridge::LiveStat { name: key.clone(), value: 1 });
+                            ls.push(bridge::gameplay::LiveStat { name: key.clone(), value: 1 });
                             achs.push(key);
                         }
                         (ls, achs)
                     };
-                    let out37 = v25_gameplay_bridge::stats_and_achievements_0x37(&live_stats, &earned_achs, "");
+                    let out37 = bridge::gameplay::stats_and_achievements_0x37(&live_stats, &earned_achs, "");
                     let _ = send_packet(&tx, true, 0x37, &out37.packet_0x37_payload);
                 }
             }
@@ -27952,16 +28062,16 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                                 if su >= 5 && su <= 8 {
                                     let eq_slot = (9 - su) as i16;
                                     let eq_pkt = if vs.id > 0 && vs.count > 0 {
-                                        v25_gameplay_bridge::entity_equip_nbt_0x04(eid, eq_slot, vs.id, vs.damage, &vs.nbt)
+                                        bridge::gameplay::entity_equip_nbt_0x04(eid, eq_slot, vs.id, vs.damage, &vs.nbt)
                                     } else {
-                                        v25_gameplay_bridge::entity_equip_0x04(eid, eq_slot, -1, 0)
+                                        bridge::gameplay::entity_equip_0x04(eid, eq_slot, -1, 0)
                                     };
                                     broadcast_dim(&world, pdim, eid, 0x04, &eq_pkt);
                                 } else if su == 36 + held {
                                     let eq_pkt = if vs.id > 0 && vs.count > 0 {
-                                        v25_gameplay_bridge::entity_equip_nbt_0x04(eid, 0, vs.id, vs.damage, &vs.nbt)
+                                        bridge::gameplay::entity_equip_nbt_0x04(eid, 0, vs.id, vs.damage, &vs.nbt)
                                     } else {
-                                        v25_gameplay_bridge::entity_equip_0x04(eid, 0, -1, 0)
+                                        bridge::gameplay::entity_equip_0x04(eid, 0, -1, 0)
                                     };
                                     broadcast_dim(&world, pdim, eid, 0x04, &eq_pkt);
                                 }
@@ -28049,13 +28159,13 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                     for _ in 0..4 {
                         raw_lines.push(read_string(&body, &mut pos).unwrap_or_default());
                     }
-                    let clean_lines = v25_world_bridge::special_sign_sanitize_lines(&raw_lines);
+                    let clean_lines = bridge::world::special_sign_sanitize_lines(&raw_lines);
                     {
                         let mut g = world.lock();
                         g.signs.insert((sx, sy, sz, pdim), clean_lines.clone());
                         g.dirty = true; g.dirty_seq = g.dirty_seq.wrapping_add(1);
                     }
-                    let pkt33 = v25_world_bridge::special_sign_packet_0x33(sx, sy, sz, &clean_lines);
+                    let pkt33 = bridge::world::special_sign_packet_0x33(sx, sy, sz, &clean_lines);
                     broadcast_dim(&world, pdim, -1, 0x33, &pkt33);
                 }
             }
@@ -28091,12 +28201,12 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                     } else if channel == "MC|BEdit" || channel == "MC|BSign" {
                         let rem: Vec<u8> = body.iter().skip(pos).cloned().collect();
                         let mut bpos: usize = 0;
-                        if let Some(slot) = v24_gameplay::read_wire_slot(&rem, &mut bpos) {
+                        if let Some(slot) = rules::gameplay::read_wire_slot(&rem, &mut bpos) {
                             if slot.id == 386 {
-                                if let Some(parsed) = v24_gameplay::item_nbt_decode(&slot.nbt) {
+                                if let Some(parsed) = rules::gameplay::item_nbt_decode(&slot.nbt) {
                                     if channel == "MC|BSign" {
-                                        let signed_nbt = v24_gameplay::book_sign_nbt(&parsed.book_title, &name, &parsed.book_pages);
-                                        let enc = v24_gameplay::item_nbt_encode(&signed_nbt);
+                                        let signed_nbt = rules::gameplay::book_sign_nbt(&parsed.book_title, &name, &parsed.book_pages);
+                                        let enc = rules::gameplay::item_nbt_encode(&signed_nbt);
                                         if let Some(hs) = inventory.get_mut(36 + held) {
                                             if hs.0 == 386 {
                                                 *hs = (387, 1, 0, 0);
@@ -28109,8 +28219,8 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                                             &set_slot_payload_nbt(0, (36 + held) as i16, (387, 1, 0, 0), &enc));
                                         let _ = send_packet(&tx, true, 0x02, &chat_payload("Livre signe"));
                                     } else {
-                                        let edited_nbt = v24_gameplay::book_edit_nbt(&parsed.book_pages);
-                                        let enc = v24_gameplay::item_nbt_encode(&edited_nbt);
+                                        let edited_nbt = rules::gameplay::book_edit_nbt(&parsed.book_pages);
+                                        let enc = rules::gameplay::item_nbt_encode(&edited_nbt);
                                         if let Some(hn) = inv_nbt.get_mut(36 + held) {
                                             *hn = enc;
                                         }
@@ -28120,7 +28230,7 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                         }
                     } else if channel == "MC|Beacon" {
                         let rem: Vec<u8> = body.iter().skip(pos).cloned().collect();
-                        if let Some((eff1, eff2)) = v25_gameplay_bridge::parse_mc_beacon_payload(&rem) {
+                        if let Some((eff1, eff2)) = bridge::gameplay::parse_mc_beacon_payload(&rem) {
                             let blevel = if open_kind == 9 { v18_beacon_level(&world, pdim, open_pos.0, open_pos.1, open_pos.2) } else { 0 };
                             let mut sky_ok = true;
                             if open_kind == 9 {
@@ -28131,7 +28241,7 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                             }
                             let layers = [blevel >= 1, blevel >= 2, blevel >= 3, blevel >= 4];
                             let pay_id = match beacon_slots.get(0) { Some(s) => s.0, None => -1 };
-                            let bout = v25_gameplay_bridge::beacon_pyramid_live(layers, sky_ok, pay_id, eff1, eff2);
+                            let bout = bridge::gameplay::beacon_pyramid_live(layers, sky_ok, pay_id, eff1, eff2);
                             if bout.active {
                                 if bout.consume_payment {
                                     if let Some(s) = beacon_slots.get_mut(0) {
@@ -28320,7 +28430,7 @@ fn load_server_properties(world: &World) -> Option<u16> {
                 "hardcore" => { g.hardcore = config_bool(value); }
                 "view-distance" => {
                     if let Ok(vd) = value.parse::<i32>() {
-                        g.view_distance = v24_world::clamp_view_distance(vd);
+                        g.view_distance = rules::world::clamp_view_distance(vd);
                     }
                 }
                 "online-mode" => {
@@ -28329,7 +28439,7 @@ fn load_server_properties(world: &World) -> Option<u16> {
                     }
                 }
                 "auth-proxy" => {
-                    let ap_cfg = v25_entities_bridge::auth_proxy_parse_setting(value);
+                    let ap_cfg = bridge::entities::auth_proxy_parse_setting(value);
                     if ap_cfg.enabled {
                         eprintln!("[config] sidecar auth-proxy configure sur {}:{} (loopback uniquement)", ap_cfg.host, ap_cfg.port);
                     }
@@ -28340,7 +28450,7 @@ fn load_server_properties(world: &World) -> Option<u16> {
                 // max-build-height, spawn-npcs, generate-structures,
                 // network-compression-threshold, op-permission-level,
                 // level-name, force-gamemode, player-idle-timeout.
-                // Voir PR-SUMMARY.md.
+                // Voir docs/history/PR-69-summary.md.
                 "gamemode" => {
                     // Noms vanilla (survival/creative/adventure/
                     // spectator) et entiers, via parse_gamemode.
@@ -28443,7 +28553,7 @@ fn parse_op_spec(raw: &str, default_level: i32) -> Option<(String, i32)> {
 fn load_ops_file(world: &World) {
     // ops.txt (un pseudo par ligne, optionnellement Pseudo:niveau, defaut 4,
     // # = commentaire) fusionne dans ops au boot sans doublon (insensible a
-    // la casse). Preserve les ops deja charges depuis aura-rattle-state.txt.
+    // la casse). Preserve les ops deja charges depuis rattlecraft-state.txt.
     if let Ok(text) = std::fs::read_to_string("ops.txt") {
         let mut g = world.lock();
         let mut added = 0;
@@ -28581,7 +28691,7 @@ fn main() {
         drops: Vec::new(), falling: Vec::new(), v19_rng: 0xA01919,
         vehicles: Vec::new(),
         pending: Vec::new(), mech_pending: Vec::new(), mech_aux: HashMap::new(),
-        mech_gen_cache: HashMap::new(), mech_lock: Arc::new(Mutex::new(0)),
+        mech_lock: Arc::new(Mutex::new(0)),
         chests: HashMap::new(),
         furnaces: HashMap::new(),
         furnace_state: HashMap::new(),
@@ -28618,7 +28728,8 @@ fn main() {
         chunk_versions: HashMap::new(), chunk_cache_hits: 0,
         chunk_cache_misses: 0,
         biome_chunk_cache: HashMap::new(),
-        motd: "AURA-Rattle v26 (Rattle Foundation)".to_string(),
+        base_chunk_cache: HashMap::new(),
+        motd: "RattleCraft v26 (Rattle Foundation)".to_string(),
         max_players: 20, favicon_b64: String::new(),
         ender_chests: HashMap::new(), resource_pack_url: String::new(),
         resource_pack_hash: String::new(), pvp_on: true, hardcore: false,
@@ -28636,19 +28747,19 @@ fn main() {
         enable_command_block: false,
         props_has_white_list: false,
         props_has_gamemode: false,
-        tps: v24_entities_proto::tps_tracker_new(),
+        tps: rules::entities::tps_tracker_new(),
         signs: HashMap::new(),
-        redstone_burnout: v25_world_bridge::redstone_burnout_new(),
-        redstone_lamp_off: v25_world_bridge::redstone_lamp_queue_new(),
-        dragon_live: v25_world_bridge::dragon_live_new(),
+        redstone_burnout: bridge::world::redstone_burnout_new(),
+        redstone_lamp_off: bridge::world::redstone_lamp_queue_new(),
+        dragon_live: bridge::world::dragon_live_new(),
         world_rng: 0x56A7_71E2_6000_2026,
         note_pitches: HashMap::new(),
         lightning_cooldown: 0,
         charged_creepers: HashSet::new(),
         wither_live: HashMap::new(),
         spawner_live: HashMap::new(),
-        stats_live: v25_entities_bridge::stats_live_new(),
-        ignore_live: v25_entities_bridge::ignore_live_new(),
+        stats_live: bridge::entities::stats_live_new(),
+        ignore_live: bridge::entities::ignore_live_new(),
         zombie_cures: HashMap::new(),
         cart_fuel: HashMap::new(),
         cart_fuse: HashMap::new(),
@@ -28668,7 +28779,7 @@ fn main() {
             return;
         }
     };
-    println!("AURA-Rattle v26 ecoute sur 0.0.0.0:{} (protocole 47, offline, compression maison, seed {})", port, world_seed());
+    println!("RattleCraft v26 ecoute sur 0.0.0.0:{} (protocole 47, offline, compression maison, seed {})", port, world_seed());
     load_state(&world);
     if bench_tick_config().0 {
         let g = world.lock();
@@ -28732,6 +28843,14 @@ fn main() {
     let tick_world = Arc::clone(&world);
     let tick_queue = Arc::clone(&queue);
     thread::spawn(move || world_tick(tick_world, tick_queue));
+    // Les chunks du spawn sont prets avant la premiere connexion.
+    let spawn_world = Arc::clone(&world);
+    thread::spawn(move || {
+        let vd = { let g = spawn_world.lock(); g.view_distance.clamp(2, 7) };
+        for cx in -vd..=vd {
+            for cz in -vd..=vd { let _ = chunk_payload(&spawn_world, cx, cz); }
+        }
+    });
     let console_world = Arc::clone(&world);
     thread::spawn(move || console_loop(console_world));
 
@@ -29029,6 +29148,41 @@ fn v19_neighborhood(world: &World, dim: i32, x: i32, y: i32, z: i32,
     // ce qui est le cas avec cet ordre.
     (moisture, same)
 }
+// BlockSapling.grow : premier passage = bit 8, second = arbre. Forme de
+// WorldGenTrees (chene) pour toutes les especes, avec leur hauteur ; le chene
+// noir demande 4 pousses en carre et ne pousse donc pas seul. Rien ne change
+// si la place manque.
+fn sapling_advance(world: &World, dim: i32, x: i32, y: i32, z: i32, meta: u16, rng: &mut u64) {
+    if meta & 8 == 0 {
+        set_block_dim(world, dim, x, y, z, (6 << 4) | meta | 8);
+        return;
+    }
+    let kind = meta & 7;
+    let (low, more) = match kind { 0 => (4, 3), 1 => (6, 4), 2 => (5, 3), 3 => (4, 7), 4 => (5, 3), _ => return };
+    let height = low + v19_rand_below(rng, more);
+    if y + height + 1 > 255 { return; }
+    let free = |id: u16| -> bool { id == 0 || id == 6 || id == 18 || id == 161 || id == 31 || id == 106 };
+    for dy in 1..=height + 1 {
+        let around = if dy >= height - 1 { 2 } else { 1 };
+        for dx in -around..=around { for dz in -around..=around {
+            if !free(block_at_dim(world, dim, x + dx, y + dy, z + dz) >> 4) { return; }
+        }}
+    }
+    let (log, leaf) = if kind == 4 { (162u16, 161u16) } else { (17u16, 18u16) };
+    for dy in height - 3..=height {
+        let around = if dy >= height - 1 { 1 } else { 2 };
+        for dx in -around..=around { for dz in -around..=around {
+            let (dx, dz): (i32, i32) = (dx, dz);
+            let corner = dx.abs() == around && dz.abs() == around;
+            if corner && (dy == height || v19_rand_below(rng, 2) == 0) { continue; }
+            if block_at_dim(world, dim, x + dx, y + dy, z + dz) == 0 {
+                set_block_dim(world, dim, x + dx, y + dy, z + dz, (leaf << 4) | (kind & 3));
+            }
+        }}
+    }
+    for dy in 0..height { set_block_dim(world, dim, x, y + dy, z, (log << 4) | (kind & 3)); }
+}
+
 fn v19_crop_random_tick(world: &World, dim: i32, x: i32, y: i32, z: i32,
                         state: u16, day: bool, raining: bool,
                         rng: &mut u64, bmap: Option<&GlBiomeMap>) -> bool {
@@ -29147,28 +29301,9 @@ fn v19_crop_random_tick(world: &World, dim: i32, x: i32, y: i32, z: i32,
             true
         }
         6 => {
-            // Pousse : lumiere >= 9 et 1/7 ; stage bit 8 puis arbre
-            // (generation d'arbre = travail integrateur, on pose un
-            // tronc+feuilles minimal si aucun generateur branche).
-            if v19_light_at(world, dim, x, y, z, day, bmap) >= 9
-                && v19_roll(rng, 7) {
-                if meta & 8 == 0 {
-                    set_block_dim(world, dim, x, y, z, (6 << 4) | (meta | 8));
-                } else {
-                    let log: u16 = if meta & 3 >= 2 { 162 } else { 17 };
-                    let leaf: u16 = if meta & 3 >= 2 { 161 } else { 18 };
-                    for dy in 0..4i32 {
-                        set_block_dim(world, dim, x, y + dy, z,
-                                      (log << 4) | (meta & 3));
-                    }
-                    for dx in -1..=1i32 {
-                        for dz in -1..=1i32 {
-                            if dx == 0 && dz == 0 { continue; }
-                            set_block_dim(world, dim, x + dx, y + 3, z + dz,
-                                          (leaf << 4) | (meta & 3));
-                        }
-                    }
-                }
+            // Pousse : lumiere >= 9 au-dessus et 1 chance sur 7.
+            if v19_light_at(world, dim, x, y + 1, z, day, bmap) >= 9 && v19_roll(rng, 7) {
+                sapling_advance(world, dim, x, y, z, meta, rng);
             }
             true
         }
@@ -31577,7 +31712,7 @@ fn v19_village_tick(world: &World, counter: u64) {
             let g = world.lock();
             (g.village_rep, (hash2i(counter as i32, center.0, 0x51E6) % 10) as i32)
         };
-        let rs = v25_entities_bridge::villager_rep_and_siege(
+        let rs = bridge::entities::villager_rep_and_siege(
             rep_cur, 0, pop, ndoors, time, siege_roll,
         );
         if difficulty >= 2 && rs.siege_triggered && counter % 1200 == 0 {
@@ -32927,7 +33062,7 @@ fn v20_chunk_grid(world: &World, dim: i32, cx: i32, cz: i32)
             }
         }
     }
-    let (sky128, blk128) = compute_light_halo(world, dim, cx, cz, &grid, &biome_map);
+    let (sky128, blk128) = compute_light_halo(world, dim, cx, cz, &grid);
     let mut sky: Vec<u8> = vec![if dim == 0 { 15 } else { 0 }; 65536];
     let mut blk: Vec<u8> = vec![0; 65536];
     for i in 0..32768usize {
@@ -33050,8 +33185,8 @@ fn v20_chunk_nbt(world: &World, dim: i32, cx: i32, cz: i32) -> Vec<u8> {
     v20_nbt_long(&mut out, "InhabitedTime", 0);
     v20_nbt_byte_array(&mut out, "Biomes", &biomes);
     v20_nbt_int_array(&mut out, "HeightMap", &heightmap);
-    // Sections non vides, Y 0..15 (hauteur 256 complete via v25_world_bridge).
-    let sections_256 = v25_world_bridge::anvil_256_pack_sections(&grid, &sky, &blk);
+    // Sections non vides, Y 0..15 (hauteur 256 complete via bridge::world).
+    let sections_256 = bridge::world::anvil_256_pack_sections(&grid, &sky, &blk);
     v20_nbt_list_head(&mut out, "Sections", 10, sections_256.len() as i32);
     for sec in sections_256.iter() {
         v20_nbt_byte(&mut out, "Y", sec.y as i32);
@@ -33196,7 +33331,7 @@ fn v20_level_dat(world: &World, now_ms: i64) -> Vec<u8> {
     v20_nbt_long(&mut out, "SizeOnDisk", 0);
     v20_nbt_byte(&mut out, "allowCommands", 1);
     v20_nbt_byte(&mut out, "hardcore", if hardcore { 1 } else { 0 });
-    v20_nbt_int(&mut out, "GameType", 1); // defaut AURA au login : creatif
+    v20_nbt_int(&mut out, "GameType", 1); // defaut RattleCraft au login : creatif
     v20_nbt_byte(&mut out, "Difficulty", difficulty);
     v20_nbt_byte(&mut out, "DifficultyLocked", 0);
     v20_nbt_long(&mut out, "Time", time);
@@ -33221,7 +33356,7 @@ fn v20_level_dat(world: &World, now_ms: i64) -> Vec<u8> {
     v20_nbt_compound_head(&mut out, "GameRules");
     for r in rules.iter() { v20_nbt_string(&mut out, &r.0, &r.1); }
     out.push(0);
-    // Tags AURA (ignores par vanilla) : aller-retour fidele.
+    // Tags RattleCraft (ignores par vanilla) : aller-retour fidele.
     v20_nbt_byte(&mut out, "AURA_DragonDefeated", if dragon { 1 } else { 0 });
     v20_nbt_int(&mut out, "AURA_Weather", weather);
     v20_nbt_string(&mut out, "AURA_Version", "v20-anvil-partiel");
@@ -33229,7 +33364,7 @@ fn v20_level_dat(world: &World, now_ms: i64) -> Vec<u8> {
     out.push(0); // fin racine
     v20_gzip(&out)
 }
-// inventory : slots AURA 45 (peut etre vide = inventaire inconnu,
+// inventory : slots RattleCraft 45 (peut etre vide = inventaire inconnu,
 // voir §1/§2.4) ; ender : 27 slots coffre du Nether.
 fn v20_player_dat(uuid: &str, x: f64, y: f64, z: f64, yaw: f32,
                   pitch: f32, dim: i32, health: f32, food: i32,
@@ -33253,7 +33388,7 @@ fn v20_player_dat_full(uuid: &str, x: f64, y: f64, z: f64, yaw: f32,
     for (i, slot) in inventory.iter().enumerate() {
         if slot.0 <= 0 || slot.1 == 0 { continue; }
         let vanilla_slot: i32 = if i >= 36 && i <= 44 {
-            (i - 36) as i32          // hotbar AURA -> 0..8
+            (i - 36) as i32          // hotbar RattleCraft -> 0..8
         } else if i >= 9 && i <= 35 {
             i as i32                 // principal -> 9..35
         } else if i >= 5 && i <= 8 {
@@ -33447,7 +33582,7 @@ fn v20_anvil_export(world: &World, root: &str, now_ms: i64) -> String {
             players_written = players_written.wrapping_add(1);
         }
     }
-    format!("Anvil exporte dans {} : {} chunks, {} regions, {} joueurs (hauteur 256 complete via v25_world_bridge)",
+    format!("Anvil exporte dans {} : {} chunks, {} regions, {} joueurs (hauteur 256 complete via bridge::world)",
             root, total_chunks, total_regions, players_written)
 }
 
@@ -33554,7 +33689,7 @@ fn v20_import_chunk(world: &World, dim: i32, nbt: &[u8],
                 let state = (id << 4) | meta;
                 let x = cx.wrapping_mul(16).wrapping_add(lx);
                 let z = cz.wrapping_mul(16).wrapping_add(lz);
-                // Delta seulement : un bloc egal au terrain genere AURA
+                // Delta seulement : un bloc egal au terrain genere RattleCraft
                 // n'a pas besoin d'edit (garde le state texte leger).
                 let generated = generated_block_dim_map(dim, x, y, z,
                     if dim == 0 { Some(&biome_map) } else { None });
@@ -33621,7 +33756,7 @@ fn v20_import_chunk(world: &World, dim: i32, nbt: &[u8],
                     g.cmdblocks.insert((dim, x, y, z), cmd);
                     tiles_added = tiles_added.wrapping_add(1);
                 }
-                _ => {} // Sign, MobSpawner, Beacon... non stockes AURA
+                _ => {} // Sign, MobSpawner, Beacon... non stockes RattleCraft
             }
             g.dirty = true; g.dirty_seq = g.dirty_seq.wrapping_add(1);
         }
@@ -33998,10 +34133,10 @@ fn v20_end_exit(world: &World, tx: &Arc<Mutex<TcpStream>>, eid: i32,
 //   exporte s'ouvre dans vanilla 1.8.9 (a verifier vrai client) mais
 //   le terrain hors chunks exportes y sera regenere differemment.
 // - Import partiel : sections y>=128 perdues (comptees), biomes
-//   importes ignores (recalcules AURA), lumiere importee ignoree
+//   importes ignores (recalcules RattleCraft), lumiere importee ignoree
 //   (recalculee halo), NBT d'item en conteneur reduit au 1er enchant,
 //   entites Item/XPOrb/projectiles ignorees, playerdata seulement si
-//   nom connu + UUID AURA. Monde >1.12 (palette, DataVersion) :
+//   nom connu + UUID RattleCraft. Monde >1.12 (palette, DataVersion) :
 //   Sections sans Blocks -> chunk sans blocs (pas de crash, edits=0) ;
 //   ne pas promettre l'import moderne.
 // - Cout : export = 1 grid + 1 halo lumiere par chunk, comme un
@@ -34218,7 +34353,7 @@ fn v26_elder_guardian_tick(world: &World, counter: u64) {
         out
     };
     if cursed_targets.is_empty() { return; }
-    let curse = v25_entities_bridge::elder_guardian_curse_0x2b();
+    let curse = bridge::entities::elder_guardian_curse_0x2b();
     for (peid, _pdim, ptx) in cursed_targets.iter() {
         let _ = send_packet(ptx, true, 0x2B, &curse.packet_0x2b_payload);
         v19_apply_effect_world(world, *peid, curse.effect_id, curse.amplifier, curse.duration_ticks);
@@ -34232,7 +34367,7 @@ fn v26_zombie_cure_tick(world: &World) {
         let eids: Vec<i32> = g.zombie_cures.keys().cloned().collect();
         for z_eid in eids.iter() {
             let finished = match g.zombie_cures.get_mut(z_eid) {
-                Some(st) => v25_entities_bridge::zombie_villager_cure_step(st, 0),
+                Some(st) => bridge::entities::zombie_villager_cure_step(st, 0),
                 None => false,
             };
             if finished {
@@ -34268,8 +34403,8 @@ fn v26_write_debug_profile(ms_stamp: u64, content: &str) -> String {
 }
 
 #[unconfined]
-fn v26_scan_plugin_mtimes(dir: &str) -> Vec<v25_entities_bridge::PluginMtimeSnapshot> {
-    let mut out: Vec<v25_entities_bridge::PluginMtimeSnapshot> = Vec::new();
+fn v26_scan_plugin_mtimes(dir: &str) -> Vec<bridge::entities::PluginMtimeSnapshot> {
+    let mut out: Vec<bridge::entities::PluginMtimeSnapshot> = Vec::new();
     if let Ok(entries) = std::fs::read_dir(dir) {
         for entry in entries.flatten() {
             let path = entry.path();
@@ -34280,7 +34415,7 @@ fn v26_scan_plugin_mtimes(dir: &str) -> Vec<v25_entities_bridge::PluginMtimeSnap
             if !ext_ok { continue; }
             let pstr = path.to_string_lossy().to_string();
             if let Some((secs, nanos, sz)) = file_fingerprint(&pstr) {
-                out.push(v25_entities_bridge::PluginMtimeSnapshot {
+                out.push(bridge::entities::PluginMtimeSnapshot {
                     path: pstr, mtime_secs: secs, mtime_nanos: nanos, file_size: sz,
                 });
             }

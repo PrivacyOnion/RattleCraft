@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""AURA-Rattle v21: commandes branchees + restauration joueur.
+"""RattleCraft v21: commandes branchees + restauration joueur.
 
 Instance fraiche dediee uniquement:
     python3 test_v21.py <port != 25566>

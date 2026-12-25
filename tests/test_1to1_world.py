@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-AURA-Rattle v24 — Track A Protocol 47 (Minecraft 1.8.9) Verification Suite.
+RattleCraft v24 — Track A Protocol 47 (Minecraft 1.8.9) Verification Suite.
 
 Usage: python3 test_1to1_world.py <port>   (default: 25570; never use 25566 unless intended)
 

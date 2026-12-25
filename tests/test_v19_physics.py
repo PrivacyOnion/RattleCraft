@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""AURA-Rattle v19-C: falling-block entities + physique items/drops.
+"""RattleCraft v19-C: falling-block entities + physique items/drops.
 
 Pre-requis : serveur v19 avec v19-parts/falling-items.txt integre
 (§2.1-2.9 minimum), etat frais recommande.

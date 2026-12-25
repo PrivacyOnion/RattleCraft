@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""AURA-Rattle v19-A: lumiere ponctuelle + village/portes (faux client 1.8.9).
+"""RattleCraft v19-A: lumiere ponctuelle + village/portes (faux client 1.8.9).
 
 A lancer APRES integration de v19-parts/light-village.txt, sur un
 serveur FRAIS dedie (jamais le serveur partage) :

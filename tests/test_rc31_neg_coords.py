@@ -27,7 +27,7 @@ Live checks run when RATTLECRAFT_BIN points to a compiled server binary:
 Run static only:
     python3 tests/test_rc31_neg_coords.py
 Run static + live:
-    RATTLECRAFT_BIN=$PWD/target/release/aura_rattle python3 tests/test_rc31_neg_coords.py
+    RATTLECRAFT_BIN=$PWD/target/release/rattlecraft python3 tests/test_rc31_neg_coords.py
 """
 import math
 import os

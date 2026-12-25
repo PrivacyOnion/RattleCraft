@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""AURA-Rattle v20-B : Anvil partiel + generique de fin + capes.
+"""RattleCraft v20-B : Anvil partiel + generique de fin + capes.
 
 Hors-ligne (defaut, aucun serveur) :
     python3 test_v20_anvil.py --selftest

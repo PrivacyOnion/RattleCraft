@@ -3,7 +3,7 @@
 
 No server needed. Tests:
   - resolve_server_bin() priority: RATTLECRAFT_BIN > target/release/rattlecraft
-    > target/release/aura_rattle > fallback <repo_root>/target/release/aura_rattle
+    > <repo_root>/target/release/rattlecraft
   - require_server_bin() exits with code 2 and prints a single clear message on
     stderr when the binary is missing or not executable
   - clean import of the 12 updated suites and the 3 v26 live suites from both
@@ -68,20 +68,21 @@ def test_resolve_and_require():
             sb.REPO_ROOT = tmp
             os.environ.pop("RATTLECRAFT_BIN", None)
 
-            # 1. Nothing exists -> default aura_rattle fallback
-            expected_default = os.path.join(tmp, "target", "release", "aura_rattle")
+            # 1. Nothing exists -> default rattlecraft fallback
+            expected_default = os.path.join(tmp, "target", "release", "rattlecraft")
             got = sb.resolve_server_bin()
-            checks.append(("default fallback is aura_rattle", got == expected_default))
+            checks.append(("default fallback is rattlecraft", got == expected_default))
 
-            # 2. Only aura_rattle exists
+            # 2. Only rattlecraft exists
             _make_file(expected_default, executable=False)
-            checks.append(("finds aura_rattle when present",
+            checks.append(("finds rattlecraft when present",
                            sb.resolve_server_bin() == expected_default))
 
-            # 3. Both exist -> rattlecraft takes priority
-            rc_bin = os.path.join(tmp, "target", "release", "rattlecraft")
+            # 3. A binary with the name from before RC-06 is never picked up
+            rc_bin = expected_default
             _make_file(rc_bin, executable=True)
-            checks.append(("prefers rattlecraft over aura_rattle",
+            _make_file(os.path.join(tmp, "target", "release", "aura_rattle"), executable=True)
+            checks.append(("ignores the old aura_rattle binary",
                            sb.resolve_server_bin() == rc_bin))
 
             # 4. Empty or whitespace-only RATTLECRAFT_BIN is ignored
@@ -93,7 +94,7 @@ def test_resolve_and_require():
                            sb.resolve_server_bin() == rc_bin))
 
             # 4b. Relative RATTLECRAFT_BIN resolves to an absolute path
-            rel_bin = os.path.join(".", "target", "release", "aura_rattle")
+            rel_bin = os.path.join(".", "target", "release", "rattlecraft")
             os.environ["RATTLECRAFT_BIN"] = rel_bin
             rel_resolved = sb.resolve_server_bin()
             checks.append(("relative RATTLECRAFT_BIN resolves to abspath",
@@ -227,8 +228,7 @@ def test_teleport_confirm_scenarios():
     # leave dummy binaries inside the real repository target/ directory.
     scenarios = [
         ("rattlecraft candidate", "rattlecraft", None),
-        ("aura_rattle candidate", "aura_rattle", None),
-        ("relative RATTLECRAFT_BIN", None, "./target/release/aura_rattle"),
+        ("relative RATTLECRAFT_BIN", None, "./target/release/rattlecraft"),
         ("relative custom RATTLECRAFT_BIN", None, "rel/dir/custom_srv"),
     ]
     for label, candidate_name, env_override in scenarios:

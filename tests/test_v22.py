@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""AURA-Rattle v22: modes vanilla construction/affichage.
+"""RattleCraft v22: modes vanilla construction/affichage.
 
 Instance fraiche dediee uniquement:
     python3 test_v22.py <port != 25566>
