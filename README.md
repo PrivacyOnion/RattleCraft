@@ -1,149 +1,242 @@
 <div align="center">
 
-![RattleCraft](assets/banner.webp)
+<img src="assets/banner.svg" alt="RattleCraft" width="100%">
 
-# RattleCraft
+<br><br>
 
-### A Minecraft 1.8.9 server written in a language that proves its own code.
+**A Minecraft 1.8.9 server written from scratch in [Rattle](https://github.com/rattle-foundation/rattle).**<br>
+No Java. No dependencies. One 3.5 MB binary.
 
-**Protocol 47 · Offline-mode · Zero dependencies · 49,638 lines of [Rattle Foundation](https://github.com/rattle-foundation/rattle)**
+<br>
 
-[![Strict 1:1](https://img.shields.io/badge/strict%201%3A1-294%2F329%20(93.6%25)-brightgreen)](FEATURES.md)
-[![Lines](https://img.shields.io/badge/lines-49%2C638-blue)](src/main.rt)
-[![Functions](https://img.shields.io/badge/functions-1%2C773-blue)](src/main.rt)
-[![Binary](https://img.shields.io/badge/binary-3.5%20MB-orange)](#performance)
-[![RAM](https://img.shields.io/badge/RAM%20boot-~2%20MB-purple)](#performance)
-[![Ping](https://img.shields.io/badge/ping%20median-0.024%20ms-red)](#performance)
+[![Minecraft 1.8.9](https://img.shields.io/badge/Minecraft-1.8.9-0E3B43?style=flat-square&labelColor=FFB81C)](#what-works)
+[![Protocol 47](https://img.shields.io/badge/protocol-47-0E3B43?style=flat-square&labelColor=FFB81C)](#what-works)
+[![Scoreboard](https://img.shields.io/badge/scoreboard-294%20%2F%20329-0E3B43?style=flat-square&labelColor=FFB81C)](FEATURES.md)
+[![Dependencies](https://img.shields.io/badge/dependencies-0-0E3B43?style=flat-square&labelColor=FFB81C)](#how-it-is-built)
+[![Status](https://img.shields.io/badge/status-experimental-FF4F64?style=flat-square&labelColor=0E3B43)](#before-you-host-it)
+
+[**What works**](#what-works) &nbsp;&nbsp; [**Run it**](#run-it) &nbsp;&nbsp; [**Plugins**](docs/PLUGINS.md) &nbsp;&nbsp; [**Roadmap**](ROADMAP.md) &nbsp;&nbsp; [**Contribute**](CONTRIBUTING.md)
 
 </div>
 
----
+<br>
 
-## Why
+## Why it exists
 
-Every other Minecraft server is Java. RattleCraft is written **only** in
-[Rattle Foundation](https://github.com/rattle-foundation/rattle), a Rust-like
-language whose programs come with machine-checked proofs — and it aims at
-the hardest target there is: **vanilla 1.8.9, 1:1**.
+Rattle is a young, Rust-like language that can prove properties of the code you write. RattleCraft is what happens when you point it at something large and unforgiving: a complete game server, with its own network protocol, physics, world generation and players who know exactly how a piston should behave.
 
-No fake greens. A feature only counts as done when a **live protocol test**
-proves it behaves exactly like vanilla. The full 329-line scoreboard is in
-[FEATURES.md](FEATURES.md).
+The target is simple to state and hard to reach: **behave exactly like vanilla 1.8.9.**
 
-## The numbers
+<br>
 
-| Metric | Value |
-|---|---|
-| Strict vanilla-identical features | **294 / 329 (93.6%)** |
-| On the 322 features possible offline in 1.8.9 | **95.7%** |
-| Plugins | **5 / 5** |
-| Source | **49,638 lines**, 1,773 functions, 7 modules |
-| Dependencies | **0** |
-| Release binary | **3.5 MB**, compiles in ~12.8 s |
-| RAM at boot | **~2 MB** (12.8 MB after bench) |
-| Status ping, median | **0.024 ms** |
-| Login + 25 chunks | **9.4 ms** warm, 1.6 s cold |
-| Stress | 50 status+ping in 17.4 ms, **0 errors** |
-| Tick rate | **20 TPS**, compensated |
-| Unit tests | **525 / 525** |
-| Live proof matrices | gameplay **75/75**, entities **96/97**, world **73/100** |
-| Regression suites at 100% | **16** |
+## At a glance
 
-## What's inside
+| Measure | Value |
+|:--|:--|
+| **Vanilla scoreboard** | 294 of 329 features pass a live protocol test |
+| **Memory at boot** | about 2 MB |
+| **Status ping, median** | 0.024 ms on loopback |
+| **Login with 25 chunks** | 9.4 ms warm, 1.6 s cold |
+| **Release binary** | 3.5 MB |
+| **Source** | about 49,600 lines of Rattle, in 7 files |
 
-- **World** — procedural generation, 40+ biomes, caves, ores, structures,
-  height-256 chunks, propagated lighting, weather, day/night, moon phases
-- **Dimensions** — Overworld, Nether (portals, fortresses, pigmen), End
-  (Ender Dragon with phases and crystals, exit portal, credits)
-- **Mobs** — 32 entity kinds, pathfinding, villagers with professions and
-  trading, Wither, Elder Guardian, breeding, spawners
-- **Gameplay** — survival, hunger, XP, enchanting, brewing (14 potion
-  lineages), anvils, beacons, fishing, maps, books, banners, fireworks
-- **Redstone & physics** — pistons (12 blocks), hoppers, comparators,
-  daylight sensors, fluids, TNT, falling blocks, explosions with raycast
-- **Inventory** — every container, Click Window modes 0–6, double chests,
-  dynamic crafting with NBT, exact enchant/anvil math
-- **Commands** — the full vanilla set, selectors, tab-complete, scoreboard,
-  teams, world border, `/execute`, `/clone`, `/fill`, SNBT `/blockdata`
-- **Plugins** — sandboxed `.aura` scripts, hot-reload on file change,
-  see [docs/PLUGINS.md](docs/PLUGINS.md)
-- **Persistence** — Anvil region export/import (full height 256), player
-  inventory/NBT/XP/spawn restored after restart
-- **Admin** — OP bootstrap lock (first `/op` wins), whitelist, bans,
-  anti-cheat that knows creative flight from cheating
+<sub>Measured by the maintainers on v26, on a shared VM over loopback. Your numbers will differ. A reproducible benchmark is planned for <a href="ROADMAP.md#v30-speed">v30</a>.</sub>
 
-## Architecture
+<br>
+
+## What works
+
+<table>
+<tr>
+<td width="50%" valign="top">
+
+### World
+Overworld, Nether and End. Biomes, caves, ores, weather, day and night, moon phases. Chunks are 256 blocks high, with propagated light.
+
+</td>
+<td width="50%" valign="top">
+
+### Creatures
+32 kinds of entity with pathfinding. Villagers who trade, animals that breed, plus the Ender Dragon, the Wither and the Elder Guardian.
+
+</td>
+</tr>
+<tr>
+<td valign="top">
+
+### Survival
+Hunger, experience, enchanting, brewing, anvils, beacons, fishing, maps, books, banners and fireworks.
+
+</td>
+<td valign="top">
+
+### Redstone
+Pistons that push 12 blocks, hoppers, comparators, repeaters, daylight sensors, note blocks and dispensers.
+
+</td>
+</tr>
+<tr>
+<td valign="top">
+
+### Commands
+The vanilla command set with selectors and tab completion, scoreboards, teams and world border.
+
+</td>
+<td valign="top">
+
+### Plugins
+Small sandboxed `.aura` scripts that reload when you save the file. They have no file or network access.
+
+</td>
+</tr>
+</table>
+
+Worlds can be exported to and imported from the vanilla Anvil format.
+
+<br>
+
+## Run it
+
+> [!IMPORTANT]
+> **A fresh clone does not build yet.** The package manifest is missing from the repository. Restoring it is the first item on the [roadmap](ROADMAP.md#v27-foundations). The steps below are how the server is built once it is back.
+
+You need **Linux x86-64 with AVX2** and **Python 3.11 or newer**.
+
+**1. Install Rattle**
+
+```sh
+curl -fsSL https://rattle-foundation.github.io/install.sh | sh
+. ~/.rattle/env
+```
+
+**2. Build and start the server**
+
+```sh
+git clone https://github.com/PrivacyOnion/RattleCraft.git
+cd RattleCraft
+cargo-rattle build --release
+./target/release/aura_rattle 25565
+```
+
+**3. Join**
+
+Open Minecraft **1.8.9**, choose *Multiplayer*, then *Direct Connect*, and enter `localhost:25565`.
+
+**4. Claim operator rights straight away**
 
 ```
-src/
-  main.rt                  live server: protocol, tick, world, entities
-  v24_world.rt             1:1 world engine   (92 unit tests)
-  v24_gameplay.rt          1:1 gameplay       (102 unit tests)
-  v24_entities_proto.rt    entities + protocol (113 unit tests)
-  v25_world_bridge.rt      live bridges, proven by TCP matrices
-  v25_gameplay_bridge.rt
-  v25_entities_bridge.rt
-tests/                     29 live protocol-47 test suites (Python)
+/op YourName
 ```
 
-Core invariants are **formally proven** in the Rattle modules: redstone power
-≤ 15 and monotone, inventory conservation (no duplication:
-`remainder + moved ≡ incoming`), propagated light incremental ≡ recompute,
-varint length 1–5.
+> [!CAUTION]
+> Until someone runs the first `/op`, **every connected player has full operator rights.** Do this before anyone else can reach the server.
 
-## Performance
+<details>
+<summary><b>Settings the server reads today</b></summary>
 
-Measured on a shared VM, loopback, protocol 47 fake clients:
+<br>
 
-| Test | Result |
-|---|---|
-| Status + ping, median | 0.024 ms |
-| Login + 25 chunks, warm | 9.4 ms |
-| Login + 25 chunks, cold | 1,615 ms |
-| 50 × status+ping stress | 17.4 ms, 0 errors |
-| RSS boot / after bench | 1,956 KB / 12,784 KB |
-| Binary size | 3.5 MB |
+Create a `server.properties` file next to where you start the server.
 
-## Honest status
+| Key | Default | Notes |
+|:--|:--|:--|
+| `server-port` | `25566` | Vanilla uses 25565. A port on the command line wins. |
+| `motd` | `AURA-Rattle v26 …` | Text in the server list |
+| `max-players` | `20` | From 1 to 1000 |
+| `view-distance` | `2` | Vanilla uses 10. Streaming is capped at 7. |
+| `level-seed` | `424242` | Positive whole numbers only for now |
+| `level-type` | `DEFAULT` | `FLAT`, `AMPLIFIED`, `LARGEBIOMES`, `CUSTOMIZED` |
+| `pvp` | `true` | |
+| `hardcore` | `false` | |
+| `resource-pack` | empty | URL |
+| `resource-pack-sha1` | empty | |
+| `auth-proxy` | off | Loopback only, experimental |
+| `online-mode` | `false` | `true` only prints a warning |
 
-- **28 orange lines** remain: mostly far-away structures and random-tick
-  physics whose live proof failed last run. Tracked in
-  [issues #1](https://github.com/PrivacyOnion/RattleCraft/issues/1) and
-  [#2](https://github.com/PrivacyOnion/RattleCraft/issues/2).
-- **7 red lines** are blocked by design: 4 are post-1.8.9 features
-  (grindstone, shield, elytra, modern protocols) and 3 need a TLS session
-  server the Rattle standard library doesn't have yet (Mojang/Microsoft
-  auth, RSA/AES encryption, signed capes). Encryption is **never** enabled
-  without TLS. An optional loopback `auth-proxy=` sidecar exists, off by
-  default.
-- **Offline-mode only.** Usernames can be spoofed: use a whitelist, don't
-  expose it raw to the internet.
-- Not yet tested with a real graphical client by the maintainers; the proof
-  matrices speak raw protocol 47.
+Any other key is ignored without a message. For a server icon, put a 64 × 64 `server-icon.png` in the same folder. There is [one ready to use](assets/server-icon.png).
 
-## Roadmap
+</details>
 
-1. **28 orange → green** — structures + physics live proofs
-2. **Audit** — panics, overflows, anti-cheat, duplication, fuzzing
-3. **Perf** — tick and chunk-streaming profiling, 100+ fake players
-4. **Modding** — stable versioned plugin API with events and permissions
-5. **Config** — every `server.properties` key, vanilla-exact
-6. **Protocol 1.21.1** — after 1.8.9 is done
+<br>
 
-See the [issues](https://github.com/PrivacyOnion/RattleCraft/issues) — each
-one has acceptance criteria. Language problems found along the way are
-collected in [docs/RATTLE-LANGUAGE-ISSUES.md](docs/RATTLE-LANGUAGE-ISSUES.md).
+## Before you host it
 
-## Contributing
+RattleCraft is an experiment. It is fun to run with friends on a private network, and not ready for the open internet.
 
-Read [CONTRIBUTING.md](CONTRIBUTING.md). Short version: prove it live or it
-isn't green, snapshot before every version, measure don't guess.
+- **Names are not verified.** The server runs in offline mode, so anyone can join under any name. Use the whitelist, and put the server behind a VPN or a trusted tunnel.
+- **It has not been played through with the real game client.** Tests speak the protocol directly.
+- **Parts of the scoreboard are being checked again.** Some tests only show that a block or window appears, not that it behaves like vanilla. The [v28 milestone](ROADMAP.md#v28-true-to-vanilla) covers this.
+- **Rattle itself is a research preview.** Its authors say it is unaudited and not meant for production.
 
----
+<br>
+
+## How it is built
+
+```mermaid
+flowchart LR
+    client(["Minecraft 1.8.9 client"]) <-->|"protocol 47"| main
+
+    subgraph server ["RattleCraft"]
+        main["<b>main.rt</b><br>network, tick loop, state"]
+        bridges["<b>v25 bridges</b><br>connect rules to the live server"]
+        rules["<b>v24 rules</b><br>world, gameplay, entities"]
+        plugins["<b>plugin host</b><br>sandboxed scripts"]
+        main <--> bridges <--> rules
+        main <--> plugins
+    end
+
+    main <--> disk[("World save<br>Anvil import and export")]
+
+    classDef gold fill:#FFB81C,stroke:#0E3B43,color:#0E3B43
+    classDef teal fill:#0E3B43,stroke:#0E3B43,color:#FFF6DC
+    class client,disk gold
+    style server fill:#FFF6DC,stroke:#0E3B43,color:#0E3B43
+    class main,bridges,rules,plugins teal
+```
+
+| Path | What it holds |
+|:--|:--|
+| `src/main.rt` | Network, tick loop, saving, commands and the plugin host |
+| `src/v24_*.rt` | Vanilla rules as plain functions: world, gameplay, entities and protocol |
+| `src/v25_*_bridge.rt` | Code that connects those rules to the running server |
+| `tests/` | Fake 1.8.9 clients, in Python, that test the server over TCP |
+| `FEATURES.md` | The full scoreboard, line by line |
+
+**What is proven today.** Four small functions in this repository carry machine-checkable contracts, among them the one that gives the length of a protocol VarInt. Everything else is tested, not proven. Extending the proofs to redstone power, inventory moves and lighting is on the roadmap.
+
+<br>
+
+## Where it is going
+
+| Milestone | In one sentence |
+|:--|:--|
+| [**v27** Foundations](ROADMAP.md#v27-foundations) | Anyone can clone it, build it and run every test |
+| [**v28** True to vanilla](ROADMAP.md#v28-true-to-vanilla) | Every green line is backed by a test vanilla itself would pass |
+| [**v29** Hardened](ROADMAP.md#v29-hardened) | A hostile client cannot crash it, cheat it or corrupt a world |
+| [**v30** Speed](ROADMAP.md#v30-speed) | 100 players at 20 ticks per second |
+| [**v31** Yours to run](ROADMAP.md#v31-yours-to-run) | Full configuration and a stable plugin API |
+| [**v32** Release candidate](ROADMAP.md#v32-release-candidate) | Played start to finish with the real client |
+
+<br>
+
+## Contribute
+
+The most useful things you can do right now:
+
+- **Play it with a real 1.8.9 client** and report anything that feels wrong.
+- **Pick an issue** from the [current milestone](https://github.com/PrivacyOnion/RattleCraft/milestones). Each one says what "done" means.
+- **Compare a mechanic with vanilla** and write a test that shows the difference.
+
+One rule matters more than the others: a feature turns green only when a live test proves it behaves like vanilla. Read [CONTRIBUTING.md](CONTRIBUTING.md) first.
+
+<br>
 
 <div align="center">
 
-*Not affiliated with Mojang or Microsoft. Minecraft is a trademark of Mojang AB.*
-*Built with [Rattle Foundation](https://github.com/rattle-foundation/rattle) — write it like Rust, prove that it works.*
+<img src="assets/logo.svg" alt="" width="72">
+
+<br><br>
+
+<sub>RattleCraft is not affiliated with Mojang or Microsoft. Minecraft is a trademark of Mojang AB.</sub>
 
 </div>
