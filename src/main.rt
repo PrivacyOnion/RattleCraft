@@ -841,8 +841,12 @@ fn ore_cell_type(roll: u64, cy: i32, biome: u8) -> (u16, i32, f32, f32) {
     let mut acc: u64 = 0;
     // Bandes cumulatives : la largeur de chaque bande = sa probabilite.
     if cy < 16 { acc += 156; if roll < acc { return (56 << 4, 90, 1.7, 1.1); } } // diamant
-    if (biome == 3 || biome == 34) && cy >= 4 && cy < 32 {
-        acc += 446; if roll < acc { return (129 << 4, 85, 0.55, 0.55); } // emeraude, bloc unique
+    // RC-16 vanilla 1.8.9: emeraude biomes 3/20/34, ~10 tentatives
+    // d'1 bloc par chunk, y 4..31 (rapport 09 §4). Biome 20 ajoute
+    // (pas encore emis par GenLayer, §1.1) et bande 446 -> 900 pour
+    // approcher la densite vanilla (masque 68% dans ore_at inclus).
+    if (biome == 3 || biome == 20 || biome == 34) && cy >= 4 && cy < 32 {
+        acc += 900; if roll < acc { return (129 << 4, 85, 0.55, 0.55); } // emeraude, bloc unique
     }
     if cy < 32 { // lapis, distribution triangulaire centree y=16
         let tri = 1.0 - ((cy - 16).abs() as f32) / 16.0;
