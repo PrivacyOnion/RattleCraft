@@ -9,7 +9,7 @@
 // ferme la connexion concernee, jamais le processus (panic = SIGILL
 // dans ce runtime).
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::io::{ErrorKind, Read, Write};
+use std::io::{BufRead, ErrorKind, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
@@ -9926,10 +9926,10 @@ fn admin_op_entry_name(entry: &str) -> String {
     match parts.get(0) { Some(v) => v.to_string(), None => String::new() }
 }
 
-// Niveau effectif : ops vide = bootstrap niveau 4 pour tout le monde.
+// Niveau effectif : ops vide = 0 (ferme par defaut ; ajouter le premier
+// operateur via --op <nom>, ops.txt ou la console serveur).
 fn admin_op_level(world: &World, name: &str) -> i32 {
     let g = world.lock();
-    if g.ops.is_empty() { return 4; }
     for e in g.ops.iter() {
         if admin_eq_ci(&admin_op_entry_name(e), name) {
             return admin_op_entry_level(e);
@@ -9940,16 +9940,17 @@ fn admin_op_level(world: &World, name: &str) -> i32 {
 
 fn admin_required_level(cmd: &str) -> i32 {
     match cmd {
-        "op" | "deop" | "ban" | "pardon" | "unban" | "whitelist"
-        | "banlist" | "save-all" => 4,
+        "op" | "deop" | "ban" | "pardon" | "unban" | "ban-ip" | "pardon-ip"
+        | "whitelist" | "banlist" | "save-all" | "stop" | "publish" => 4,
         "kick" => 3,
         "scoreboard" | "team" | "tp" | "teleport" | "gamemode"
         | "time" | "weather" | "setblock" | "fill" | "summon"
         | "say" | "execute" | "testfor" | "testforblock"
         | "testforblocks" | "effect" | "spreadplayers"
-        | "defaultgamemode" | "blockdata" | "entitydata"
-        | "clone" | "debug" => 2,
-        "stop" | "publish" => 4,
+        | "defaultgamemode" | "difficulty" | "give" | "kill"
+        | "heal" | "feed" | "replaceitem" | "blockdata" | "entitydata"
+        | "clone" | "debug" | "title" | "tellraw" | "particle"
+        | "playsound" | "achievement" => 2,
         _ => 0,
     }
 }
@@ -11474,21 +11475,15 @@ fn admin_cmdblock_execute(world: &World, dim: i32, x: i32, y: i32,
         // toujours actif ici, pas de gamerules dans ce serveur)
         let targets: Vec<Arc<Mutex<TcpStream>>> = {
             let g = world.lock();
-            let bootstrap = g.ops.is_empty();
             let mut v: Vec<Arc<Mutex<TcpStream>>> = Vec::new();
             for p in g.players.iter() {
                 if p.dim != dim { continue; }
-                let level = if bootstrap {
-                    4
-                } else {
-                    let mut lv = 0;
-                    for e in g.ops.iter() {
-                        if admin_eq_ci(&admin_op_entry_name(e), &p.name) {
-                            lv = admin_op_entry_level(e);
-                        }
+                let mut level = 0;
+                for e in g.ops.iter() {
+                    if admin_eq_ci(&admin_op_entry_name(e), &p.name) {
+                        level = admin_op_entry_level(e);
                     }
-                    lv
-                };
+                }
                 if level >= 2 {
                     v.push(Arc::clone(&p.tx));
                 }
@@ -11577,10 +11572,6 @@ fn admin_cmd_moderation(world: &World, ctx: &CmdCtx, cmd: &str,
         } else {
             arg(2).parse::<i32>().unwrap_or(4).clamp(0, 4)
         };
-        let bootstrap = {
-            let g = world.lock();
-            g.ops.is_empty()
-        };
         {
             let mut g = world.lock();
             g.ops.retain(|e| !admin_eq_ci(&admin_op_entry_name(e), &target));
@@ -11613,10 +11604,7 @@ fn admin_cmd_moderation(world: &World, ctx: &CmdCtx, cmd: &str,
             }
             admin_chat_to(world, target_eid, "Vous etes maintenant op");
         }
-        let note = if bootstrap {
-            " (premier op : les autres joueurs passent niveau 0)"
-        } else { "" };
-        return (1, format!("{} est op niveau {}{}", target, level, note));
+        return (1, format!("{} est op niveau {}", target, level));
     }
     if cmd == "deop" && !arg(1).is_empty() {
         let target = arg(1);
@@ -11627,6 +11615,19 @@ fn admin_cmd_moderation(world: &World, ctx: &CmdCtx, cmd: &str,
             g.dirty = true;
             before != g.ops.len()
         };
+        if removed {
+            let online: Option<(i32, Arc<Mutex<TcpStream>>)> = {
+                let g = world.lock();
+                g.players.iter()
+                    .find(|p| admin_eq_ci(&p.name, &target))
+                    .map(|p| (p.eid, Arc::clone(&p.tx)))
+            };
+            if let Some((target_eid, tx)) = online {
+                let _ = send_packet(&tx, true, 0x1A,
+                    &admin_op_status_payload(target_eid, 0));
+                admin_chat_to(world, target_eid, "Vous n'etes plus op");
+            }
+        }
         return (if removed { 1 } else { 0 },
             format!("{} n'est plus op", target));
     }
@@ -14215,7 +14216,7 @@ fn plugin_snapshot(world: &World, kind: &str, name: &str, x: i64, y: i64, z: i64
     e.x = x; e.y = y; e.z = z; e.dim = dim;
     let g = world.lock();
     e.tick = g.tick;
-    e.op = g.ops.is_empty() || g.ops.iter().any(|n| n == name);
+    e.op = g.ops.iter().any(|op_e| admin_eq_ci(&admin_op_entry_name(op_e), name));
     e.perms = match g.perms.get(name) { Some(v) => v.clone(), None => Vec::new() };
     for pl in g.players.iter() {
         if pl.name == name { e.gamemode = pl.gamemode as i64; e.health_x10 = (pl.health * 10.0) as i64; }
@@ -23082,8 +23083,9 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                     let arg = |i: usize| -> &str { match parts.get(i) { Some(v) => *v, None => "" } };
                     // v8 admin: commandes gerees par admin_exec (selecteurs/permissions)
                     let admin_cmds: [&str; 49] = ["/op","/deop","/whitelist","/ban","/pardon","/unban","/kick","/banlist","/ban-ip","/pardon-ip","/scoreboard","/team","/execute","/testfor","/testforblock","/testforblocks","/tp","/teleport","/gamemode","/time","/weather","/say","/tell","/msg","/w","/me","/list","/seed","/difficulty","/setblock","/fill","/summon","/heal","/feed","/effect","/kill","/trigger","/spreadplayers","/defaultgamemode","/debug","/publish","/blockdata","/entitydata","/clone","/achievement","/title","/tellraw","/particle","/playsound"];
+                    let cmd_low = admin_lower(cmd);
                     let mut admin_handled = false;
-                    if admin_cmds.contains(&cmd) {
+                    if admin_cmds.contains(&cmd_low.as_str()) {
                         let ctx = CmdCtx { eid, name: name.clone(), x: px, y: py, z: pz, dim: pdim, op_level: admin_op_level(&world, &name), is_block: false, depth: 0 };
                         let (handled, _n, _m) = admin_exec(&world, &ctx, &msg);
                         admin_handled = handled;
@@ -23118,6 +23120,24 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                     }
                     if admin_handled {
                         // gere par admin_exec
+                    } else if {
+                        let req = match cmd {
+                            "/save-all" | "/save-off" | "/save-on" | "/stop"
+                            | "/export-anvil" | "/import-anvil" => 4,
+                            "/plugins" if arg(1) == "reload" => 4,
+                            "/give" | "/donner" | "/clear" | "/xp" | "/enchant"
+                            | "/gamerule" | "/worldborder" | "/setworldspawn"
+                            | "/spawnpoint" | "/commandblock" | "/nether"
+                            | "/overworld" | "/end" | "/vehicle" | "/difficulty"
+                            | "/defaultgamemode" | "/replaceitem" | "/kill"
+                            | "/heal" | "/feed" | "/tp" | "/gamemode" | "/time"
+                            | "/weather" | "/summon" | "/setblock" | "/fill" => 2,
+                            "/stats" if arg(1) == "set" => 2,
+                            _ => 0,
+                        };
+                        req > 0 && !require_op_chat(&world, &tx, &name, cmd, req)
+                    } {
+                        // refuse par manque de droits op
                     } else if cmd == "/tp" {
                         px = arg(1).parse::<f64>().unwrap_or(px).clamp(-30000000.0, 30000000.0);
                         py = arg(2).parse::<f64>().unwrap_or(py).clamp(0.0, 255.0);
@@ -23517,7 +23537,9 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                         let mut msg_out = String::new();
                         {
                             let mut g = world.lock();
-                            let is_op = g.ops.is_empty() || g.ops.iter().any(|n| n == &name);
+                            let is_op = g.ops.iter().any(|op_e| {
+                                admin_eq_ci(&admin_op_entry_name(op_e), &name)
+                            });
                             if !is_op {
                                 msg_out = "Permission refusee (op requis)".to_string();
                             } else if cmd == "/op" && !target.is_empty() {
@@ -27250,15 +27272,156 @@ fn load_whitelist_file(world: &World) {
     }
 }
 
+fn require_op_chat(world: &World, tx: &Arc<Mutex<TcpStream>>,
+                   name: &str, cmd: &str, required: i32) -> bool {
+    if admin_op_level(world, name) < required {
+        let _ = send_packet(tx, true, 0x02, &chat_payload(&format!(
+            "Permission refusee : {} requiert op niveau {}", cmd, required)));
+        false
+    } else {
+        true
+    }
+}
+
+fn parse_op_spec(raw: &str, default_level: i32) -> Option<(String, i32)> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.starts_with('#') { return None; }
+    let parts: Vec<&str> = trimmed.split(':').collect();
+    let name = match parts.get(0) {
+        Some(n) => n.trim(),
+        None => return None,
+    };
+    if name.is_empty() { return None; }
+    let level = match parts.get(1) {
+        Some(v) => v.trim().parse::<i32>().unwrap_or(default_level).clamp(0, 4),
+        None => default_level.clamp(0, 4),
+    };
+    Some((name.to_string(), level))
+}
+
+#[unconfined]
+fn load_ops_file(world: &World) {
+    // ops.txt (un pseudo par ligne, optionnellement Pseudo:niveau, defaut 4,
+    // # = commentaire) fusionne dans ops au boot sans doublon (insensible a
+    // la casse). Preserve les ops deja charges depuis aura-rattle-state.txt.
+    if let Ok(text) = std::fs::read_to_string("ops.txt") {
+        let mut g = world.lock();
+        let mut added = 0;
+        for line in text.lines() {
+            if let Some((name, level)) = parse_op_spec(line, 4) {
+                if !g.ops.iter().any(|e| admin_eq_ci(&admin_op_entry_name(e), &name)) {
+                    g.ops.push(format!("{}:{}", name, level));
+                    added += 1;
+                }
+            }
+        }
+        if added > 0 {
+            println!("[ops] {} operateur(s) charge(s) depuis ops.txt", added);
+        }
+    }
+}
+
+#[unconfined]
+fn console_loop(world: World) {
+    let stdin = std::io::stdin();
+    let mut handle = stdin.lock();
+    let mut line = String::new();
+    loop {
+        line.clear();
+        match handle.read_line(&mut line) {
+            Ok(0) => break,
+            Err(_) => break,
+            Ok(_) => {}
+        }
+        let trimmed = line.trim();
+        if trimmed.is_empty() { continue; }
+        let body = match trimmed.strip_prefix('/') {
+            Some(v) => v.trim(),
+            None => trimmed,
+        };
+        if body.is_empty() { continue; }
+        let parts: Vec<String> = body.split_whitespace().map(|s| s.to_string()).collect();
+        let cmd = match parts.get(0) {
+            Some(v) => admin_lower(v),
+            None => continue,
+        };
+        let ctx = CmdCtx {
+            eid: -1,
+            name: "CONSOLE".to_string(),
+            x: 0.0, y: 0.0, z: 0.0,
+            dim: 0,
+            op_level: 4,
+            is_block: true,
+            depth: 0,
+        };
+        if cmd == "op" {
+            if parts.len() < 2 {
+                println!("[console] Usage: op <name> [level]");
+            } else {
+                let (_n, msg) = admin_cmd_moderation(&world, &ctx, "op", &parts);
+                println!("[console] {}", msg);
+            }
+        } else if cmd == "deop" {
+            if parts.len() < 2 {
+                println!("[console] Usage: deop <name>");
+            } else {
+                let (_n, msg) = admin_cmd_moderation(&world, &ctx, "deop", &parts);
+                println!("[console] {}", msg);
+            }
+        } else if cmd == "list" {
+            let names: Vec<String> = {
+                let g = world.lock();
+                g.players.iter().map(|p| p.name.clone()).collect()
+            };
+            println!("[console] Joueurs ({}): {}", names.len(), names.join(", "));
+        } else if cmd == "save-all" {
+            save_state(&world);
+            println!("[console] Monde sauvegarde");
+        } else if cmd == "stop" {
+            save_state(&world);
+            println!("[console] Arret du serveur (monde sauvegarde)");
+            std::process::exit(0);
+        } else if cmd == "help" {
+            println!("[console] Commandes: op <name> [level] | deop <name> | list | save-all | stop | help");
+        } else {
+            println!("[console] Commande inconnue: {} (tapez help)", cmd);
+        }
+        let _ = std::io::stdout().flush();
+    }
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
-    let cli_port: Option<u16> = match args.get(1) {
-        Some(s) => match s.parse::<u16>() {
-            Ok(p) => Some(p),
-            Err(_) => None,
-        },
-        None => None,
-    };
+    let mut cli_port: Option<u16> = None;
+    let mut cli_ops: Vec<(String, i32)> = Vec::new();
+    let mut i: usize = 1;
+    while i < args.len() {
+        let a = match args.get(i) { Some(v) => v.as_str(), None => break };
+        if a == "--op" {
+            if let Some(spec) = args.get(i + 1) {
+                if let Some(parsed) = parse_op_spec(spec, 4) {
+                    cli_ops.push(parsed);
+                } else {
+                    eprintln!("[ops] specification --op invalide: {}", spec);
+                }
+                i += 2;
+                continue;
+            } else {
+                eprintln!("[ops] --op requiert <name[:level]>");
+            }
+        } else if let Some(spec) = a.strip_prefix("--op=") {
+            if let Some(parsed) = parse_op_spec(spec, 4) {
+                cli_ops.push(parsed);
+            } else {
+                eprintln!("[ops] specification --op invalide: {}", spec);
+            }
+        } else if cli_port.is_none() {
+            if let Ok(p) = a.parse::<u16>() {
+                cli_port = Some(p);
+            }
+        }
+        i += 1;
+    }
 
     let queue: LogQueue = Arc::new((Mutex::new(VecDeque::new()), Condvar::new()));
     let world: World = Arc::new(Mutex::new(Shared {
@@ -27365,6 +27528,15 @@ fn main() {
     println!("AURA-Rattle v26 ecoute sur 0.0.0.0:{} (protocole 47, offline, compression maison, seed {})", port, world_seed());
     load_state(&world);
     load_whitelist_file(&world);
+    load_ops_file(&world);
+    if !cli_ops.is_empty() {
+        let mut g = world.lock();
+        for (name, level) in cli_ops.iter() {
+            g.ops.retain(|e| !admin_eq_ci(&admin_op_entry_name(e), name));
+            g.ops.push(format!("{}:{}", name, level));
+            println!("[ops] --op {} (niveau {})", name, level);
+        }
+    }
     let _ = load_plugins(&world);
     {
         let mtimes = v26_scan_plugin_mtimes("plugins");
@@ -27413,6 +27585,8 @@ fn main() {
     let tick_world = Arc::clone(&world);
     let tick_queue = Arc::clone(&queue);
     thread::spawn(move || world_tick(tick_world, tick_queue));
+    let console_world = Arc::clone(&world);
+    thread::spawn(move || console_loop(console_world));
 
     for stream in listener.incoming() {
         match stream {
