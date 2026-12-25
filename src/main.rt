@@ -8614,7 +8614,45 @@ fn v18_equipment_payload(eid: i32, slot: i16, item: i16) -> Vec<u8> {
     p
 }
 
+#[unconfined]
+fn bench_tick_config() -> (bool, Option<String>) {
+    let enabled = match std::env::var("RATTLECRAFT_BENCH_TICKS") {
+        Ok(v) => v == "1",
+        Err(_) => false,
+    };
+    if !enabled {
+        return (false, None);
+    }
+    let path = match std::env::var("RATTLECRAFT_BENCH_LOG") {
+        Ok(v) if !v.is_empty() => Some(v),
+        _ => None,
+    };
+    (true, path)
+}
+
+#[unconfined]
+fn bench_tick_flush(path: &Option<String>, buf: &mut String) {
+    if buf.is_empty() {
+        return;
+    }
+    match path {
+        Some(p) => {
+            if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(p) {
+                let _ = f.write_all(buf.as_bytes());
+                let _ = f.flush();
+            }
+        }
+        None => {
+            eprint!("{}", buf);
+        }
+    }
+    buf.clear();
+}
+
 fn world_tick(world: World, queue: LogQueue) {
+    let (bench_ticks, bench_log_path) = bench_tick_config();
+    let mut bench_buf: String = String::new();
+    let mut bench_buffered: u64 = 0;
     let mut counter: u64 = 0;
     loop {
         let tick_start = std::time::Instant::now();
@@ -9233,6 +9271,15 @@ fn world_tick(world: World, queue: LogQueue) {
             }
         }
         let spent = tick_start.elapsed();
+        if bench_ticks {
+            let us = spent.as_micros();
+            bench_buf.push_str(&format!("[bench_tick] tick={} us={}\n", counter, us));
+            bench_buffered = bench_buffered.wrapping_add(1);
+            if bench_buffered >= 20 || us > 50000 {
+                bench_tick_flush(&bench_log_path, &mut bench_buf);
+                bench_buffered = 0;
+            }
+        }
         if spent < Duration::from_millis(50) {
             thread::sleep(Duration::from_millis(50) - spent);
         }
@@ -27581,6 +27628,10 @@ fn main() {
     };
     println!("AURA-Rattle v26 ecoute sur 0.0.0.0:{} (protocole 47, offline, compression maison, seed {})", port, world_seed());
     load_state(&world);
+    if bench_tick_config().0 {
+        let g = world.lock();
+        eprintln!("[bench_state] edits_ow={} edits_nether={} edits_end={}", g.edits.len(), g.edits_nether.len(), g.edits_end.len());
+    }
     load_whitelist_file(&world);
     load_ops_file(&world);
     if !cli_ops.is_empty() {
