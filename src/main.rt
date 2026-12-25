@@ -3507,11 +3507,20 @@ fn ent_mirror_sync_locked(g: &mut Shared, dim: i32, counter: u64)
         }
     }
     if !y_fix.is_empty() {
+        // Perf (rapport 05 correctif 1): index eid->idx construit une
+        // fois O(n) au lieu d'un index_of O(n) par entite corrigee.
+        // Premier index conserve, comme index_of en cas de doublon.
         let store = ent_store_mut(g, dim);
+        let mut idx_map: HashMap<i32, usize> = HashMap::new();
+        let mut i: usize = 0;
+        while i < store.len() {
+            let e = ent_get_i32(&store.eid, i);
+            if !idx_map.contains_key(&e) { idx_map.insert(e, i); }
+            i += 1;
+        }
         for (eid, y) in y_fix.iter() {
-            let idx = store.index_of(*eid);
-            if idx >= 0 {
-                ent_set_f32(&mut store.y, idx as usize, *y);
+            if let Some(&idx) = idx_map.get(eid) {
+                ent_set_f32(&mut store.y, idx, *y);
             }
         }
     }
