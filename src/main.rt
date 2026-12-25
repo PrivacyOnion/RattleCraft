@@ -2753,12 +2753,24 @@ fn edits_mut<'a>(g: &'a mut Shared, dim: i32) -> &'a mut ChunkEdits {
     if dim == -1 { &mut g.edits_nether } else if dim == 1 { &mut g.edits_end } else { &mut g.edits }
 }
 
+// Bloc connu sans rien generer : edition, sinon terrain deja en cache.
+// Regenerer un seul bloc recalcule son biome, ce qui coute tres cher par tick.
+fn known_block(g: &Shared, dim: i32, x: i32, y: i32, z: i32) -> Option<u16> {
+    if let Some(v) = edits_ref(g, dim).get(&(x, y, z)) { return Some(*v); }
+    if y < 0 || y > 127 { return None; }
+    let (cx, cz) = (x.div_euclid(16), z.div_euclid(16));
+    match g.base_chunk_cache.get(&(dim, cx, cz)) {
+        Some(b) => b.get(((y * 16 + z.rem_euclid(16)) * 16 + x.rem_euclid(16)) as usize).copied(),
+        None => None,
+    }
+}
+
 fn block_at_dim(world: &World, dim: i32, x: i32, y: i32, z: i32) -> u16 {
-    let edited = {
+    let known = {
         let g = world.lock();
-        match edits_ref(&g, dim).get(&(x, y, z)) { Some(v) => Some(*v), None => None }
+        known_block(&g, dim, x, y, z)
     };
-    match edited { Some(v) => v, None => generated_block_dim(dim, x, y, z) }
+    match known { Some(v) => v, None => generated_block_dim(dim, x, y, z) }
 }
 
 fn broadcast_dim(world: &World, dim: i32, except_eid: i32, id: u32, payload: &[u8]) {
@@ -8625,11 +8637,11 @@ fn v17_chunk_base_section_mask(dim: i32, cx: i32, cz: i32, is_flat: bool, weathe
 
 fn block_at_dim_bmap(world: &World, dim: i32, x: i32, y: i32, z: i32,
                      bmap: Option<&GlBiomeMap>) -> u16 {
-    let edited = {
+    let known = {
         let g = world.lock();
-        match edits_ref(&g, dim).get(&(x, y, z)) { Some(v) => Some(*v), None => None }
+        known_block(&g, dim, x, y, z)
     };
-    match edited { Some(v) => v, None => generated_block_dim_map(dim, x, y, z, bmap) }
+    match known { Some(v) => v, None => generated_block_dim_map(dim, x, y, z, bmap) }
 }
 
 fn v17_random_tick(world: &World, counter: u64) {
