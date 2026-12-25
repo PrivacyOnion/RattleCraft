@@ -2199,7 +2199,7 @@ pub fn server_properties_default() -> ServerProperties {
         resource_pack: String::new(),
         resource_pack_sha1: String::new(),
         whitelist: false,
-        enable_command_block: true,
+        enable_command_block: false, // defaut vanilla 1.8.9, aligne sur main.rt
         online_mode_requested: false, // ALWAYS run offline-mode 1.8.9
     }
 }
@@ -2217,9 +2217,9 @@ pub fn parse_server_properties_1to1(text: &str) -> ServerProperties {
             "motd" => sp.motd = v.to_string(),
             "max-players" => if let Ok(n) = v.parse::<i32>() { sp.max_players = n.clamp(1, 1000); },
             "view-distance" => if let Ok(n) = v.parse::<i32>() { sp.view_distance = n.clamp(2, 16); },
-            "allow-flight" => sp.allow_flight = v == "true",
-            "pvp" => sp.pvp = v != "false",
-            "hardcore" => sp.hardcore = v == "true",
+            "allow-flight" => sp.allow_flight = v.to_lowercase() == "true",
+            "pvp" => sp.pvp = v.to_lowercase() == "true",
+            "hardcore" => sp.hardcore = v.to_lowercase() == "true",
             "difficulty" => if let Ok(n) = v.parse::<i32>() { sp.difficulty = n.clamp(0, 3); },
             "gamemode" => if let Ok(n) = v.parse::<i32>() { sp.gamemode = n.clamp(0, 3); },
             "spawn-protection" => if let Ok(n) = v.parse::<i32>() { sp.spawn_protection = n.max(0); },
@@ -2228,9 +2228,9 @@ pub fn parse_server_properties_1to1(text: &str) -> ServerProperties {
             "level-type" => sp.level_type = v.to_string(),
             "resource-pack" => sp.resource_pack = v.to_string(),
             "resource-pack-sha1" => sp.resource_pack_sha1 = v.to_string(),
-            "white-list" => sp.whitelist = v == "true",
-            "enable-command-block" => sp.enable_command_block = v != "false",
-            "online-mode" => sp.online_mode_requested = v == "true",
+            "white-list" => sp.whitelist = v.to_lowercase() == "true",
+            "enable-command-block" => sp.enable_command_block = v.to_lowercase() == "true",
+            "online-mode" => sp.online_mode_requested = v.to_lowercase() == "true",
             _ => {}
         }
     }
