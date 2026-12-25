@@ -97,16 +97,16 @@ Worlds can be exported to and imported from the vanilla Anvil format.
 
 ## Run it
 
-> [!IMPORTANT]
-> **A fresh clone does not build yet.** The package manifest is missing from the repository. Restoring it is the first item on the [roadmap](ROADMAP.md#v27-foundations). The steps below are how the server is built once it is back.
-
 You need **Linux x86-64 with AVX2** and **Python 3.11 or newer**.
 
-**1. Install Rattle**
+**1. Install Rattle (`v0.1.0-preview.2`)**
+
+RattleCraft is built and tested against Rattle **`v0.1.0-preview.2`** (`commit af85f4ed9041`, `rattle-foundation/rattle`).
 
 ```sh
-curl -fsSL https://rattle-foundation.github.io/install.sh | sh
+curl -fsSL https://rattle-foundation.github.io/install.sh | sh -s -- --version v0.1.0-preview.2
 . ~/.rattle/env
+cargo-rattle --version # expected: cargo rattle 0.1.0-preview.2+af85f4ed9041
 ```
 
 **2. Build and start the server**

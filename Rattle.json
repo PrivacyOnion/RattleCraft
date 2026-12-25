@@ -1,0 +1,12 @@
+{
+  "name": "aura_rattle",
+  "version": "0.1.0",
+  "crates": {
+    "aura_rattle": {
+      "path": ".",
+      "deps": [
+        "std"
+      ]
+    }
+  }
+}
