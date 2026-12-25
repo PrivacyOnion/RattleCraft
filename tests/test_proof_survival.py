@@ -1,6 +1,10 @@
 #!/usr/bin/env python3
 """Proofs: hunger, health, combat, armour, saves (FEATURES.md sections 18, 19 and 25)."""
 from prooflib import *
+import math
+import struct
+
+Y = FLOOR + 1
 
 
 def drain(a, food, limit=20):
@@ -152,21 +156,151 @@ def armour():
         return f"8 damage becomes {out}, chestplate wear {wear}"
 
 
-@proof("Enchantements armure (Protection et variantes, Épines, Chute amortie, Respiration, etc.)")
+LEATHER = (298, 299, 300, 301)
+
+
+def dress(a, enchants=(), pieces=LEATHER):
+    """Put four pieces on (slots 5 to 8), then go back to survival."""
+    a.cmd("/gamemode 1")
+    for i, item in enumerate(pieces):
+        a.give(5 + i, item, 1, 0, list(enchants))
+    a.survive()
+
+
+def hurt_by(a, action, wait=0.7):
+    """Full health, do something, return what was lost."""
+    a.cmd("/heal Anna", 0.4); time.sleep(0.6); h = a.health
+    action(); time.sleep(wait)
+    return h - a.health
+
+
+@proof("Enchantements armure (Protection et variantes, Épines, Chute amortie, Respiration, Affinité aquatique, Semelles givrées)")
 def armour_enchants():
-    with Arena(difficulty=2, pvp="true") as w:
-        a = w.a; b = w.b = w.player("Bob")
-        a.give(8, 301, 1, 0, [(2, 4)]); a.survive()
+    with Arena(difficulty=2, pvp="true", size=14) as w:
+        a = w.a; b = w.b = w.player("Bob"); got = []
+        def both(name, enchant, action, at_least, wait=0.7):
+            lost = []
+            for ench in ((), ((enchant, 4),)):
+                dress(a, ench)
+                lost.append(sum(hurt_by(a, action, wait) for _ in range(3)))
+            check(lost[0] > 0, f"{name}: no damage at all {lost}")
+            cut = 1 - lost[1] / lost[0]
+            check(cut >= at_least, f"{name}: cuts {cut:.0%} ({lost[0]:.1f} -> {lost[1]:.1f})")
+            got.append(f"{name} -{cut:.0%}")
+
+        # Protection: a sword hit from Bob.
+        b.cmd("/gamemode 1"); b.tp(10.5, Y, 8.5); b.give(36, 267); b.hold(0); a.tp(8.5, Y, 8.5)
+        both("Protection IV", 0, lambda: b.attack(a.eid), 0.3)
+        # Projectile protection: a fully drawn bow.
+        b.give(36, 261); b.hold(0)
+        def arrow():
+            b.look_at(8.5, Y + 1.0, 8.5); b.use(item=(261, 1, 0, b"")); time.sleep(1.15); b.release()
+        both("Projectile Protection IV", 4, arrow, 0.35)
+        # Fire protection: one second standing in fire.
+        def fire():
+            a.cmd("/setblock 8 101 8 51", 0.05); time.sleep(0.6); a.cmd("/setblock 8 101 8 0", 0.05)
+            a.cmd("/setblock 8 101 8 9", 0.3); a.cmd("/setblock 8 101 8 0", 0.05)
+        both("Fire Protection IV", 1, fire, 0.35, 0.3)
+        # Blast protection: TNT three blocks away.
+        def blast():
+            a.cmd("/setblock 8 101 12 46", 0.1); a.cmd("/setblock 7 101 12 152", 0.1)
+            time.sleep(4.3); a.cmd("/fill 4 101 9 12 104 15 0", 0.2); a.cmd("/fill 4 100 9 12 100 15 1", 0.2)
+        both("Blast Protection IV", 3, blast, 0.35, 0.4)
+
+        # Thorns: what hits the wearer gets hurt back.
+        dress(a, ((7, 3),)); b.cmd("/gamemode 1"); b.tp(10.5, Y, 8.5); b.give(36, 267); b.hold(0)
+        a.tp(8.5, Y, 8.5); b.survive(); b.cmd("/heal Bob", 0.4); time.sleep(0.5); h = b.health
+        for _ in range(4):
+            a.cmd("/heal Anna", 0.1); b.attack(a.eid); time.sleep(0.7)
+        check(b.health < h, f"Thorns III x4: attacker still at {b.health} of {h}")
+        got.append(f"Thorns returned {h - b.health:.0f}")
+
+        # Respiration: two players under water, one with the helmet.
+        for x in (3, 13):
+            a.cmd(f"/fill {x - 1} 101 2 {x + 1} 103 4 20", 0.3); a.cmd(f"/fill {x} 101 3 {x} 102 3 9", 0.3)
+        a.cmd("/gamemode 1"); a.give(5, 298, 1, 0, [(5, 3)]); b.cmd("/gamemode 1")
+        for i in (5,): b.give(i, 298)
+        a.tp(3.5, Y, 3.5); b.tp(13.5, Y, 3.5); a.survive(); b.survive()
+        a.cmd("/heal Anna", 0.1); a.cmd("/heal Bob", 0.1); time.sleep(20)
+        check(b.health < 20, f"no drowning after 20 s without enchant: {b.health}")
+        check(a.health == 20, f"Respiration III wearer drowns: {a.health}")
+        got.append(f"Respiration III dry after 20 s (other at {b.health:.0f})")
+
+        # Aqua affinity: a diamond pickaxe underwater.
+        times = []
+        for ench in ((), ((6, 1),)):
+            a.cmd("/gamemode 1"); a.give(5, 298, 1, 0, list(ench)); a.give(36, 278); a.hold(0)
+            a.tp(3.5, Y, 3.5); a.cmd("/setblock 3 101 4 1", 0.2); a.survive(); a.cmd("/heal Anna", 0.1)
+            a.mine((3, 101, 4), 0.6); times.append(a.block(3, 101, 4)[0] == 0)
+        check(times == [False, True], f"broken after 0.6 s underwater, without then with: {times}")
+        got.append("Aqua Affinity mines at dry speed")
+
+        # Feather Falling.
+        a.cmd("/gamemode 1"); a.give(5, -1); a.give(6, -1); a.give(7, -1); a.give(8, 301, 1, 0, [(2, 4)]); a.survive()
         falls = []
         for boots in (True, False):
             if not boots: a.cmd("/gamemode 1"); a.give(8, 301); a.survive()
-            a.cmd("/heal Anna"); a.tp(8.5, FLOOR + 21, 8.5, 0.2); a.cmd("/heal Anna", 0.3); h = a.health; a.fall(20 - 4)
-            time.sleep(0.2); falls.append(h - a.health); a.pos = (8.5, FLOOR + 1, 8.5); time.sleep(0.2)
-        ench, plain = falls
-        check(plain >= 10, f"plain fall damage {falls}")
-        # Feather Falling IV: EPF (6 + 16) / 3 * 2.5 = 18, halved at random: 9 to 18, so 36 to 72 % less.
-        cut = 1 - ench / plain; check(0.3 <= cut <= 0.75, f"Feather Falling IV cuts {cut:.0%} ({falls})")
-        return f"fall {plain} -> {ench} with Feather Falling IV ({cut:.0%})"
+            a.cmd("/heal Anna"); a.tp(8.5, Y + 20, 8.5, 0.2); a.cmd("/heal Anna", 0.3); h = a.health; a.fall(16)
+            time.sleep(0.2); falls.append(h - a.health); a.pos = (8.5, Y, 8.5); time.sleep(0.6)
+        cut = 1 - falls[0] / max(falls[1], 1)
+        check(falls[1] >= 10 and 0.3 <= cut <= 0.75, f"Feather Falling IV cuts {cut:.0%} ({falls})")
+        got.append(f"Feather Falling -{cut:.0%}")
+        return ", ".join(got) + " (Frost Walker is 1.9, not in 1.8.9)"
+
+
+@proof("Enchantements arc (Puissance, Frappe, Flamme, Infinité)")
+def bow_enchants():
+    with Arena(difficulty=2, pvp="true", size=14) as w:
+        a = w.a; b = w.player("Bob")
+        pushes = []
+        def seen(pid, body, now, orig=b._more):
+            if pid == 0x12 and dec_varint(body, 0)[0] == b.eid: pushes.append((now, body))
+            orig(pid, body, now)
+        b._more = seen
+        a.tp(8.5, Y, 4.5); b.tp(8.5, Y, 10.5); b.survive()
+        def shot(ench):
+            a.cmd("/gamemode 1"); a.give(36, 261, 1, 0, ench); a.give(9, 262, 8); a.hold(0); a.survive()
+            a.look_at(8.5, Y + 1.2, 10.5); b.cmd("/heal Bob", 0.4); time.sleep(0.6)
+            h = b.health; n = len(pushes); a.use(item=(261, 1, 0, b"")); time.sleep(1.15); a.release(); time.sleep(0.6)
+            vel = [struct.unpack(">hhh", body[-6:]) for _, body in pushes[n:]]
+            push = max((math.hypot(v[0], v[2]) / 8000 for v in vel), default=0)
+            return h - b.health, push, a.inv[9][1] if a.inv[9][0] == 262 else 0
+        plain = shot([]); power = shot([(48, 5)]); punch = shot([(49, 2)]); infinity = shot([(51, 1)])
+        flame = shot([(50, 1)]); after = b.health; time.sleep(3.5)
+        check(plain[0] > 0 and plain[2] == 7, f"plain arrow: damage, push, arrows left {plain}")
+        check(power[0] >= plain[0] * 1.6, f"Power V {power[0]} against {plain[0]}")
+        check(punch[1] > plain[1] * 2, f"Punch II pushes {punch[1]:.2f} against {plain[1]:.2f}")
+        check(infinity[2] == 8, f"Infinity used an arrow: {infinity[2]} left")
+        check(b.health < after, f"Flame does not keep burning: {after} -> {b.health}")
+        return (f"damage {plain[0]:.0f} -> {power[0]:.0f} with Power V, push {plain[1]:.1f} -> {punch[1]:.1f} with Punch II, "
+                f"Infinity keeps 8 arrows, Flame burns {after - b.health:.0f} more")
+
+
+@proof("Enchantements canne à pêche (Chance de la mer, Appât)")
+def rod_enchants():
+    with Arena(size=8) as w:
+        a = w.a
+        splashes = lambda since: [s for s in a.sound_log if s[0] >= since and s[1] == "random.splash"]
+        a.cmd("/fill 6 100 10 10 100 14 9", 0.4); a.tp(8.5, Y, 8.5); a.look(0, 35)
+        treasures = {261, 403, 346, 421, 329, 111}
+        def fish(ench, casts, patience):
+            a.cmd("/gamemode 1"); a.give(36, 346, 1, 0, ench); a.hold(0); waits = []; caught = []
+            for _ in range(casts):
+                a.cmd("/kill @e[type=Item]", 0.2); t = time.monotonic(); a.use(item=(346, 1, 0, b""))
+                a.wait_until(lambda c: splashes(t), patience)
+                waits.append(splashes(t)[0][0] - t if splashes(t) else patience)
+                before = {e["eid"] for e in a.items()}; a.use(item=(346, 1, 0, b"")); time.sleep(0.5)
+                caught += [e["meta"].get(10, EMPTY)[0] for e in a.items() if e["eid"] not in before]
+                caught += [s[0] for s in a.inv[9:45] if s[0] in treasures | {349} and s[0] != 346]
+            return waits, caught
+        # Lure 8 takes 800 ticks off the 100-900 wait; Luck 100 makes every catch a treasure.
+        fast, loot = fish([(62, 8), (61, 100)], 4, 12)
+        check(all(t < 7.5 for t in fast), f"Lure VIII waits {[round(t, 1) for t in fast]}")
+        check(loot and all(i in treasures for i in loot), f"Luck of the Sea 100 catches {loot}")
+        slow, _ = fish([], 3, 47)
+        check(all(t >= 5.0 for t in slow) and sum(slow) / 3 > sum(fast) / 4 + 3, f"plain rod waits {[round(t, 1) for t in slow]}")
+        return (f"bites after {sum(fast) / 4:.1f}s with Lure, {sum(slow) / 3:.1f}s without; "
+                f"Luck of the Sea gives only treasure {sorted(set(loot))}")
 
 
 @proof("Durabilité des items et casse")

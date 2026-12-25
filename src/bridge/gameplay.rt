@@ -2065,12 +2065,15 @@ pub struct FishingLiveOut {
 /// Live 1.8.9 fishing wait + loot table with Luck of the Sea and Lure modifiers.
 pub fn fishing_loot_live(luck_lvl: i32, lure_lvl: i32, rng: &mut u64) -> FishingLiveOut {
     let base_wait = 100 + bridge_rng_below(rng, 801);
-    let reduced = base_wait - (lure_lvl.clamp(0, 5) * 100);
+    let reduced = base_wait - (lure_lvl.clamp(0, 9) * 100);
     let wait_ticks = if reduced < 20 { 20 } else { reduced };
 
-    let luck = luck_lvl.clamp(0, 5) as f32;
-    let junk_chance = f32_clamp(0.10 - luck * 0.025, 0.0, 1.0);
-    let treasure_chance = f32_clamp(0.05 + luck * 0.01, 0.0, 1.0);
+    // Vanilla 1.8.9 : pas de plafond sur les niveaux ; l'Appat retire aussi
+    // des chances aux dechets et aux tresors.
+    let luck = luck_lvl.max(0) as f32;
+    let lure = lure_lvl.max(0) as f32;
+    let junk_chance = f32_clamp(0.10 - luck * 0.025 - lure * 0.01, 0.0, 1.0);
+    let treasure_chance = f32_clamp(0.05 + luck * 0.01 - lure * 0.01, 0.0, 1.0);
     let r = bridge_rng_f32(rng);
     let xp = 1 + bridge_rng_below(rng, 6);
 

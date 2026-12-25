@@ -11,7 +11,7 @@ called AURA-Rattle, are in [docs/history](docs/history/CHANGELOG-aura-v2-v26.md)
   and the save file is `rattlecraft-state.txt`. An old `aura-rattle-state.txt` is loaded
   when no new file exists, and is never changed (RC-06).
 - **Source folders.** `src/v24_*.rt` is now `src/rules/`, `src/v25_*_bridge.rt` is now `src/bridge/`.
-- **The scoreboard is 239 of 329.** An audit of every green line took it from 294 to 177 (RC-11).
+- **The scoreboard is 249 of 329.** An audit of every green line took it from 294 to 177 (RC-11).
   Lines then earn their place back with a proof that plays the game: `tests/test_proof_*.py`.
 - **No operators on a new server.** Use `--op NAME`, `ops.txt` or the console (RC-30).
 

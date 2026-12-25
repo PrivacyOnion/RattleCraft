@@ -12,7 +12,7 @@
 
 ## Where things stand
 
-RattleCraft runs Minecraft 1.8.9. An audit of the scoreboard (RC-11) checked each green line against the test behind it: 177 of the 294 claimed features held up. Today 239 of 329 are proven, 83 wait for a real proof and 7 are out of reach for now. The server did not lose anything, the claim got honest.
+RattleCraft runs Minecraft 1.8.9. An audit of the scoreboard (RC-11) checked each green line against the test behind it: 177 of the 294 claimed features held up. Today 249 of 329 are proven, 73 wait for a real proof and 7 are out of reach for now. The server did not lose anything, the claim got honest.
 
 The next step is still **not more features**. It is making sure that what exists can be built by others, behaves as claimed, and holds up when something goes wrong.
 

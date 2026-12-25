@@ -1208,3 +1208,181 @@ pub fn current_tick(world: &World, counter: u64) {
         broadcast_dim(world, *dim, -1, 0x18, &teleport_payload(*eid, *x, *y, *z, 0.0, 0.0));
     }
 }
+
+// ---------------------------------------------------------------- peche
+// Le flotteur vole, se pose sur l'eau, puis une touche arrive apres
+// 100 a 900 ticks (moins 100 par niveau d'Appat). Il faut ferrer a temps.
+#[derive(Drop)]
+pub struct Bobber {
+    pub eid: i32, pub owner: i32, pub dim: i32,
+    pub x: f64, pub y: f64, pub z: f64,
+    pub vx: f64, pub vy: f64, pub vz: f64,
+    pub wait: i32, pub bite: i32, pub luck: i32, pub lure: i32,
+    pub rng: u64,
+}
+
+pub fn cast(world: &World, owner: i32, dim: i32, at: (f64, f64, f64), yaw: f32, pitch: f32, luck: i32, lure: i32) {
+    let v = aim(yaw, pitch, 0.6);
+    let start = (at.0, at.1 + 1.52, at.2);
+    let eid = {
+        let mut g = world.lock();
+        let eid = g.next_eid;
+        g.next_eid = g.next_eid.wrapping_add(1);
+        let mut rng = (g.world_rng as u64) ^ (g.tick as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ eid as u64;
+        let wait = bridge::gameplay::fishing_loot_live(luck, lure, &mut rng).wait_ticks;
+        g.bobbers.retain(|b| b.owner != owner);
+        g.bobbers.push(Bobber { eid, owner, dim, x: start.0, y: start.1, z: start.2,
+            vx: v.0, vy: v.1, vz: v.2, wait, bite: 0, luck, lure, rng });
+        eid
+    };
+    let speed = |n: f64| -> i16 { (n.clamp(-3.9, 3.9) * 8000.0) as i16 };
+    let packet = bridge::gameplay::fishing_bobber_0x0e(eid, owner, start.0, start.1, start.2, speed(v.0), speed(v.1), speed(v.2));
+    broadcast_dim(world, dim, -1, 0x0E, &packet);
+    broadcast_dim(world, dim, -1, 0x29, &sound_payload("random.bow", at.0, at.1, at.2, 0.5, 25));
+}
+
+// Ramene la ligne. None : pas de ligne. Some(None) : rien au bout.
+pub fn reel(world: &World, owner: i32) -> Option<Option<bridge::gameplay::FishingLiveOut>> {
+    let (eid, dim, catch) = {
+        let mut g = world.lock();
+        let i = g.bobbers.iter().position(|b| b.owner == owner)?;
+        let mut b = g.bobbers.remove(i);
+        let catch = if b.bite > 0 { Some(bridge::gameplay::fishing_loot_live(b.luck, b.lure, &mut b.rng)) } else { None };
+        (b.eid, b.dim, catch)
+    };
+    broadcast_dim(world, dim, -1, 0x13, &destroy_payload(eid));
+    Some(catch)
+}
+
+pub fn bobber_tick(world: &World, counter: u64) {
+    let mut moves: Vec<(i32, i32, (f64, f64, f64), (f64, f64, f64))> = Vec::new();
+    let mut bites: Vec<(i32, i32, f64, f64, f64)> = Vec::new();
+    let mut gone: Vec<(i32, i32)> = Vec::new();
+    let mut list: Vec<Bobber> = {
+        let mut g = world.lock();
+        std::mem::take(&mut g.bobbers)
+    };
+    if list.is_empty() { return; }
+    let owners: Vec<(i32, i32, f64, f64, f64)> = {
+        let g = world.lock();
+        g.players.iter().filter(|p| p.health > 0.0).map(|p| (p.eid, p.dim, p.x, p.y, p.z)).collect()
+    };
+    let mut keep: Vec<Bobber> = Vec::new();
+    while let Some(mut b) = list.pop() {
+        let near = owners.iter().any(|o| o.0 == b.owner && o.1 == b.dim
+            && (o.2 - b.x).abs() < 32.0 && (o.3 - b.y).abs() < 32.0 && (o.4 - b.z).abs() < 32.0);
+        if !near || b.y < -10.0 { gone.push((b.eid, b.dim)); continue; }
+        let id = block_at_dim(world, b.dim, block_coord(b.x), block_coord(b.y), block_coord(b.z)) >> 4;
+        let old = (b.x, b.y, b.z);
+        if id == 8 || id == 9 {
+            b.vx = 0.0; b.vy = 0.0; b.vz = 0.0;
+            b.y = block_coord(b.y) as f64 + 0.85;
+            if b.bite > 0 {
+                b.bite -= 1;
+                if b.bite == 0 {
+                    b.wait = bridge::gameplay::fishing_loot_live(b.luck, b.lure, &mut b.rng).wait_ticks;
+                }
+            } else {
+                b.wait -= 1;
+                if b.wait <= 0 { b.bite = 30; bites.push((b.eid, b.dim, b.x, b.y, b.z)); }
+            }
+        } else {
+            b.vy -= 0.03;
+            let next = (b.x + b.vx, b.y + b.vy, b.z + b.vz);
+            let hit = block_at_dim(world, b.dim, block_coord(next.0), block_coord(next.1), block_coord(next.2)) >> 4;
+            if hit == 0 || hit == 8 || hit == 9 {
+                b.x = next.0; b.y = next.1; b.z = next.2;
+                b.vx *= 0.92; b.vy *= 0.92; b.vz *= 0.92;
+            } else {
+                b.vx = 0.0; b.vy = 0.0; b.vz = 0.0;
+            }
+        }
+        if counter % 2 == 0 && old != (b.x, b.y, b.z) { moves.push((b.eid, b.dim, old, (b.x, b.y, b.z))); }
+        keep.push(b);
+    }
+    {
+        let mut g = world.lock();
+        // Un nouveau lancer a pu arriver pendant le calcul.
+        for b in keep {
+            if !g.bobbers.iter().any(|n| n.owner == b.owner) { g.bobbers.push(b); }
+            else { gone.push((b.eid, b.dim)); }
+        }
+    }
+    for (eid, dim, old, new) in moves.iter() {
+        let (pid, payload) = rules::entities::choose_entity_move_packet(*eid, old.0, old.1, old.2, new.0, new.1, new.2, 0.0, 0.0, false);
+        broadcast_dim(world, *dim, -1, pid as u32, &payload);
+    }
+    for (eid, dim, x, y, z) in bites.iter() {
+        broadcast_dim(world, *dim, -1, 0x12, &velocity_payload(*eid, 0.0, -0.2, 0.0));
+        broadcast_dim(world, *dim, -1, 0x29, &sound_payload("random.splash", *x, *y, *z, 0.25, 63));
+        broadcast_dim(world, *dim, -1, 0x2A, &particle_payload(5, *x, *y, *z, 12));
+    }
+    for (eid, dim) in gone.iter() { broadcast_dim(world, *dim, -1, 0x13, &destroy_payload(*eid)); }
+}
+
+// ---------------------------------------------------------------- oeil de l'Ender
+// L'oeil monte vers le stronghold le plus proche, puis retombe en objet
+// quatre fois sur cinq ; sinon il se brise.
+#[derive(Drop)]
+pub struct Eye {
+    pub eid: i32,
+    pub x: f64, pub y: f64, pub z: f64,
+    pub tx: f64, pub ty: f64, pub tz: f64,
+    pub age: i32, pub lost: bool,
+}
+
+pub fn throw_eye(world: &World, at: (f64, f64, f64)) {
+    let mut goal = bridge::world::stronghold_coords(world_seed(), 0);
+    let dist2 = |c: (i32, i32)| -> f64 { (c.0 as f64 - at.0).powi(2) + (c.1 as f64 - at.2).powi(2) };
+    for i in 1..3 {
+        let c = bridge::world::stronghold_coords(world_seed(), i);
+        if dist2(c) < dist2(goal) { goal = c; }
+    }
+    let (dx, dz) = (goal.0 as f64 - at.0, goal.1 as f64 - at.2);
+    let far = (dx * dx + dz * dz).sqrt();
+    let (tx, ty, tz) = if far > 12.0 { (at.0 + dx / far * 12.0, at.1 + 9.0, at.2 + dz / far * 12.0) }
+        else { (goal.0 as f64, at.1 + 2.0, goal.1 as f64) };
+    let start = (at.0, at.1 + 1.1, at.2);
+    let eid = {
+        let mut g = world.lock();
+        let eid = g.next_eid;
+        g.next_eid = g.next_eid.wrapping_add(1);
+        let lost = (g.tick as i32).wrapping_add(eid) % 5 == 0;
+        g.eyes.push(Eye { eid, x: start.0, y: start.1, z: start.2, tx, ty, tz, age: 0, lost });
+        eid
+    };
+    broadcast_dim(world, 0, -1, 0x0E, &spawn_object_payload(eid, 72, start.0, start.1, start.2, 0));
+    broadcast_dim(world, 0, -1, 0x29, &sound_payload("random.bow", at.0, at.1, at.2, 0.5, 25));
+}
+
+pub fn eye_tick(world: &World, counter: u64) {
+    let mut moves: Vec<(i32, (f64, f64, f64), (f64, f64, f64))> = Vec::new();
+    let mut ended: Vec<(i32, f64, f64, f64, bool)> = Vec::new();
+    {
+        let mut g = world.lock();
+        if g.eyes.is_empty() { return; }
+        let mut i = 0usize;
+        while i < g.eyes.len() {
+            let mut done = false;
+            if let Some(e) = g.eyes.get_mut(i) {
+                let old = (e.x, e.y, e.z);
+                e.age += 1;
+                e.x += (e.tx - e.x) * 0.06;
+                e.y += (e.ty - e.y) * 0.06;
+                e.z += (e.tz - e.z) * 0.06;
+                if counter % 2 == 0 { moves.push((e.eid, old, (e.x, e.y, e.z))); }
+                if e.age >= 80 { done = true; ended.push((e.eid, e.x, e.y, e.z, e.lost)); }
+            }
+            if done { let _ = g.eyes.remove(i); } else { i += 1; }
+        }
+    }
+    for (eid, old, new) in moves.iter() {
+        let (pid, payload) = rules::entities::choose_entity_move_packet(*eid, old.0, old.1, old.2, new.0, new.1, new.2, 0.0, 0.0, false);
+        broadcast_dim(world, 0, -1, pid as u32, &payload);
+    }
+    for (eid, x, y, z, lost) in ended.iter() {
+        broadcast_dim(world, 0, -1, 0x13, &destroy_payload(*eid));
+        if *lost { broadcast_dim(world, 0, -1, 0x2A, &particle_payload(24, *x, *y, *z, 20)); }
+        else { let _ = spawn_drop_stack(world, 381, 0, 1, 0, *x, *y, *z, 0, 10, 0.0, 0.0, 0.0); }
+    }
+}

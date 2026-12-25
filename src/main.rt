@@ -1692,6 +1692,8 @@ struct Shared {
     sensors: HashMap<(i32, i32, i32, i32), i32>,
     day_sensors: HashSet<(i32, i32, i32, i32)>,
     day_scanned: bool,
+    bobbers: Vec<survival::Bobber>,
+    eyes: Vec<survival::Eye>,
     shots: HashMap<i32, survival::Shot>,
     stuck_arrows: Vec<survival::Stuck>,
     orbs: Vec<survival::Orb>,
@@ -8760,6 +8762,8 @@ fn world_tick(world: World, queue: LogQueue) {
         machines::beacon_tick(&world, counter);
         v19_village_tick(&world, counter);
         sensor_tick(&world, counter);
+        survival::bobber_tick(&world, counter);
+        survival::eye_tick(&world, counter);
         if counter % 20 == 0 { daylight_tick(&world); }
         v26_elder_guardian_tick(&world, counter);
         v26_zombie_cure_tick(&world);
@@ -22875,8 +22879,6 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
     // v17-v18 etat client
     let mut anvil_slots: Vec<(i16, u8, i16, i32)> = vec![(-1, 0, 0, 0); 3];
     let mut beacon_slots: Vec<(i16, u8, i16, i32)> = vec![(-1, 0, 0, 0); 1];
-    let mut fishing_cast: bool = false;
-    let mut fishing_bobber_eid: i32 = -1;
     let mut dead_handled: bool = false;
     // Objet tenu en usage : (id, meta, case, tick de debut).
     let mut using: Option<(i16, i16, usize, u64)> = None;
@@ -24409,43 +24411,16 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                             }
                         }
                     } else if face == 255 && item == 346 {
-                        // v26 peche: 0x0E bobber type 90 + fishing_loot_live + 0x11 XP orbs
-                        if !fishing_cast {
-                            fishing_cast = true;
-                            let beid = {
-                                let mut g = world.lock();
-                                let id_b = g.next_eid;
-                                g.next_eid = g.next_eid.wrapping_add(1);
-                                id_b
-                            };
-                            fishing_bobber_eid = beid;
-                            let yaw_r = (pyaw as f64).to_radians();
-                            let pitch_r = (ppitch as f64).to_radians();
-                            let vx = (-yaw_r.sin() * pitch_r.cos() * 4000.0) as i16;
-                            let vy = (-pitch_r.sin() * 4000.0) as i16;
-                            let vz = (yaw_r.cos() * pitch_r.cos() * 4000.0) as i16;
-                            let bob = bridge::gameplay::fishing_bobber_0x0e(beid, eid, px, py + 1.32, pz, vx, vy, vz);
-                            broadcast_dim(&world, pdim, -1, 0x0E, &bob);
-                            broadcast_dim(&world, pdim, -1, 0x29, &sound_payload("random.splash", px, py, pz, 0.5, 120));
-                            broadcast_dim(&world, pdim, -1, 0x2A, &particle_payload(11, px + 2.0, py, pz + 2.0, 8));
-                        } else {
-                            fishing_cast = false;
-                            if fishing_bobber_eid >= 0 {
-                                broadcast_dim(&world, pdim, -1, 0x13, &destroy_payload(fishing_bobber_eid));
-                                fishing_bobber_eid = -1;
-                            }
-                            let mut water_near = false;
-                            for dx in -3..=3i32 { for dz in -3..=3i32 { for dy in -2..=0i32 {
-                                let bid = block_at_dim(&world, pdim, block_coord(px) + dx, block_coord(py) + dy, block_coord(pz) + dz) >> 4;
-                                if bid == 8 || bid == 9 { water_near = true; }
-                            } } }
-                            if water_near {
-                                let rod_slot = match inventory.get(36 + held) { Some(v) => *v, None => (-1, 0, 0, 0) };
-                                let rod_nbt = match inv_nbt.get(36 + held) { Some(v) => v.clone(), None => Vec::new() };
+                        let rod_slot = match inventory.get(36 + held) { Some(v) => *v, None => (-1, 0, 0, 0) };
+                        let rod_nbt = match inv_nbt.get(36 + held) { Some(v) => v.clone(), None => Vec::new() };
+                        match survival::reel(&world, eid) {
+                            None => {
                                 let luck = ench_level_of(rod_slot, &rod_nbt, 61);
                                 let lure = ench_level_of(rod_slot, &rod_nbt, 62);
-                                let mut rng = hash2i(eid, (px * 10.0) as i32, (pz * 10.0) as u64 ^ (xp_total as u64));
-                                let loot = bridge::gameplay::fishing_loot_live(luck, lure, &mut rng);
+                                survival::cast(&world, eid, pdim, (px, py, pz), pyaw, ppitch, luck, lure);
+                            }
+                            Some(None) => {}
+                            Some(Some(loot)) => {
                                 spawn_drop_meta(&world, loot.item_id, loot.item_meta, block_coord(px), block_coord(py) + 1, block_coord(pz), pdim);
                                 survival::xp_orbs(&world, pdim, px, py + 0.5, pz, loot.xp);
                                 {
@@ -24455,12 +24430,23 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                                 }
                                 if gamemode == 0 {
                                     if let Some(slot) = inventory.get_mut(36 + held) {
-                                        if ench_wear(slot, &rod_nbt, 1, false, rng) {
+                                        if ench_wear(slot, &rod_nbt, 1, false, loot.xp as u64 ^ eid as u64) {
                                             if let Some(n) = inv_nbt.get_mut(36 + held) { *n = Vec::new(); }
                                         }
                                     }
                                     let _ = send_packet(&tx, true, 0x30, &window_items_payload_nbt(&inventory, &inv_nbt));
                                 }
+                            }
+                        }
+                    } else if face == 255 && item == 381 {
+                        if pdim == 0 {
+                            survival::throw_eye(&world, (px, py, pz));
+                            if gamemode != 1 {
+                                if let Some(slot) = inventory.get_mut(36 + held) {
+                                    slot.1 = slot.1.saturating_sub(1);
+                                    if slot.1 == 0 { *slot = (-1, 0, 0, 0); }
+                                }
+                                let _ = send_packet(&tx, true, 0x30, &window_items_payload_nbt(&inventory, &inv_nbt));
                             }
                         }
                     } else if face == 255 && item == 374 {
@@ -27227,7 +27213,7 @@ fn main() {
         debug_started_tick: -1, published_port: -1,
         block_data: HashMap::new(), entity_data: HashMap::new(),
         banned_ips: Vec::new(), ban_ip_reasons: HashMap::new(),
-        mob_fire: HashMap::new(), shots: HashMap::new(), stuck_arrows: Vec::new(), leashes: HashMap::new(), primed_tnt: Vec::new(), sensors: HashMap::new(), day_sensors: HashSet::new(), day_scanned: false,
+        mob_fire: HashMap::new(), shots: HashMap::new(), stuck_arrows: Vec::new(), leashes: HashMap::new(), primed_tnt: Vec::new(), sensors: HashMap::new(), day_sensors: HashSet::new(), day_scanned: false, bobbers: Vec::new(), eyes: Vec::new(),
         orbs: Vec::new(), mob_frac: HashMap::new(),
         view_distance: 2,
         // v27 server.properties : defauts vanilla 1.8.9 des cles cablees
