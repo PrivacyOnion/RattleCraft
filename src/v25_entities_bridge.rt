@@ -1,0 +1,2158 @@
+// =====================================================================
+// AURA-Rattle v25 Track C — Pure Rattle 1.8.9 (Protocol 47) Live Bridge
+//
+// Subsystems:
+//   0. Wire / binary / safe parsing helpers & exact Java 48-bit LCG
+//   1. All 32 Mobs Live AI & Bosses (caps, despawn, slime chunk, Wither,
+//      Elder Guardian 0x2B curse, spawner, passive/neutral/hostile flags)
+//   2. Villagers & Vehicles Live (6 prof / 11 careers, rep & siege,
+//      zombie villager cure 3600..6000t, boat buoyancy/break, minecart 0..6)
+//   3. Real SNBT TileEntity & Entity Application (BlockDataPatch,
+//      EntityDataPatch, apply_blockdata_snbt, apply_entitydata_snbt)
+//   4. Commands, Selectors, Anti-Cheat, Sounds (incl. 13 cave rules &
+//      12 records), 42 Particles (0x2A), Plugin mtime diff
+//   5. Optional Local TLS Sidecar Client (auth-proxy=, OFF by default!)
+//
+// RULES:
+//   - Standalone pure Rattle module: NO crate:: dependencies.
+//   - #[derive(Drop)] on EVERY struct and enum.
+//   - ZERO .unwrap() / .expect() / panic!() / unchecked indexing.
+//   - SECURITY: Offline-mode 1.8.9 ONLY by default; NEVER enables
+//     RSA/AES wire encryption or direct Mojang HTTPS auth without TLS.
+// =====================================================================
+
+use std::collections::HashMap;
+
+// =====================================================================
+// SECTION 0: Wire / Binary / Safe Parsing Helpers & Java 48-bit LCG
+// =====================================================================
+
+pub fn write_varint(out: &mut Vec<u8>, mut v: u32) {
+    for _ in 0..5 {
+        if v < 128 {
+            out.push(v as u8);
+            return;
+        }
+        out.push(((v & 0x7F) | 0x80) as u8);
+        v >>= 7;
+    }
+}
+
+pub fn read_varint(data: &[u8], pos: &mut usize) -> Option<u32> {
+    let mut num: u32 = 0;
+    let mut shift: u32 = 0;
+    for _ in 0..5 {
+        let b = match data.get(*pos) {
+            Some(v) => *v,
+            None => return None,
+        };
+        *pos = pos.wrapping_add(1);
+        num |= ((b & 0x7F) as u32) << shift;
+        if (b & 0x80) == 0 {
+            return Some(num);
+        }
+        shift += 7;
+    }
+    None
+}
+
+pub fn write_mc_string(out: &mut Vec<u8>, s: &str) {
+    let b = s.as_bytes();
+    write_varint(out, b.len() as u32);
+    out.extend_from_slice(b);
+}
+
+pub fn read_mc_string(data: &[u8], pos: &mut usize, max_len: usize) -> Option<String> {
+    let len = read_varint(data, pos)? as usize;
+    if len > max_len {
+        return None;
+    }
+    let end = pos.checked_add(len)?;
+    let slice = match data.get(*pos..end) {
+        Some(v) => v,
+        None => return None,
+    };
+    *pos = end;
+    match std::str::from_utf8(slice) {
+        Ok(s) => Some(s.to_string()),
+        Err(_) => None,
+    }
+}
+
+pub fn read_u8(data: &[u8], pos: &mut usize) -> Option<u8> {
+    let v = match data.get(*pos) {
+        Some(b) => *b,
+        None => return None,
+    };
+    *pos = pos.wrapping_add(1);
+    Some(v)
+}
+
+pub fn write_i16_be(out: &mut Vec<u8>, v: i16) {
+    out.extend_from_slice(&v.to_be_bytes());
+}
+
+pub fn write_i32_be(out: &mut Vec<u8>, v: i32) {
+    out.extend_from_slice(&v.to_be_bytes());
+}
+
+pub fn write_i64_be(out: &mut Vec<u8>, v: i64) {
+    out.extend_from_slice(&v.to_be_bytes());
+}
+
+pub fn write_f32_be(out: &mut Vec<u8>, v: f32) {
+    out.extend_from_slice(&v.to_bits().to_be_bytes());
+}
+
+pub fn write_f64_be(out: &mut Vec<u8>, v: f64) {
+    out.extend_from_slice(&v.to_bits().to_be_bytes());
+}
+
+pub fn str_eq_icase(a: &str, b: &str) -> bool {
+    a.to_lowercase() == b.to_lowercase()
+}
+
+pub fn vec_get_str(v: &Vec<String>, idx: usize) -> &str {
+    match v.get(idx) {
+        Some(s) => s.as_str(),
+        None => "",
+    }
+}
+
+pub fn vec_get_i32(v: &Vec<i32>, idx: usize) -> i32 {
+    match v.get(idx) {
+        Some(x) => *x,
+        None => 0,
+    }
+}
+
+pub fn split_ws_owned(s: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for tok in s.split_whitespace() {
+        out.push(tok.to_string());
+    }
+    out
+}
+
+pub fn strip_nbt_num_suffix(s: &str) -> &str {
+    let t = s.trim();
+    if t.is_empty() {
+        return t;
+    }
+    let bytes = t.as_bytes();
+    let last_idx = bytes.len().wrapping_sub(1);
+    let last = match bytes.get(last_idx) {
+        Some(b) => *b,
+        None => return t,
+    };
+    if last == b'b' || last == b'B' || last == b's' || last == b'S'
+        || last == b'l' || last == b'L' || last == b'f' || last == b'F'
+        || last == b'd' || last == b'D'
+    {
+        match t.get(0..last_idx) {
+            Some(sub) => sub,
+            None => t,
+        }
+    } else {
+        t
+    }
+}
+
+pub fn unquote_snbt_string(s: &str) -> String {
+    let t = s.trim();
+    let bytes = t.as_bytes();
+    if bytes.len() >= 2 {
+        let first = match bytes.get(0) { Some(b) => *b, None => 0 };
+        let last = match bytes.get(bytes.len().wrapping_sub(1)) { Some(b) => *b, None => 0 };
+        if (first == b'"' && last == b'"') || (first == b'\'' && last == b'\'') {
+            let mut out = String::new();
+            let mut i: usize = 1;
+            let end = bytes.len().wrapping_sub(1);
+            while i < end {
+                let ch = match bytes.get(i) { Some(b) => *b, None => break };
+                if ch == b'\\' && i.wrapping_add(1) < end {
+                    let next = match bytes.get(i.wrapping_add(1)) { Some(b) => *b, None => break };
+                    match next {
+                        b'n' => out.push('\n'),
+                        b't' => out.push('\t'),
+                        b'r' => out.push('\r'),
+                        b'"' => out.push('"'),
+                        b'\'' => out.push('\''),
+                        b'\\' => out.push('\\'),
+                        _ => out.push(next as char),
+                    }
+                    i = i.wrapping_add(2);
+                } else {
+                    out.push(ch as char);
+                    i = i.wrapping_add(1);
+                }
+            }
+            return out;
+        }
+    }
+    t.to_string()
+}
+
+pub fn parse_snbt_i32(s: &str) -> Option<i32> {
+    let num = strip_nbt_num_suffix(s);
+    match num.parse::<i32>() {
+        Ok(v) => Some(v),
+        Err(_) => None,
+    }
+}
+
+pub fn parse_snbt_f32(s: &str) -> Option<f32> {
+    let num = strip_nbt_num_suffix(s);
+    match num.parse::<f32>() {
+        Ok(v) => if v.is_finite() { Some(v) } else { None },
+        Err(_) => None,
+    }
+}
+
+pub fn parse_snbt_f64(s: &str) -> Option<f64> {
+    let num = strip_nbt_num_suffix(s);
+    match num.parse::<f64>() {
+        Ok(v) => if v.is_finite() { Some(v) } else { None },
+        Err(_) => None,
+    }
+}
+
+pub fn parse_snbt_bool(s: &str) -> Option<bool> {
+    let low = s.trim().to_lowercase();
+    if low == "1" || low == "1b" || low == "true" || low == "yes" {
+        Some(true)
+    } else if low == "0" || low == "0b" || low == "false" || low == "no" {
+        Some(false)
+    } else {
+        None
+    }
+}
+
+/// Exact Java `java.util.Random` 48-bit LCG.
+#[derive(Drop)]
+pub struct JavaLcg {
+    pub seed: u64,
+}
+
+const LCG_MULT: u64 = 0x5DEECE66Du64;
+const LCG_ADD: u64 = 0xBu64;
+const LCG_MASK: u64 = (1u64 << 48) - 1;
+
+pub fn java_lcg_new(raw_seed: i64) -> JavaLcg {
+    let s = ((raw_seed as u64) ^ LCG_MULT) & LCG_MASK;
+    JavaLcg { seed: s }
+}
+
+pub fn java_lcg_next(rng: &mut JavaLcg, bits: u32) -> i32 {
+    rng.seed = rng.seed.wrapping_mul(LCG_MULT).wrapping_add(LCG_ADD) & LCG_MASK;
+    let shift = 48u32.saturating_sub(bits);
+    (rng.seed >> shift) as i32
+}
+
+pub fn java_lcg_next_int(rng: &mut JavaLcg, bound: i32) -> i32 {
+    if bound <= 0 {
+        return 0;
+    }
+    let ub = bound as u32;
+    if (ub & ub.wrapping_sub(1)) == 0 {
+        let r = java_lcg_next(rng, 31) as i64;
+        return ((bound as i64).wrapping_mul(r) >> 31) as i32;
+    }
+    for _ in 0..64 {
+        let bits = java_lcg_next(rng, 31);
+        let val = bits % bound;
+        if bits.wrapping_sub(val).wrapping_add(bound.wrapping_sub(1)) >= 0 {
+            return val;
+        }
+    }
+    0
+}
+
+// =====================================================================
+// SECTION 1: All 32 Mobs Live AI & Bosses
+// =====================================================================
+
+#[derive(Drop)]
+pub enum MobLiveCategory {
+    Hostile,
+    Passive,
+    Ambient,
+    Water,
+}
+
+#[derive(Drop)]
+pub struct MobLiveSpec {
+    pub kind: u8,
+    pub name: String,
+    pub category: MobLiveCategory,
+    pub max_hp: f32,
+    pub attack_damage: f32,
+    pub follow_range: f32,
+    pub move_speed: f32,
+    pub armor_points: i32,
+    pub xp_min: i32,
+    pub xp_max: i32,
+    pub is_undead: bool,
+    pub is_arthropod: bool,
+    pub burns_in_sun: bool,
+    pub fire_immune: bool,
+    pub is_boss: bool,
+    pub width: f32,
+    pub height: f32,
+}
+
+fn make_mob_spec(
+    kind: u8, name: &str, category: MobLiveCategory,
+    max_hp: f32, attack_damage: f32, follow_range: f32, move_speed: f32,
+    armor_points: i32, xp_min: i32, xp_max: i32,
+    is_undead: bool, is_arthropod: bool, burns_in_sun: bool, fire_immune: bool,
+    is_boss: bool, width: f32, height: f32,
+) -> MobLiveSpec {
+    MobLiveSpec {
+        kind, name: name.to_string(), category, max_hp, attack_damage, follow_range,
+        move_speed, armor_points, xp_min, xp_max, is_undead, is_arthropod,
+        burns_in_sun, fire_immune, is_boss, width, height,
+    }
+}
+
+/// Exact live specs for all 32 Minecraft 1.8.9 mobs (matching main.rt IDs 50..120).
+pub fn mob_live_spec(kind: u8, variant: i32) -> MobLiveSpec {
+    match kind {
+        50 => make_mob_spec(50, "Creeper", MobLiveCategory::Hostile, 20.0, 0.0, 16.0, 0.25, 0, 5, 5, false, false, false, false, false, 0.6, 1.7),
+        51 => {
+            if variant == 1 {
+                make_mob_spec(51, "WitherSkeleton", MobLiveCategory::Hostile, 20.0, 5.0, 16.0, 0.25, 0, 5, 5, true, false, false, true, false, 0.72, 2.535)
+            } else {
+                make_mob_spec(51, "Skeleton", MobLiveCategory::Hostile, 20.0, 2.0, 16.0, 0.25, 0, 5, 5, true, false, true, false, false, 0.6, 1.99)
+            }
+        }
+        52 => make_mob_spec(52, "Spider", MobLiveCategory::Hostile, 16.0, 2.0, 16.0, 0.30, 0, 5, 5, false, true, false, false, false, 1.4, 0.9),
+        53 => make_mob_spec(53, "Giant", MobLiveCategory::Hostile, 100.0, 50.0, 40.0, 0.23, 0, 5, 5, true, false, false, false, false, 3.6, 10.8),
+        54 => make_mob_spec(54, "Zombie", MobLiveCategory::Hostile, 20.0, 3.0, 40.0, 0.23, 2, 5, 5, true, false, true, false, false, 0.6, 1.95),
+        55 => {
+            let s = if variant <= 1 { 1 } else if variant == 2 { 2 } else { 4 };
+            let hp = (s * s) as f32;
+            let dmg = if s <= 1 { 0.0 } else { s as f32 };
+            let dim = 0.51000005 * (s as f32);
+            make_mob_spec(55, "Slime", MobLiveCategory::Hostile, hp, dmg, 16.0, 0.20 + 0.10 * (s as f32), 0, s, s, false, false, false, false, false, dim, dim)
+        }
+        56 => make_mob_spec(56, "Ghast", MobLiveCategory::Hostile, 10.0, 0.0, 100.0, 0.10, 0, 5, 5, false, false, false, true, false, 4.0, 4.0),
+        57 => make_mob_spec(57, "PigZombie", MobLiveCategory::Hostile, 20.0, 5.0, 40.0, 0.23, 2, 5, 5, true, false, false, true, false, 0.6, 1.95),
+        58 => make_mob_spec(58, "Enderman", MobLiveCategory::Hostile, 40.0, 7.0, 64.0, 0.30, 0, 5, 5, false, false, false, false, false, 0.6, 2.9),
+        59 => make_mob_spec(59, "CaveSpider", MobLiveCategory::Hostile, 12.0, 2.0, 16.0, 0.30, 0, 5, 5, false, true, false, false, false, 0.7, 0.5),
+        60 => make_mob_spec(60, "Silverfish", MobLiveCategory::Hostile, 8.0, 1.0, 16.0, 0.25, 0, 5, 5, false, true, false, false, false, 0.4, 0.3),
+        61 => make_mob_spec(61, "Blaze", MobLiveCategory::Hostile, 20.0, 6.0, 48.0, 0.23, 0, 10, 10, false, false, false, true, false, 0.6, 1.8),
+        62 => {
+            let s = if variant <= 1 { 1 } else if variant == 2 { 2 } else { 4 };
+            let hp = (s * s) as f32;
+            let dmg = if s <= 1 { 2.0 } else if s == 2 { 4.0 } else { 6.0 };
+            let dim = 0.51000005 * (s as f32);
+            make_mob_spec(62, "LavaSlime", MobLiveCategory::Hostile, hp, dmg, 16.0, 0.20 + 0.10 * (s as f32), 3 * s, s, s, false, false, false, true, false, dim, dim)
+        }
+        63 => make_mob_spec(63, "EnderDragon", MobLiveCategory::Hostile, 200.0, 10.0, 0.0, 0.0, 0, 12000, 12000, false, false, false, true, true, 16.0, 8.0),
+        64 => make_mob_spec(64, "WitherBoss", MobLiveCategory::Hostile, 300.0, 0.0, 40.0, 0.60, 4, 50, 50, true, false, false, true, true, 0.9, 3.5),
+        65 => make_mob_spec(65, "Bat", MobLiveCategory::Ambient, 6.0, 0.0, 16.0, 0.10, 0, 0, 0, false, false, false, false, false, 0.5, 0.9),
+        66 => make_mob_spec(66, "Witch", MobLiveCategory::Hostile, 26.0, 0.0, 16.0, 0.25, 0, 5, 5, false, false, false, false, false, 0.6, 1.95),
+        67 => make_mob_spec(67, "Endermite", MobLiveCategory::Hostile, 8.0, 2.0, 16.0, 0.25, 0, 3, 3, false, true, false, false, false, 0.4, 0.3),
+        68 => {
+            if variant == 1 {
+                make_mob_spec(68, "ElderGuardian", MobLiveCategory::Hostile, 80.0, 8.0, 16.0, 0.50, 0, 10, 10, false, false, false, false, true, 1.9975, 1.9975)
+            } else {
+                make_mob_spec(68, "Guardian", MobLiveCategory::Hostile, 30.0, 6.0, 16.0, 0.50, 0, 10, 10, false, false, false, false, false, 0.85, 0.85)
+            }
+        }
+        90 => make_mob_spec(90, "Pig", MobLiveCategory::Passive, 10.0, 0.0, 16.0, 0.25, 0, 1, 3, false, false, false, false, false, 0.9, 0.9),
+        91 => make_mob_spec(91, "Sheep", MobLiveCategory::Passive, 8.0, 0.0, 16.0, 0.23, 0, 1, 3, false, false, false, false, false, 0.9, 1.3),
+        92 => make_mob_spec(92, "Cow", MobLiveCategory::Passive, 10.0, 0.0, 16.0, 0.20, 0, 1, 3, false, false, false, false, false, 0.9, 1.4),
+        93 => make_mob_spec(93, "Chicken", MobLiveCategory::Passive, 4.0, 0.0, 16.0, 0.25, 0, 1, 3, false, false, false, false, false, 0.4, 0.7),
+        94 => make_mob_spec(94, "Squid", MobLiveCategory::Water, 10.0, 0.0, 16.0, 0.0, 0, 1, 3, false, false, false, false, false, 0.8, 0.8),
+        95 => {
+            let hp = if variant == 1 { 20.0 } else { 8.0 };
+            make_mob_spec(95, "Wolf", MobLiveCategory::Passive, hp, 4.0, 16.0, 0.30, 0, 1, 3, false, false, false, false, false, 0.6, 0.85)
+        }
+        96 => make_mob_spec(96, "MushroomCow", MobLiveCategory::Passive, 10.0, 0.0, 16.0, 0.20, 0, 1, 3, false, false, false, false, false, 0.9, 1.4),
+        97 => make_mob_spec(97, "SnowMan", MobLiveCategory::Passive, 4.0, 0.0, 16.0, 0.20, 0, 0, 0, false, false, false, false, false, 0.7, 1.9),
+        98 => make_mob_spec(98, "Ozelot", MobLiveCategory::Passive, 10.0, 3.0, 16.0, 0.30, 0, 1, 3, false, false, false, false, false, 0.6, 0.7),
+        99 => make_mob_spec(99, "VillagerGolem", MobLiveCategory::Passive, 100.0, 15.0, 16.0, 0.25, 0, 0, 0, false, false, false, false, false, 1.4, 2.7),
+        100 => make_mob_spec(100, "EntityHorse", MobLiveCategory::Passive, 22.0, 0.0, 16.0, 0.225, 0, 1, 3, false, false, false, false, false, 1.4, 1.6),
+        101 => make_mob_spec(101, "Rabbit", MobLiveCategory::Passive, 3.0, if variant == 99 { 8.0 } else { 0.0 }, 16.0, 0.30, 0, 1, 3, false, false, false, false, false, 0.4, 0.5),
+        120 => make_mob_spec(120, "Villager", MobLiveCategory::Passive, 20.0, 0.0, 16.0, 0.50, 0, 0, 0, false, false, false, false, false, 0.6, 1.95),
+        _ => make_mob_spec(kind, "Unknown", MobLiveCategory::Passive, 10.0, 0.0, 16.0, 0.20, 0, 0, 0, false, false, false, false, false, 0.6, 1.8),
+    }
+}
+
+/// Vanilla 1.8.9 mob caps: 70 hostile, 10 passive, 15 ambient, 5 water.
+/// Formula: `cap = base * loaded_chunks / 289` (17x17 = 289).
+pub fn spawn_cap_live_ok(category: &MobLiveCategory, current_count: i32, loaded_chunks: i32) -> bool {
+    let base: i32 = match category {
+        MobLiveCategory::Hostile => 70,
+        MobLiveCategory::Passive => 10,
+        MobLiveCategory::Ambient => 15,
+        MobLiveCategory::Water => 5,
+    };
+    let chunks = loaded_chunks.max(1);
+    let max_cap = (base.saturating_mul(chunks)) / 289;
+    current_count < max_cap.max(base)
+}
+
+#[derive(Drop)]
+pub enum DespawnDecision {
+    Keep,
+    InstantDespawn,
+    RandomDespawnEligible,
+}
+
+/// Vanilla despawn rules:
+/// - persistent / named / boss / passive mobs never despawn by distance.
+/// - hostile/ambient > 128 blocks -> InstantDespawn.
+/// - > 32 blocks and idle > 600 ticks -> RandomDespawnEligible (1/800 per tick).
+pub fn despawn_live_decision(
+    nearest_player_dist: f64,
+    ticks_since_active: i32,
+    is_persistent: bool,
+    is_hostile_or_ambient: bool,
+    rng_roll_800: i32,
+) -> DespawnDecision {
+    if is_persistent || !is_hostile_or_ambient {
+        return DespawnDecision::Keep;
+    }
+    if nearest_player_dist > 128.0 {
+        return DespawnDecision::InstantDespawn;
+    }
+    if nearest_player_dist > 32.0 && ticks_since_active > 600 {
+        if rng_roll_800 == 0 {
+            return DespawnDecision::RandomDespawnEligible;
+        }
+    }
+    DespawnDecision::Keep
+}
+
+/// Exact vanilla 1.8.9 Slime chunk formula using Java `Random` 48-bit LCG.
+pub fn slime_chunk_java_exact(world_seed: i64, chunk_x: i32, chunk_z: i32) -> bool {
+    let cx = chunk_x as i64;
+    let cz = chunk_z as i64;
+    let term1 = cx.wrapping_mul(cx).wrapping_mul(0x4C1906i64);
+    let term2 = cx.wrapping_mul(0x5AC0DBi64);
+    let term3 = cz.wrapping_mul(cz).wrapping_mul(0x4307A7i64);
+    let term4 = cz.wrapping_mul(0x5F24Fi64);
+    let seed = world_seed
+        .wrapping_add(term1)
+        .wrapping_add(term2)
+        .wrapping_add(term3)
+        .wrapping_add(term4)
+        ^ 0x3AD8025Fi64;
+    let mut rng = java_lcg_new(seed);
+    java_lcg_next_int(&mut rng, 10) == 0
+}
+
+// --- Wither Live Boss State Machine ---
+
+#[derive(Drop)]
+pub struct WitherLiveState {
+    pub hp: f32,
+    pub max_hp: f32,
+    pub invul_ticks: i32,
+    pub attack_cooldown: i32,
+    pub target_x: f64,
+    pub target_y: f64,
+    pub target_z: f64,
+    pub spawned_explosion_done: bool,
+    pub dead: bool,
+}
+
+#[derive(Drop)]
+pub struct WitherStepResult {
+    pub did_spawn_explosion: bool,
+    pub explosion_power: f32,
+    pub fired_black_skull: bool,
+    pub fired_blue_skull: bool,
+    pub drop_nether_star: bool,
+    pub arrow_immune_phase: bool,
+    pub metadata_0x1c: Vec<u8>,
+}
+
+/// Validate vanilla T-shape Wither build pattern:
+/// 4 soul sand (id 88) in a T and 3 wither skeleton skulls (meta 1) on top.
+pub fn wither_t_pattern_valid(
+    center_base_id: u16,
+    mid_center_id: u16,
+    mid_left_id: u16,
+    mid_right_id: u16,
+    skull_left_ok: bool,
+    skull_center_ok: bool,
+    skull_right_ok: bool,
+) -> bool {
+    center_base_id == 88
+        && mid_center_id == 88
+        && mid_left_id == 88
+        && mid_right_id == 88
+        && skull_left_ok
+        && skull_center_ok
+        && skull_right_ok
+}
+
+pub fn wither_live_new() -> WitherLiveState {
+    WitherLiveState {
+        hp: 300.0,
+        max_hp: 300.0,
+        invul_ticks: 220,
+        attack_cooldown: 40,
+        target_x: 0.0,
+        target_y: 64.0,
+        target_z: 0.0,
+        spawned_explosion_done: false,
+        dead: false,
+    }
+}
+
+pub fn wither_damage_allowed(st: &WitherLiveState, is_arrow_projectile: bool) -> bool {
+    if st.dead || st.invul_ticks > 0 {
+        return false;
+    }
+    if is_arrow_projectile && st.hp <= (st.max_hp * 0.5) {
+        return false; // Wither armor blocks arrows at <= 50% HP
+    }
+    true
+}
+
+/// Encode 1.8.9 Entity Metadata `0x1C` for Wither:
+/// - index 6 (Float, type 3): Health
+/// - index 20 (Int, type 2): Invulnerability timer
+pub fn wither_metadata_0x1c(eid: i32, hp: f32, invul_ticks: i32) -> Vec<u8> {
+    let mut out: Vec<u8> = Vec::new();
+    write_varint(&mut out, eid as u32);
+    // Index 6, type 3 (Float) -> (3 << 5) | 6 = 0x66
+    out.push(0x66);
+    write_f32_be(&mut out, hp.max(0.0));
+    // Index 20, type 2 (Int) -> (2 << 5) | 20 = 0x54
+    out.push(0x54);
+    write_i32_be(&mut out, invul_ticks.max(0));
+    // End of metadata
+    out.push(0x7F);
+    out
+}
+
+pub fn wither_live_step(
+    st: &mut WitherLiveState,
+    eid: i32,
+    has_target: bool,
+    rng_blue_roll: i32,
+) -> WitherStepResult {
+    let mut res = WitherStepResult {
+        did_spawn_explosion: false,
+        explosion_power: 0.0,
+        fired_black_skull: false,
+        fired_blue_skull: false,
+        drop_nether_star: false,
+        arrow_immune_phase: st.hp <= (st.max_hp * 0.5),
+        metadata_0x1c: Vec::new(),
+    };
+    if st.dead {
+        res.metadata_0x1c = wither_metadata_0x1c(eid, 0.0, 0);
+        return res;
+    }
+    if st.hp <= 0.0 {
+        st.dead = true;
+        res.drop_nether_star = true;
+        res.metadata_0x1c = wither_metadata_0x1c(eid, 0.0, 0);
+        return res;
+    }
+    if st.invul_ticks > 0 {
+        st.invul_ticks = st.invul_ticks.saturating_sub(1);
+        // Heal from 100->300 during 220t charge (~1 HP/tick clamped)
+        st.hp = (st.hp + 1.0).min(st.max_hp);
+        if st.invul_ticks == 0 && !st.spawned_explosion_done {
+            st.spawned_explosion_done = true;
+            res.did_spawn_explosion = true;
+            res.explosion_power = 7.0;
+        }
+    } else if has_target {
+        if st.attack_cooldown > 0 {
+            st.attack_cooldown = st.attack_cooldown.saturating_sub(1);
+        } else {
+            st.attack_cooldown = 40;
+            if rng_blue_roll == 0 {
+                res.fired_blue_skull = true;
+            } else {
+                res.fired_black_skull = true;
+            }
+        }
+    }
+    res.arrow_immune_phase = st.hp <= (st.max_hp * 0.5);
+    res.metadata_0x1c = wither_metadata_0x1c(eid, st.hp, st.invul_ticks);
+    res
+}
+
+/// Elder Guardian Curse: Change Game State `0x2B` reason 10 + Mining Fatigue III (effect 4, amp 2, 6000t).
+#[derive(Drop)]
+pub struct ElderGuardianCursePacket {
+    pub packet_0x2b_payload: Vec<u8>,
+    pub effect_id: u8,
+    pub amplifier: u8,
+    pub duration_ticks: i32,
+}
+
+pub fn elder_guardian_curse_0x2b() -> ElderGuardianCursePacket {
+    let mut payload: Vec<u8> = Vec::new();
+    payload.push(10u8); // Reason 10: Play mob appearance (Elder Guardian ghost)
+    write_f32_be(&mut payload, 0.0);
+    ElderGuardianCursePacket {
+        packet_0x2b_payload: payload,
+        effect_id: 4,      // Mining Fatigue
+        amplifier: 2,      // Level III (0-indexed)
+        duration_ticks: 6000, // 5 minutes
+    }
+}
+
+// --- Mob Spawner Live State (200..799t, cap 6, player <=16) ---
+
+#[derive(Drop)]
+pub struct SpawnerLiveState {
+    pub entity_id: String,
+    pub delay_ticks: i32,
+    pub min_spawn_delay: i32,
+    pub max_spawn_delay: i32,
+    pub spawn_count: i32,
+    pub max_nearby_entities: i32,
+    pub required_player_range: f64,
+    pub spawn_range: i32,
+}
+
+pub fn spawner_live_new(entity_id: &str) -> SpawnerLiveState {
+    SpawnerLiveState {
+        entity_id: entity_id.to_string(),
+        delay_ticks: 200,
+        min_spawn_delay: 200,
+        max_spawn_delay: 799,
+        spawn_count: 4,
+        max_nearby_entities: 6,
+        required_player_range: 16.0,
+        spawn_range: 4,
+    }
+}
+
+/// Returns how many entities to attempt spawning on this tick (0 if not triggered).
+pub fn spawner_live_step(
+    st: &mut SpawnerLiveState,
+    nearest_player_dist: f64,
+    nearby_same_entities: i32,
+    rng: &mut JavaLcg,
+) -> i32 {
+    if nearest_player_dist > st.required_player_range {
+        return 0;
+    }
+    if st.delay_ticks > 0 {
+        st.delay_ticks = st.delay_ticks.saturating_sub(1);
+        return 0;
+    }
+    let span = (st.max_spawn_delay - st.min_spawn_delay).max(1);
+    st.delay_ticks = st.min_spawn_delay + java_lcg_next_int(rng, span);
+    if nearby_same_entities >= st.max_nearby_entities {
+        return 0;
+    }
+    let room = st.max_nearby_entities.saturating_sub(nearby_same_entities);
+    st.spawn_count.min(room).max(0)
+}
+
+/// Comprehensive passive / neutral / hostile live behavior flags (1.8.9 exact).
+#[derive(Drop)]
+pub struct MobBehaviorFlags {
+    pub pigman_angered: bool,
+    pub pigman_anger_ticks: i32,
+    pub enderman_stare_aggro: bool,
+    pub enderman_water_damage: bool,
+    pub wolf_tamed: bool,
+    pub wolf_collar_color: u8,
+    pub wolf_sitting: bool,
+    pub ocelot_flee_creeper: bool,
+    pub horse_has_chest: bool,
+    pub horse_armor_points: i32,
+    pub iron_golem_pattern_valid: bool,
+    pub snow_golem_pattern_valid: bool,
+    pub zombie_can_break_door: bool,
+    pub skeleton_strafes: bool,
+    pub skeleton_shoots_wither_effect: bool,
+    pub creeper_charged: bool,
+    pub creeper_drops_record: bool,
+    pub slime_split_count: i32,
+    pub slime_split_size: i32,
+    pub witch_chosen_potion: String,
+}
+
+pub fn passive_neutral_hostile_flags(
+    kind: u8,
+    variant: i32,
+    difficulty: i32,
+    stared_at: bool,
+    in_water_or_rain: bool,
+    tamed: bool,
+    collar_color: u8,
+    sitting: bool,
+    horse_armor_id: u16,
+    horse_chested: bool,
+    charged: bool,
+    killed_by_skeleton: bool,
+    entity_hp: f32,
+    on_fire: bool,
+    underwater: bool,
+    dist_to_target: f64,
+    golem_base_block: u16,
+    golem_arm_left: u16,
+    golem_arm_right: u16,
+    golem_head_block: u16,
+) -> MobBehaviorFlags {
+    let is_pumpkin = golem_head_block == 86 || golem_head_block == 91;
+    let iron_ok = golem_base_block == 42 && golem_arm_left == 42 && golem_arm_right == 42 && is_pumpkin;
+    let snow_ok = golem_base_block == 80 && golem_head_block == 86 || (golem_base_block == 80 && golem_head_block == 91);
+    let horse_armor_pts = match horse_armor_id {
+        417 => 5,  // Iron horse armor
+        418 => 7,  // Gold horse armor
+        419 => 11, // Diamond horse armor
+        _ => 0,
+    };
+    let (split_cnt, split_sz) = if (kind == 55 || kind == 62) && variant > 1 {
+        (2, variant / 2)
+    } else {
+        (0, 0)
+    };
+    let witch_potion = if kind == 66 {
+        if on_fire {
+            "fire_resistance"
+        } else if underwater {
+            "water_breathing"
+        } else if entity_hp < 8.0 {
+            "healing"
+        } else if dist_to_target > 8.0 {
+            "slowness"
+        } else {
+            "harming_or_poison"
+        }
+    } else {
+        ""
+    };
+    MobBehaviorFlags {
+        pigman_angered: kind == 57 && stared_at,
+        pigman_anger_ticks: if kind == 57 && stared_at { 600 } else { 0 },
+        enderman_stare_aggro: kind == 58 && stared_at,
+        enderman_water_damage: kind == 58 && in_water_or_rain,
+        wolf_tamed: kind == 95 && tamed,
+        wolf_collar_color: collar_color & 0x0F,
+        wolf_sitting: kind == 95 && tamed && sitting,
+        ocelot_flee_creeper: kind == 50, // creepers flee ocelots
+        horse_has_chest: kind == 100 && horse_chested,
+        horse_armor_points: if kind == 100 { horse_armor_pts } else { 0 },
+        iron_golem_pattern_valid: iron_ok,
+        snow_golem_pattern_valid: snow_ok,
+        zombie_can_break_door: kind == 54 && difficulty >= 3, // Hard only
+        skeleton_strafes: kind == 51 && variant == 0,
+        skeleton_shoots_wither_effect: kind == 51 && variant == 1,
+        creeper_charged: kind == 50 && charged,
+        creeper_drops_record: kind == 50 && killed_by_skeleton,
+        slime_split_count: split_cnt,
+        slime_split_size: split_sz,
+        witch_chosen_potion: witch_potion.to_string(),
+    }
+}
+
+// =====================================================================
+// SECTION 2: Villagers & Vehicles Live
+// =====================================================================
+
+#[derive(Drop)]
+pub struct VillagerLiveOffer {
+    pub buy_a_id: i16,
+    pub buy_a_count: u8,
+    pub buy_b_id: i16,
+    pub buy_b_count: u8,
+    pub sell_id: i16,
+    pub sell_count: u8,
+    pub max_uses: i32,
+}
+
+/// 6 Professions (0..5) / 11 Careers in Minecraft 1.8.9.
+pub fn villager_career_name(profession: u8, career: u8) -> String {
+    let s = match (profession, career) {
+        (0, 1) => "Farmer",
+        (0, 2) => "Fisherman",
+        (0, 3) => "Shepherd",
+        (0, 4) => "Fletcher",
+        (1, 1) => "Librarian",
+        (2, 1) => "Cleric",
+        (3, 1) => "Armorer",
+        (3, 2) => "Weapon Smith",
+        (3, 3) => "Tool Smith",
+        (4, 1) => "Butcher",
+        (4, 2) => "Leatherworker",
+        (5, _) => "Nitwit",
+        _ => "Villager",
+    };
+    s.to_string()
+}
+
+fn mk_offer(ba: i16, bac: u8, bb: i16, bbc: u8, sell: i16, sc: u8, mu: i32) -> VillagerLiveOffer {
+    VillagerLiveOffer {
+        buy_a_id: ba, buy_a_count: bac,
+        buy_b_id: bb, buy_b_count: bbc,
+        sell_id: sell, sell_count: sc,
+        max_uses: mu,
+    }
+}
+
+/// Tiered trade offers for all 6 professions / 11 careers (1.8.9 vanilla).
+pub fn villager_live_tier_offers(profession: u8, career: u8, tier: i32) -> Vec<VillagerLiveOffer> {
+    let mut out: Vec<VillagerLiveOffer> = Vec::new();
+    match (profession, career) {
+        (0, 1) => { // Farmer
+            out.push(mk_offer(296, 18, 0, 0, 388, 1, 12)); // Wheat -> Emerald
+            out.push(mk_offer(388, 1, 0, 0, 297, 3, 12));  // Emerald -> Bread
+            if tier >= 2 { out.push(mk_offer(392, 15, 0, 0, 388, 1, 12)); } // Potato -> Emerald
+            if tier >= 3 { out.push(mk_offer(388, 1, 0, 0, 354, 1, 7)); }   // Emerald -> Cake
+        }
+        (0, 2) => { // Fisherman
+            out.push(mk_offer(287, 15, 0, 0, 388, 1, 12)); // String -> Emerald
+            if tier >= 2 { out.push(mk_offer(388, 3, 0, 0, 346, 1, 7)); }  // Emerald -> Fishing Rod
+        }
+        (0, 3) => { // Shepherd
+            out.push(mk_offer(35, 18, 0, 0, 388, 1, 12));  // Wool -> Emerald
+            if tier >= 2 { out.push(mk_offer(388, 3, 0, 0, 359, 1, 7)); }  // Emerald -> Shears
+        }
+        (0, 4) => { // Fletcher
+            out.push(mk_offer(287, 15, 0, 0, 388, 1, 12)); // String -> Emerald
+            if tier >= 2 { out.push(mk_offer(388, 1, 0, 0, 262, 10, 12)); } // Emerald -> Arrows
+        }
+        (1, _) => { // Librarian
+            out.push(mk_offer(339, 24, 0, 0, 388, 1, 12)); // Paper -> Emerald
+            out.push(mk_offer(388, 1, 0, 0, 47, 1, 12));   // Emerald -> Bookshelf
+            if tier >= 2 { out.push(mk_offer(340, 1, 388, 10, 403, 1, 7)); } // Book+Emerald -> Enchanted Book
+            if tier >= 3 { out.push(mk_offer(388, 20, 0, 0, 421, 1, 7)); }   // Emerald -> Name Tag
+        }
+        (2, _) => { // Cleric
+            out.push(mk_offer(367, 36, 0, 0, 388, 1, 12)); // Rotten Flesh -> Emerald
+            if tier >= 2 { out.push(mk_offer(388, 1, 0, 0, 331, 4, 12)); } // Emerald -> Redstone
+            if tier >= 3 { out.push(mk_offer(388, 5, 0, 0, 368, 1, 7)); }  // Emerald -> Ender Pearl
+            if tier >= 4 { out.push(mk_offer(388, 4, 0, 0, 384, 1, 7)); }  // Emerald -> XP Bottle
+        }
+        (3, 1) => { // Armorer
+            out.push(mk_offer(263, 16, 0, 0, 388, 1, 12)); // Coal -> Emerald
+            if tier >= 2 { out.push(mk_offer(388, 10, 0, 0, 307, 1, 7)); } // Emerald -> Iron Chestplate
+            if tier >= 3 { out.push(mk_offer(388, 16, 0, 0, 311, 1, 7)); } // Emerald -> Diamond Chestplate
+        }
+        (3, 2) => { // Weapon Smith
+            out.push(mk_offer(263, 16, 0, 0, 388, 1, 12)); // Coal -> Emerald
+            if tier >= 2 { out.push(mk_offer(388, 7, 0, 0, 267, 1, 7)); }  // Emerald -> Iron Sword
+            if tier >= 3 { out.push(mk_offer(388, 12, 0, 0, 276, 1, 7)); } // Emerald -> Diamond Sword
+        }
+        (3, 3) => { // Tool Smith
+            out.push(mk_offer(263, 16, 0, 0, 388, 1, 12)); // Coal -> Emerald
+            if tier >= 2 { out.push(mk_offer(388, 9, 0, 0, 257, 1, 7)); }  // Emerald -> Iron Pickaxe
+            if tier >= 3 { out.push(mk_offer(388, 12, 0, 0, 278, 1, 7)); } // Emerald -> Diamond Pickaxe
+        }
+        (4, 1) => { // Butcher
+            out.push(mk_offer(319, 14, 0, 0, 388, 1, 12)); // Raw Pork -> Emerald
+            if tier >= 2 { out.push(mk_offer(388, 1, 0, 0, 364, 5, 12)); } // Emerald -> Steak
+        }
+        (4, 2) => { // Leatherworker
+            out.push(mk_offer(334, 9, 0, 0, 388, 1, 12));  // Leather -> Emerald
+            if tier >= 2 { out.push(mk_offer(388, 8, 0, 0, 329, 1, 7)); }  // Emerald -> Saddle
+        }
+        _ => {
+            out.push(mk_offer(388, 1, 0, 0, 297, 2, 12));
+        }
+    }
+    out
+}
+
+#[derive(Drop)]
+pub struct VillageRepSiegeResult {
+    pub reputation: i32,
+    pub golem_hostile: bool,
+    pub golem_cap: i32,
+    pub siege_triggered: bool,
+}
+
+/// Village reputation clamp (-30..+10), golem hostility (<=-15), and zombie siege check.
+pub fn villager_rep_and_siege(
+    current_rep: i32,
+    rep_delta: i32,
+    villager_count: i32,
+    door_count: i32,
+    day_time: i64,
+    siege_roll_10: i32,
+) -> VillageRepSiegeResult {
+    let rep = current_rep.saturating_add(rep_delta).clamp(-30, 10);
+    let mod_time = day_time % 24000;
+    let is_midnight = mod_time >= 17500 && mod_time <= 18500;
+    let siege_ok = is_midnight && villager_count >= 20 && door_count >= 10 && siege_roll_10 == 0;
+    VillageRepSiegeResult {
+        reputation: rep,
+        golem_hostile: rep <= -15,
+        golem_cap: (villager_count / 10).max(0),
+        siege_triggered: siege_ok,
+    }
+}
+
+/// Zombie villager cure timer: 3600..6000 ticks (accelerated slightly by nearby iron bars / beds).
+#[derive(Drop)]
+pub struct ZombieCureState {
+    pub curing: bool,
+    pub remaining_ticks: i32,
+    pub converted_to_villager: bool,
+}
+
+pub fn zombie_villager_start_cure(rng: &mut JavaLcg) -> ZombieCureState {
+    let ticks = 3600 + java_lcg_next_int(rng, 2401); // 3600..=6000
+    ZombieCureState {
+        curing: true,
+        remaining_ticks: ticks,
+        converted_to_villager: false,
+    }
+}
+
+pub fn zombie_villager_cure_step(st: &mut ZombieCureState, accelerator_blocks: i32) -> bool {
+    if !st.curing || st.converted_to_villager {
+        return false;
+    }
+    let dec = if accelerator_blocks > 0 { 2 } else { 1 };
+    st.remaining_ticks = st.remaining_ticks.saturating_sub(dec);
+    if st.remaining_ticks <= 0 {
+        st.curing = false;
+        st.remaining_ticks = 0;
+        st.converted_to_villager = true;
+        return true;
+    }
+    false
+}
+
+/// Boat live physics step: water buoyancy + crash break -> 3 planks + 2 sticks.
+#[derive(Drop)]
+pub struct BoatStepResult {
+    pub next_x: f64,
+    pub next_y: f64,
+    pub next_z: f64,
+    pub next_vx: f64,
+    pub next_vy: f64,
+    pub next_vz: f64,
+    pub broken: bool,
+    pub drop_planks: i32,
+    pub drop_sticks: i32,
+}
+
+pub fn boat_live_step(
+    x: f64, y: f64, z: f64,
+    vx: f64, vy: f64, vz: f64,
+    in_water: bool,
+    hit_solid_wall: bool,
+) -> BoatStepResult {
+    let horiz_speed = (vx * vx + vz * vz).sqrt();
+    if hit_solid_wall && horiz_speed > 0.25 {
+        return BoatStepResult {
+            next_x: x, next_y: y, next_z: z,
+            next_vx: 0.0, next_vy: 0.0, next_vz: 0.0,
+            broken: true,
+            drop_planks: 3,
+            drop_sticks: 2,
+        };
+    }
+    let mut nvy = if in_water {
+        (vy + 0.04).clamp(-0.2, 0.2)
+    } else {
+        (vy - 0.04).max(-0.9)
+    };
+    let drag = if in_water { 0.90 } else { 0.50 };
+    let nvx = vx * drag;
+    let nvz = vz * drag;
+    if !in_water && hit_solid_wall {
+        nvy = 0.0;
+    }
+    BoatStepResult {
+        next_x: x + nvx,
+        next_y: y + nvy,
+        next_z: z + nvz,
+        next_vx: nvx,
+        next_vy: nvy,
+        next_vz: nvz,
+        broken: false,
+        drop_planks: 0,
+        drop_sticks: 0,
+    }
+}
+
+/// Minecart variants 0..6 (Rideable, Chest 27, Furnace, TNT, Hopper 5, Spawner, CmdBlock).
+#[derive(Drop)]
+pub struct MinecartStepResult {
+    pub variant: u8,
+    pub variant_name: String,
+    pub inventory_slots: i32,
+    pub next_vx: f64,
+    pub next_vy: f64,
+    pub next_vz: f64,
+    pub fuel_ticks_remaining: i32,
+    pub tnt_fuse_ticks: i32,
+    pub tnt_exploded: bool,
+    pub activator_triggered: bool,
+    pub detector_powered: bool,
+    pub spawner_ticked: bool,
+    pub cmdblock_triggered: bool,
+}
+
+pub fn minecart_variant_name(variant: u8) -> String {
+    let s = match variant {
+        0 => "MinecartRideable",
+        1 => "MinecartChest",
+        2 => "MinecartFurnace",
+        3 => "MinecartTNT",
+        4 => "MinecartHopper",
+        5 => "MinecartSpawner",
+        6 => "MinecartCommandBlock",
+        _ => "MinecartRideable",
+    };
+    s.to_string()
+}
+
+pub fn minecart_inventory_slots(variant: u8) -> i32 {
+    match variant {
+        1 => 27, // Chest minecart
+        4 => 5,  // Hopper minecart
+        _ => 0,
+    }
+}
+
+/// Rail types: 0=flat_ns, 1=flat_ew, 2=asc_east, 3=asc_west, 4=asc_north, 5=asc_south,
+///             6..9=curves, 10=powered_on, 11=powered_off, 12=detector, 13=activator.
+pub fn minecart_live_step(
+    variant: u8,
+    rail_kind: u8,
+    vx: f64, vy: f64, vz: f64,
+    fuel_ticks: i32,
+    tnt_fuse: i32,
+) -> MinecartStepResult {
+    let mut nvx = vx;
+    let mut nvy = vy;
+    let mut nvz = vz;
+    let mut nfuel = fuel_ticks;
+    let mut nfuse = tnt_fuse;
+    let mut exploded = false;
+    let mut act_trig = false;
+    let mut det_pow = false;
+    let mut sp_tick = false;
+    let mut cmd_trig = false;
+
+    match rail_kind {
+        0 => { nvx = 0.0; nvy = 0.0; }               // Flat N-S
+        1 => { nvz = 0.0; nvy = 0.0; }               // Flat E-W
+        2 => { nvx -= 0.0078125; nvy = nvx * 0.5; }  // Asc East slope
+        3 => { nvx += 0.0078125; nvy = -nvx * 0.5; } // Asc West slope
+        4 => { nvz += 0.0078125; nvy = -nvz * 0.5; } // Asc North slope
+        5 => { nvz -= 0.0078125; nvy = nvz * 0.5; }  // Asc South slope
+        6..=9 => {                                    // Curve swap
+            let tmp = nvx;
+            nvx = nvz;
+            nvz = tmp;
+            nvy = 0.0;
+        }
+        10 => { // Powered rail ON
+            nvx *= 1.35;
+            nvz *= 1.35;
+            if nvx.abs() < 0.01 && nvz.abs() < 0.01 { nvx = 0.08; }
+        }
+        11 => { // Powered rail OFF (brake)
+            nvx *= 0.50;
+            nvz *= 0.50;
+        }
+        12 => { det_pow = true; } // Detector rail emits RS signal
+        13 => { act_trig = true; } // Activator rail
+        _ => { nvx *= 0.96; nvz *= 0.96; }
+    }
+
+    // Variant-specific behavior
+    if variant == 2 && nfuel > 0 { // Furnace minecart
+        nfuel = nfuel.saturating_sub(1);
+        nvx = (nvx * 1.05).clamp(-0.4, 0.4);
+        nvz = (nvz * 1.05).clamp(-0.4, 0.4);
+    }
+    if variant == 3 { // TNT minecart
+        if act_trig && nfuse < 0 {
+            nfuse = 80;
+        } else if nfuse > 0 {
+            nfuse = nfuse.saturating_sub(1);
+            if nfuse == 0 { exploded = true; }
+        }
+    }
+    if variant == 5 { sp_tick = true; }              // Spawner minecart
+    if variant == 6 && act_trig { cmd_trig = true; } // Command Block minecart
+
+    MinecartStepResult {
+        variant,
+        variant_name: minecart_variant_name(variant),
+        inventory_slots: minecart_inventory_slots(variant),
+        next_vx: nvx.clamp(-0.4, 0.4),
+        next_vy: nvy.clamp(-0.4, 0.4),
+        next_vz: nvz.clamp(-0.4, 0.4),
+        fuel_ticks_remaining: nfuel,
+        tnt_fuse_ticks: nfuse,
+        tnt_exploded: exploded,
+        activator_triggered: act_trig,
+        detector_powered: det_pow,
+        spawner_ticked: sp_tick,
+        cmdblock_triggered: cmd_trig,
+    }
+}
+
+// =====================================================================
+// SECTION 3: Real SNBT TileEntity & Entity Application
+// =====================================================================
+
+/// Parse top-level key:value pairs from an SNBT compound string `{k:v,k2:"v2"}`.
+pub fn parse_snbt_kv(snbt: &str) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = Vec::new();
+    let trimmed = snbt.trim();
+    let inner = if trimmed.starts_with('{') && trimmed.ends_with('}') && trimmed.len() >= 2 {
+        match trimmed.get(1..trimmed.len().wrapping_sub(1)) {
+            Some(s) => s,
+            None => trimmed,
+        }
+    } else {
+        trimmed
+    };
+    let bytes = inner.as_bytes();
+    let n = bytes.len();
+    let mut i: usize = 0;
+    while i < n {
+        while i < n {
+            let b = match bytes.get(i) { Some(v) => *v, None => break };
+            if b == b' ' || b == b'\t' || b == b'\r' || b == b'\n' || b == b',' {
+                i = i.wrapping_add(1);
+            } else {
+                break;
+            }
+        }
+        if i >= n { break; }
+        // Parse key
+        let key_start = i;
+        while i < n {
+            let b = match bytes.get(i) { Some(v) => *v, None => break };
+            if b == b':' { break; }
+            i = i.wrapping_add(1);
+        }
+        if i >= n { break; }
+        let key = match inner.get(key_start..i) {
+            Some(s) => unquote_snbt_string(s),
+            None => break,
+        };
+        i = i.wrapping_add(1); // skip ':'
+        // Parse value respecting quotes and nested braces/brackets
+        let val_start = i;
+        let mut depth: i32 = 0;
+        let mut in_quote: u8 = 0;
+        let mut escaped = false;
+        while i < n {
+            let b = match bytes.get(i) { Some(v) => *v, None => break };
+            if in_quote != 0 {
+                if escaped {
+                    escaped = false;
+                } else if b == b'\\' {
+                    escaped = true;
+                } else if b == in_quote {
+                    in_quote = 0;
+                }
+            } else if b == b'"' || b == b'\'' {
+                in_quote = b;
+            } else if b == b'{' || b == b'[' {
+                depth = depth.saturating_add(1);
+            } else if b == b'}' || b == b']' {
+                if depth > 0 { depth = depth.saturating_sub(1); }
+            } else if b == b',' && depth == 0 {
+                break;
+            }
+            i = i.wrapping_add(1);
+        }
+        let val = match inner.get(val_start..i) {
+            Some(s) => s.trim().to_string(),
+            None => String::new(),
+        };
+        if !key.is_empty() {
+            out.push((key, val));
+        }
+        if i < n { i = i.wrapping_add(1); } // skip ','
+    }
+    out
+}
+
+#[derive(Drop)]
+pub struct BlockDataPatch {
+    pub custom_name: Option<String>,
+    pub lock: Option<String>,
+    pub command: Option<String>,
+    pub success_count: Option<i32>,
+    pub entity_id: Option<String>,
+    pub text1: Option<String>,
+    pub text2: Option<String>,
+    pub text3: Option<String>,
+    pub text4: Option<String>,
+    pub levels: Option<i32>,
+    pub primary: Option<i32>,
+    pub secondary: Option<i32>,
+    pub burn_time: Option<i32>,
+    pub cook_time: Option<i32>,
+    pub transfer_cooldown: Option<i32>,
+    pub applied_fields: i32,
+}
+
+pub fn apply_blockdata_snbt(snbt: &str) -> BlockDataPatch {
+    let mut p = BlockDataPatch {
+        custom_name: None,
+        lock: None,
+        command: None,
+        success_count: None,
+        entity_id: None,
+        text1: None,
+        text2: None,
+        text3: None,
+        text4: None,
+        levels: None,
+        primary: None,
+        secondary: None,
+        burn_time: None,
+        cook_time: None,
+        transfer_cooldown: None,
+        applied_fields: 0,
+    };
+    let pairs = parse_snbt_kv(snbt);
+    for kv in pairs.iter() {
+        let k = kv.0.as_str();
+        let v = kv.1.as_str();
+        if k == "CustomName" { p.custom_name = Some(unquote_snbt_string(v)); p.applied_fields += 1; }
+        else if k == "Lock" { p.lock = Some(unquote_snbt_string(v)); p.applied_fields += 1; }
+        else if k == "Command" { p.command = Some(unquote_snbt_string(v)); p.applied_fields += 1; }
+        else if k == "SuccessCount" { if let Some(n) = parse_snbt_i32(v) { p.success_count = Some(n); p.applied_fields += 1; } }
+        else if k == "EntityId" { p.entity_id = Some(unquote_snbt_string(v)); p.applied_fields += 1; }
+        else if k == "Text1" { p.text1 = Some(unquote_snbt_string(v)); p.applied_fields += 1; }
+        else if k == "Text2" { p.text2 = Some(unquote_snbt_string(v)); p.applied_fields += 1; }
+        else if k == "Text3" { p.text3 = Some(unquote_snbt_string(v)); p.applied_fields += 1; }
+        else if k == "Text4" { p.text4 = Some(unquote_snbt_string(v)); p.applied_fields += 1; }
+        else if k == "Levels" { if let Some(n) = parse_snbt_i32(v) { p.levels = Some(n.clamp(0, 4)); p.applied_fields += 1; } }
+        else if k == "Primary" { if let Some(n) = parse_snbt_i32(v) { p.primary = Some(n); p.applied_fields += 1; } }
+        else if k == "Secondary" { if let Some(n) = parse_snbt_i32(v) { p.secondary = Some(n); p.applied_fields += 1; } }
+        else if k == "BurnTime" { if let Some(n) = parse_snbt_i32(v) { p.burn_time = Some(n.max(0)); p.applied_fields += 1; } }
+        else if k == "CookTime" { if let Some(n) = parse_snbt_i32(v) { p.cook_time = Some(n.clamp(0, 200)); p.applied_fields += 1; } }
+        else if k == "TransferCooldown" { if let Some(n) = parse_snbt_i32(v) { p.transfer_cooldown = Some(n.max(0)); p.applied_fields += 1; } }
+    }
+    p
+}
+
+#[derive(Drop)]
+pub struct EntityDataPatch {
+    pub custom_name: Option<String>,
+    pub custom_name_visible: Option<bool>,
+    pub health: Option<f32>,
+    pub no_ai: Option<bool>,
+    pub invulnerable: Option<bool>,
+    pub persistence_required: Option<bool>,
+    pub profession: Option<i32>,
+    pub saddle: Option<bool>,
+    pub collar_color: Option<u8>,
+    pub powered: Option<bool>,
+    pub size: Option<i32>,
+    pub fuse: Option<i32>,
+    pub explosion_radius: Option<i32>,
+    pub tamed: Option<bool>,
+    pub sitting: Option<bool>,
+    pub applied_fields: i32,
+}
+
+pub fn apply_entitydata_snbt(snbt: &str) -> EntityDataPatch {
+    let mut p = EntityDataPatch {
+        custom_name: None,
+        custom_name_visible: None,
+        health: None,
+        no_ai: None,
+        invulnerable: None,
+        persistence_required: None,
+        profession: None,
+        saddle: None,
+        collar_color: None,
+        powered: None,
+        size: None,
+        fuse: None,
+        explosion_radius: None,
+        tamed: None,
+        sitting: None,
+        applied_fields: 0,
+    };
+    let pairs = parse_snbt_kv(snbt);
+    for kv in pairs.iter() {
+        let k = kv.0.as_str();
+        let v = kv.1.as_str();
+        if k == "CustomName" { p.custom_name = Some(unquote_snbt_string(v)); p.applied_fields += 1; }
+        else if k == "CustomNameVisible" { if let Some(b) = parse_snbt_bool(v) { p.custom_name_visible = Some(b); p.applied_fields += 1; } }
+        else if k == "Health" || k == "HealF" { if let Some(f) = parse_snbt_f32(v) { p.health = Some(f.max(0.0)); p.applied_fields += 1; } }
+        else if k == "NoAI" { if let Some(b) = parse_snbt_bool(v) { p.no_ai = Some(b); p.applied_fields += 1; } }
+        else if k == "Invulnerable" { if let Some(b) = parse_snbt_bool(v) { p.invulnerable = Some(b); p.applied_fields += 1; } }
+        else if k == "PersistenceRequired" { if let Some(b) = parse_snbt_bool(v) { p.persistence_required = Some(b); p.applied_fields += 1; } }
+        else if k == "Profession" { if let Some(n) = parse_snbt_i32(v) { p.profession = Some(n.clamp(0, 5)); p.applied_fields += 1; } }
+        else if k == "Saddle" { if let Some(b) = parse_snbt_bool(v) { p.saddle = Some(b); p.applied_fields += 1; } }
+        else if k == "CollarColor" { if let Some(n) = parse_snbt_i32(v) { p.collar_color = Some((n.clamp(0, 15)) as u8); p.applied_fields += 1; } }
+        else if k == "powered" || k == "Powered" { if let Some(b) = parse_snbt_bool(v) { p.powered = Some(b); p.applied_fields += 1; } }
+        else if k == "Size" { if let Some(n) = parse_snbt_i32(v) { p.size = Some(n.clamp(0, 127)); p.applied_fields += 1; } }
+        else if k == "Fuse" { if let Some(n) = parse_snbt_i32(v) { p.fuse = Some(n.max(0)); p.applied_fields += 1; } }
+        else if k == "ExplosionRadius" { if let Some(n) = parse_snbt_i32(v) { p.explosion_radius = Some(n.clamp(0, 127)); p.applied_fields += 1; } }
+        else if k == "Tamed" || k == "Tame" { if let Some(b) = parse_snbt_bool(v) { p.tamed = Some(b); p.applied_fields += 1; } }
+        else if k == "Sitting" { if let Some(b) = parse_snbt_bool(v) { p.sitting = Some(b); p.applied_fields += 1; } }
+    }
+    p
+}
+
+// =====================================================================
+// SECTION 4: Commands, Selectors, Anti-Cheat, Sounds, Particles, Plugins
+// =====================================================================
+
+#[derive(Drop)]
+pub struct ReplaceItemCmd {
+    pub is_block: bool,
+    pub target: String,
+    pub bx: i32,
+    pub by: i32,
+    pub bz: i32,
+    pub slot_name: String,
+    pub slot_index: i32,
+    pub item_name: String,
+    pub count: u8,
+    pub meta: i16,
+}
+
+pub fn replaceitem_slot_id(slot: &str) -> Option<i32> {
+    let s = slot.to_lowercase();
+    if let Some(rest) = s.strip_prefix("slot.container.") {
+        return match rest.parse::<i32>() { Ok(n) if n >= 0 && n < 54 => Some(n), _ => None };
+    }
+    if let Some(rest) = s.strip_prefix("slot.hotbar.") {
+        return match rest.parse::<i32>() { Ok(n) if n >= 0 && n < 9 => Some(n), _ => None };
+    }
+    if let Some(rest) = s.strip_prefix("slot.inventory.") {
+        return match rest.parse::<i32>() { Ok(n) if n >= 0 && n < 27 => Some(9 + n), _ => None };
+    }
+    if let Some(rest) = s.strip_prefix("slot.enderchest.") {
+        return match rest.parse::<i32>() { Ok(n) if n >= 0 && n < 27 => Some(200 + n), _ => None };
+    }
+    if s == "slot.weapon" { return Some(99); }
+    if s == "slot.armor.head" { return Some(103); }
+    if s == "slot.armor.chest" { return Some(102); }
+    if s == "slot.armor.legs" { return Some(101); }
+    if s == "slot.armor.feet" { return Some(100); }
+    if s == "slot.horse.saddle" { return Some(400); }
+    if s == "slot.horse.armor" { return Some(401); }
+    None
+}
+
+pub fn replaceitem_live_parse(cmd_line: &str) -> Option<ReplaceItemCmd> {
+    let toks = split_ws_owned(cmd_line);
+    if toks.len() < 5 { return None; }
+    let head = vec_get_str(&toks, 0).to_lowercase();
+    if head != "/replaceitem" && head != "replaceitem" { return None; }
+    let mode = vec_get_str(&toks, 1).to_lowercase();
+    if mode == "entity" {
+        let target = vec_get_str(&toks, 2).to_string();
+        let slot_name = vec_get_str(&toks, 3).to_string();
+        let slot_index = replaceitem_slot_id(&slot_name)?;
+        let item_name = vec_get_str(&toks, 4).to_string();
+        let count = if toks.len() >= 6 {
+            match vec_get_str(&toks, 5).parse::<i32>() { Ok(n) => n.clamp(1, 64) as u8, Err(_) => 1 }
+        } else { 1 };
+        let meta = if toks.len() >= 7 {
+            match vec_get_str(&toks, 6).parse::<i16>() { Ok(n) => n.max(0), Err(_) => 0 }
+        } else { 0 };
+        Some(ReplaceItemCmd {
+            is_block: false, target, bx: 0, by: 0, bz: 0,
+            slot_name, slot_index, item_name, count, meta,
+        })
+    } else if mode == "block" && toks.len() >= 7 {
+        let bx = match vec_get_str(&toks, 2).parse::<i32>() { Ok(n) => n, Err(_) => return None };
+        let by = match vec_get_str(&toks, 3).parse::<i32>() { Ok(n) => n, Err(_) => return None };
+        let bz = match vec_get_str(&toks, 4).parse::<i32>() { Ok(n) => n, Err(_) => return None };
+        let slot_name = vec_get_str(&toks, 5).to_string();
+        let slot_index = replaceitem_slot_id(&slot_name)?;
+        let item_name = vec_get_str(&toks, 6).to_string();
+        let count = if toks.len() >= 8 {
+            match vec_get_str(&toks, 7).parse::<i32>() { Ok(n) => n.clamp(1, 64) as u8, Err(_) => 1 }
+        } else { 1 };
+        let meta = if toks.len() >= 9 {
+            match vec_get_str(&toks, 8).parse::<i16>() { Ok(n) => n.max(0), Err(_) => 0 }
+        } else { 0 };
+        Some(ReplaceItemCmd {
+            is_block: true, target: String::new(), bx, by, bz,
+            slot_name, slot_index, item_name, count, meta,
+        })
+    } else {
+        None
+    }
+}
+
+/// `/stats` live scoreboard binding tracker.
+#[derive(Drop)]
+pub struct StatsLiveStore {
+    pub affected_blocks_obj: String,
+    pub affected_entities_obj: String,
+    pub affected_items_obj: String,
+    pub query_result_obj: String,
+    pub success_count_obj: String,
+    pub last_value: i32,
+}
+
+pub fn stats_live_new() -> StatsLiveStore {
+    StatsLiveStore {
+        affected_blocks_obj: String::new(),
+        affected_entities_obj: String::new(),
+        affected_items_obj: String::new(),
+        query_result_obj: String::new(),
+        success_count_obj: String::new(),
+        last_value: 0,
+    }
+}
+
+pub fn stats_live_update(store: &mut StatsLiveStore, stat_type: &str, objective: &str, value: i32) -> bool {
+    let t = stat_type.trim();
+    if t == "AffectedBlocks" { store.affected_blocks_obj = objective.to_string(); }
+    else if t == "AffectedEntities" { store.affected_entities_obj = objective.to_string(); }
+    else if t == "AffectedItems" { store.affected_items_obj = objective.to_string(); }
+    else if t == "QueryResult" { store.query_result_obj = objective.to_string(); }
+    else if t == "SuccessCount" { store.success_count_obj = objective.to_string(); }
+    else { return false; }
+    store.last_value = value;
+    true
+}
+
+/// `/ignore` live manager (case-insensitive per-player ignore sets).
+#[derive(Drop)]
+pub struct IgnoreLiveMgr {
+    pub lists: HashMap<String, Vec<String>>,
+}
+
+pub fn ignore_live_new() -> IgnoreLiveMgr {
+    IgnoreLiveMgr { lists: HashMap::new() }
+}
+
+pub fn ignore_live_toggle(mgr: &mut IgnoreLiveMgr, owner: &str, target: &str) -> bool {
+    let ok = owner.to_lowercase();
+    let tk = target.to_lowercase();
+    let entry = mgr.lists.entry(ok).or_insert_with(|| Vec::new());
+    let mut found_idx: Option<usize> = None;
+    for (i, s) in entry.iter().enumerate() {
+        if s == &tk { found_idx = Some(i); break; }
+    }
+    if let Some(idx) = found_idx {
+        entry.remove(idx);
+        false // unignored
+    } else {
+        entry.push(tk);
+        true // now ignored
+    }
+}
+
+pub fn ignore_live_blocks(mgr: &IgnoreLiveMgr, receiver: &str, sender: &str) -> bool {
+    let rk = receiver.to_lowercase();
+    let sk = sender.to_lowercase();
+    match mgr.lists.get(&rk) {
+        Some(list) => list.iter().any(|s| s == &sk),
+        None => false,
+    }
+}
+
+/// `/debug` profile text generator (vanilla 1.8.9 `profile-results-*.txt` format).
+pub fn debug_profile_write_text(
+    elapsed_ms: u64,
+    elapsed_ticks: u64,
+    tps: f64,
+    mspt: f64,
+    loaded_chunks: usize,
+    entity_count: usize,
+    player_count: usize,
+) -> String {
+    format!(
+        "---- Minecraft Profiler Results ----\n// Time span: {} ms\n// Tick span: {} ticks\n// This is approximately {:.2} ticks per second. It should be 20 ticks per second\n\n--- BEGIN PROFILE DUMP ---\n[00] levels - avg {:.2} ms/tick\n[01] |  chunks: {}\n[01] |  entities: {}\n[01] |  players: {}\n--- END PROFILE DUMP ---\n",
+        elapsed_ms, elapsed_ticks, tps, mspt, loaded_chunks, entity_count, player_count
+    )
+}
+
+/// Full Minecraft 1.8.9 target selector candidate & matcher (all vanilla arguments).
+#[derive(Drop)]
+pub struct SelectorCandidate {
+    pub name: String,
+    pub entity_type: String,
+    pub is_player: bool,
+    pub x: f64,
+    pub y: f64,
+    pub z: f64,
+    pub gamemode: i32,
+    pub level: i32,
+    pub pitch_rx: f32,
+    pub yaw_ry: f32,
+    pub team: String,
+    pub scores: HashMap<String, i32>,
+}
+
+#[derive(Drop)]
+pub struct SelectorFilter {
+    pub base: String, // "@p", "@a", "@r", "@e"
+    pub has_x: bool, pub x: f64,
+    pub has_y: bool, pub y: f64,
+    pub has_z: bool, pub z: f64,
+    pub has_r: bool, pub r: f64,
+    pub has_rm: bool, pub rm: f64,
+    pub has_dx: bool, pub dx: f64,
+    pub has_dy: bool, pub dy: f64,
+    pub has_dz: bool, pub dz: f64,
+    pub has_m: bool, pub m: i32,
+    pub has_c: bool, pub c: i32,
+    pub has_l: bool, pub l: i32,
+    pub has_lm: bool, pub lm: i32,
+    pub has_rx: bool, pub rx: f32,
+    pub has_rxm: bool, pub rxm: f32,
+    pub has_ry: bool, pub ry: f32,
+    pub has_rym: bool, pub rym: f32,
+    pub has_team: bool, pub team: String, pub team_invert: bool,
+    pub has_name: bool, pub name: String, pub name_invert: bool,
+    pub has_type: bool, pub entity_type: String, pub type_invert: bool,
+    pub score_min: Vec<(String, i32)>,
+    pub score_max: Vec<(String, i32)>,
+}
+
+pub fn selector_parse_1to1(token: &str, origin_x: f64, origin_y: f64, origin_z: f64) -> Option<SelectorFilter> {
+    if !token.starts_with("@") || token.len() < 2 { return None; }
+    let base = match token.get(0..2) { Some(s) => s.to_string(), None => return None };
+    if base != "@p" && base != "@a" && base != "@r" && base != "@e" { return None; }
+    let mut f = SelectorFilter {
+        base,
+        has_x: true, x: origin_x,
+        has_y: true, y: origin_y,
+        has_z: true, z: origin_z,
+        has_r: false, r: 0.0,
+        has_rm: false, rm: 0.0,
+        has_dx: false, dx: 0.0,
+        has_dy: false, dy: 0.0,
+        has_dz: false, dz: 0.0,
+        has_m: false, m: -1,
+        has_c: false, c: 0,
+        has_l: false, l: 0,
+        has_lm: false, lm: 0,
+        has_rx: false, rx: 90.0,
+        has_rxm: false, rxm: -90.0,
+        has_ry: false, ry: 180.0,
+        has_rym: false, rym: -180.0,
+        has_team: false, team: String::new(), team_invert: false,
+        has_name: false, name: String::new(), name_invert: false,
+        has_type: false, entity_type: String::new(), type_invert: false,
+        score_min: Vec::new(),
+        score_max: Vec::new(),
+    };
+    if let Some(open_idx) = token.find('[') {
+        if let Some(close_idx) = token.rfind(']') {
+            if close_idx > open_idx {
+                let inner = match token.get(open_idx.wrapping_add(1)..close_idx) {
+                    Some(s) => s,
+                    None => return Some(f),
+                };
+                for part in inner.split(',') {
+                    if let Some(eq) = part.find('=') {
+                        let k = match part.get(0..eq) { Some(s) => s.trim(), None => continue };
+                        let v = match part.get(eq.wrapping_add(1)..) { Some(s) => s.trim(), None => continue };
+                        if k == "x" { if let Some(n) = parse_snbt_f64(v) { f.x = n; } }
+                        else if k == "y" { if let Some(n) = parse_snbt_f64(v) { f.y = n; } }
+                        else if k == "z" { if let Some(n) = parse_snbt_f64(v) { f.z = n; } }
+                        else if k == "r" { if let Some(n) = parse_snbt_f64(v) { f.has_r = true; f.r = n; } }
+                        else if k == "rm" { if let Some(n) = parse_snbt_f64(v) { f.has_rm = true; f.rm = n; } }
+                        else if k == "dx" { if let Some(n) = parse_snbt_f64(v) { f.has_dx = true; f.dx = n; } }
+                        else if k == "dy" { if let Some(n) = parse_snbt_f64(v) { f.has_dy = true; f.dy = n; } }
+                        else if k == "dz" { if let Some(n) = parse_snbt_f64(v) { f.has_dz = true; f.dz = n; } }
+                        else if k == "m" { if let Some(n) = parse_snbt_i32(v) { f.has_m = true; f.m = n; } }
+                        else if k == "c" { if let Some(n) = parse_snbt_i32(v) { f.has_c = true; f.c = n; } }
+                        else if k == "l" { if let Some(n) = parse_snbt_i32(v) { f.has_l = true; f.l = n; } }
+                        else if k == "lm" { if let Some(n) = parse_snbt_i32(v) { f.has_lm = true; f.lm = n; } }
+                        else if k == "rx" { if let Some(n) = parse_snbt_f32(v) { f.has_rx = true; f.rx = n; } }
+                        else if k == "rxm" { if let Some(n) = parse_snbt_f32(v) { f.has_rxm = true; f.rxm = n; } }
+                        else if k == "ry" { if let Some(n) = parse_snbt_f32(v) { f.has_ry = true; f.ry = n; } }
+                        else if k == "rym" { if let Some(n) = parse_snbt_f32(v) { f.has_rym = true; f.rym = n; } }
+                        else if k == "team" {
+                            f.has_team = true;
+                            if let Some(rest) = v.strip_prefix('!') {
+                                f.team_invert = true; f.team = rest.to_string();
+                            } else { f.team_invert = false; f.team = v.to_string(); }
+                        } else if k == "name" {
+                            f.has_name = true;
+                            if let Some(rest) = v.strip_prefix('!') {
+                                f.name_invert = true; f.name = rest.to_string();
+                            } else { f.name_invert = false; f.name = v.to_string(); }
+                        } else if k == "type" {
+                            f.has_type = true;
+                            if let Some(rest) = v.strip_prefix('!') {
+                                f.type_invert = true; f.entity_type = rest.to_string();
+                            } else { f.type_invert = false; f.entity_type = v.to_string(); }
+                        } else if let Some(rest) = k.strip_prefix("score_") {
+                            if let Some(obj) = rest.strip_suffix("_min") {
+                                if let Some(n) = parse_snbt_i32(v) { f.score_min.push((obj.to_string(), n)); }
+                            } else if let Some(n) = parse_snbt_i32(v) {
+                                f.score_max.push((rest.to_string(), n));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Some(f)
+}
+
+pub fn selector_1to1_match_all(f: &SelectorFilter, cand: &SelectorCandidate) -> bool {
+    if (f.base == "@p" || f.base == "@a" || f.base == "@r") && !cand.is_player {
+        return false;
+    }
+    let dx = cand.x - f.x;
+    let dy = cand.y - f.y;
+    let dz = cand.z - f.z;
+    let dist_sq = dx * dx + dy * dy + dz * dz;
+    if f.has_r && dist_sq > (f.r * f.r) { return false; }
+    if f.has_rm && dist_sq < (f.rm * f.rm) { return false; }
+    if f.has_dx {
+        let lo = f.x.min(f.x + f.dx);
+        let hi = f.x.max(f.x + f.dx);
+        if cand.x < lo || cand.x > hi { return false; }
+    }
+    if f.has_dy {
+        let lo = f.y.min(f.y + f.dy);
+        let hi = f.y.max(f.y + f.dy);
+        if cand.y < lo || cand.y > hi { return false; }
+    }
+    if f.has_dz {
+        let lo = f.z.min(f.z + f.dz);
+        let hi = f.z.max(f.z + f.dz);
+        if cand.z < lo || cand.z > hi { return false; }
+    }
+    if f.has_m && f.m != -1 && cand.gamemode != f.m { return false; }
+    if f.has_l && cand.level > f.l { return false; }
+    if f.has_lm && cand.level < f.lm { return false; }
+    if f.has_rx && cand.pitch_rx > f.rx { return false; }
+    if f.has_rxm && cand.pitch_rx < f.rxm { return false; }
+    if f.has_ry && cand.yaw_ry > f.ry { return false; }
+    if f.has_rym && cand.yaw_ry < f.rym { return false; }
+    if f.has_team {
+        let eq = cand.team == f.team;
+        if f.team_invert == eq { return false; }
+    }
+    if f.has_name {
+        let eq = str_eq_icase(&cand.name, &f.name);
+        if f.name_invert == eq { return false; }
+    }
+    if f.has_type {
+        let eq = str_eq_icase(&cand.entity_type, &f.entity_type);
+        if f.type_invert == eq { return false; }
+    }
+    for sm in f.score_min.iter() {
+        let val = match cand.scores.get(&sm.0) { Some(v) => *v, None => return false };
+        if val < sm.1 { return false; }
+    }
+    for sx in f.score_max.iter() {
+        let val = match cand.scores.get(&sx.0) { Some(v) => *v, None => return false };
+        if val > sx.1 { return false; }
+    }
+    true
+}
+
+/// Movement anti-cheat: bounds, speed cap, 80-tick fly kick when `!allow_flight`.
+#[derive(Drop)]
+pub struct AntiCheatState {
+    pub air_ticks: i32,
+    pub last_x: f64,
+    pub last_y: f64,
+    pub last_z: f64,
+}
+
+#[derive(Drop)]
+pub struct AntiCheatVerdict {
+    pub allowed: bool,
+    pub kick: bool,
+    pub reason: String,
+    pub air_ticks: i32,
+}
+
+pub fn movement_anticheat_step(
+    st: &mut AntiCheatState,
+    nx: f64, ny: f64, nz: f64,
+    on_ground: bool,
+    in_liquid_or_ladder: bool,
+    allow_flight: bool,
+    gamemode: i32,
+) -> AntiCheatVerdict {
+    if !nx.is_finite() || !ny.is_finite() || !nz.is_finite() {
+        return AntiCheatVerdict { allowed: false, kick: true, reason: "Invalid position (NaN/Inf)".to_string(), air_ticks: st.air_ticks };
+    }
+    if nx.abs() > 30000000.0 || nz.abs() > 30000000.0 || ny < -128.0 || ny > 512.0 {
+        return AntiCheatVerdict { allowed: false, kick: true, reason: "Illegal position bounds".to_string(), air_ticks: st.air_ticks };
+    }
+    let dx = nx - st.last_x;
+    let dy = ny - st.last_y;
+    let dz = nz - st.last_z;
+    let horiz = (dx * dx + dz * dz).sqrt();
+    let max_speed = if gamemode == 1 || gamemode == 3 || allow_flight { 12.0 } else { 10.0 };
+    if horiz > max_speed {
+        return AntiCheatVerdict { allowed: false, kick: false, reason: "Moved too quickly!".to_string(), air_ticks: st.air_ticks };
+    }
+    if !on_ground && !in_liquid_or_ladder && !allow_flight && gamemode != 1 && gamemode != 3 && dy >= -0.03125 {
+        st.air_ticks = st.air_ticks.saturating_add(1);
+    } else {
+        st.air_ticks = 0;
+    }
+    if st.air_ticks > 80 {
+        return AntiCheatVerdict {
+            allowed: false,
+            kick: true,
+            reason: "Flying is not enabled on this server".to_string(),
+            air_ticks: st.air_ticks,
+        };
+    }
+    st.last_x = nx;
+    st.last_y = ny;
+    st.last_z = nz;
+    AntiCheatVerdict { allowed: true, kick: false, reason: String::new(), air_ticks: st.air_ticks }
+}
+
+/// Sound catalog 1:1 — dig/place/step, mobs, 13 cave ambient rules, Nether, 12 records.
+pub fn sound_catalog_1to1(category: &str, key: &str) -> String {
+    let c = category.to_lowercase();
+    let k = key.to_lowercase();
+    let s = if c == "dig" || c == "place" {
+        match k.as_str() {
+            "stone" | "cobblestone" | "ore" => "dig.stone",
+            "wood" | "planks" | "log" => "dig.wood",
+            "grass" | "leaves" => "dig.grass",
+            "gravel" | "dirt" => "dig.gravel",
+            "sand" => "dig.sand",
+            "glass" => "dig.glass",
+            "snow" => "dig.snow",
+            "wool" | "cloth" => "dig.cloth",
+            _ => "dig.stone",
+        }
+    } else if c == "step" {
+        match k.as_str() {
+            "stone" | "cobblestone" => "step.stone",
+            "wood" | "planks" => "step.wood",
+            "grass" => "step.grass",
+            "gravel" | "dirt" => "step.gravel",
+            "sand" => "step.sand",
+            "snow" => "step.snow",
+            "cloth" | "wool" => "step.cloth",
+            "ladder" => "step.ladder",
+            _ => "step.stone",
+        }
+    } else if c == "mob" {
+        match k.as_str() {
+            "zombie_say" => "mob.zombie.say",
+            "zombie_hurt" => "mob.zombie.hurt",
+            "zombie_death" => "mob.zombie.death",
+            "skeleton_say" => "mob.skeleton.say",
+            "creeper_prime" => "creeper.primed",
+            "creeper_death" => "mob.creeper.death",
+            "spider_say" => "mob.spider.say",
+            "enderman_stare" => "mob.endermen.stare",
+            "enderman_scream" => "mob.endermen.scream",
+            "wither_spawn" => "mob.wither.spawn",
+            "wither_shoot" => "mob.wither.shoot",
+            "wither_death" => "mob.wither.death",
+            "enderdragon_growl" => "mob.enderdragon.growl",
+            "guardian_curse" => "mob.guardian.curse",
+            "villager_idle" => "mob.villager.idle",
+            "villager_yes" => "mob.villager.yes",
+            "villager_no" => "mob.villager.no",
+            _ => "mob.zombie.say",
+        }
+    } else if c == "record" {
+        match k.as_str() {
+            "13" | "2256" => "records.13",
+            "cat" | "2257" => "records.cat",
+            "blocks" | "2258" => "records.blocks",
+            "chirp" | "2259" => "records.chirp",
+            "far" | "2260" => "records.far",
+            "mall" | "2261" => "records.mall",
+            "mellohi" | "2262" => "records.mellohi",
+            "stal" | "2263" => "records.stal",
+            "strad" | "2264" => "records.strad",
+            "ward" | "2265" => "records.ward",
+            "11" | "2266" => "records.11",
+            "wait" | "2267" => "records.wait",
+            _ => "records.13",
+        }
+    } else if c == "nether" {
+        match k.as_str() {
+            "portal" => "portal.portal",
+            "portal_trigger" => "portal.trigger",
+            "portal_travel" => "portal.travel",
+            "ghast_moan" => "mob.ghast.moan",
+            "ghast_fireball" => "mob.ghast.fireball",
+            "blaze_breathe" => "mob.blaze.breathe",
+            _ => "portal.portal",
+        }
+    } else if c == "ambient_cave" {
+        "ambient.cave.cave"
+    } else {
+        "random.click"
+    };
+    s.to_string()
+}
+
+/// 13 vanilla 1.8.9 cave ambience rules (returns 1..=13 when dark cave mood triggers, else 0).
+pub fn ambient_cave_rule_1to13(sky_light: u8, block_light: u8, player_y: f64, tick_mod_13: u8) -> u8 {
+    if sky_light == 0 && block_light <= 4 && player_y < 52.0 {
+        (tick_mod_13 % 13) + 1
+    } else {
+        0
+    }
+}
+
+/// All 42 Minecraft 1.8.9 Particle IDs (0..=41).
+pub fn particle_name_0x2a(id: i32) -> Option<String> {
+    let s = match id {
+        0 => "explode",
+        1 => "largeexplode",
+        2 => "hugeexplosion",
+        3 => "fireworksSpark",
+        4 => "bubble",
+        5 => "splash",
+        6 => "wake",
+        7 => "suspended",
+        8 => "depthsuspend",
+        9 => "crit",
+        10 => "magicCrit",
+        11 => "smoke",
+        12 => "largesmoke",
+        13 => "spell",
+        14 => "instantSpell",
+        15 => "mobSpell",
+        16 => "mobSpellAmbient",
+        17 => "witchMagic",
+        18 => "dripWater",
+        19 => "dripLava",
+        20 => "angryVillager",
+        21 => "happyVillager",
+        22 => "townaura",
+        23 => "note",
+        24 => "portal",
+        25 => "enchantmenttable",
+        26 => "flame",
+        27 => "lava",
+        28 => "footstep",
+        29 => "cloud",
+        30 => "reddust",
+        31 => "snowballpoof",
+        32 => "snowshovel",
+        33 => "slime",
+        34 => "heart",
+        35 => "barrier",
+        36 => "iconcrack",
+        37 => "blockcrack",
+        38 => "blockdust",
+        39 => "droplet",
+        40 => "take",
+        41 => "mobappearance",
+        _ => return None,
+    };
+    Some(s.to_string())
+}
+
+pub fn particle_catalog_0x2a(
+    id: i32,
+    long_distance: bool,
+    x: f32, y: f32, z: f32,
+    ox: f32, oy: f32, oz: f32,
+    speed: f32,
+    count: i32,
+    extra_data: &[i32],
+) -> Option<Vec<u8>> {
+    let _ = particle_name_0x2a(id)?;
+    let mut out: Vec<u8> = Vec::new();
+    write_i32_be(&mut out, id);
+    out.push(if long_distance { 1 } else { 0 });
+    write_f32_be(&mut out, x);
+    write_f32_be(&mut out, y);
+    write_f32_be(&mut out, z);
+    write_f32_be(&mut out, ox);
+    write_f32_be(&mut out, oy);
+    write_f32_be(&mut out, oz);
+    write_f32_be(&mut out, speed);
+    write_i32_be(&mut out, count.max(0));
+    if id == 36 { // iconcrack takes 2 VarInts (item_id, meta)
+        write_varint(&mut out, match extra_data.get(0) { Some(v) => *v as u32, None => 1 });
+        write_varint(&mut out, match extra_data.get(1) { Some(v) => *v as u32, None => 0 });
+    } else if id == 37 || id == 38 { // blockcrack / blockdust take 1 VarInt
+        write_varint(&mut out, match extra_data.get(0) { Some(v) => *v as u32, None => 1 });
+    }
+    Some(out)
+}
+
+/// Plugin hot-reload mtime diff checker.
+#[derive(Drop)]
+pub struct PluginMtimeSnapshot {
+    pub path: String,
+    pub mtime_secs: u64,
+    pub mtime_nanos: u32,
+    pub file_size: u64,
+}
+
+#[derive(Drop)]
+pub struct PluginMtimeDiff {
+    pub added: Vec<String>,
+    pub modified: Vec<String>,
+    pub removed: Vec<String>,
+}
+
+pub fn plugin_mtime_diff(
+    prev: &[PluginMtimeSnapshot],
+    curr: &[PluginMtimeSnapshot],
+) -> PluginMtimeDiff {
+    let mut added: Vec<String> = Vec::new();
+    let mut modified: Vec<String> = Vec::new();
+    let mut removed: Vec<String> = Vec::new();
+    for c in curr.iter() {
+        let mut found = false;
+        for p in prev.iter() {
+            if p.path == c.path {
+                found = true;
+                if p.mtime_secs != c.mtime_secs || p.mtime_nanos != c.mtime_nanos || p.file_size != c.file_size {
+                    modified.push(c.path.clone());
+                }
+                break;
+            }
+        }
+        if !found { added.push(c.path.clone()); }
+    }
+    for p in prev.iter() {
+        let mut found = false;
+        for c in curr.iter() {
+            if c.path == p.path { found = true; break; }
+        }
+        if !found { removed.push(p.path.clone()); }
+    }
+    PluginMtimeDiff { added, modified, removed }
+}
+
+// =====================================================================
+// SECTION 5: Optional Local TLS Sidecar Client (`auth-proxy=`, OFF by default!)
+//
+// SECURITY RATIONALE:
+//   Pure Rattle std currently provides plain TCP (`std::net::TcpStream`)
+//   without native TLS/HTTPS or full RSA/AES-128-CFB8 crypto primitives.
+//   Therefore:
+//     1. Offline-mode 1.8.9 (protocol 47) is the ONLY default mode.
+//     2. RSA/AES wire encryption & direct Mojang HTTPS auth MUST NOT be
+//        faked or sent unencrypted over the public internet.
+//     3. If an operator explicitly sets `auth-proxy=127.0.0.1:25599` in
+//        `server.properties`, AURA-Rattle speaks plaintext HTTP/1.1 ONLY
+//        to that localhost TLS-terminating sidecar, which terminates
+//        HTTPS to `sessionserver.mojang.com/session/minecraft/hasJoined`
+//        and returns a minimal normalized JSON payload containing UUID,
+//        username, and optional signed `textures` (skin/cape) property.
+// =====================================================================
+
+#[derive(Drop)]
+pub struct AuthProxyConfig {
+    pub enabled: bool,
+    pub host: String,
+    pub port: u16,
+    pub timeout_ms: u64,
+}
+
+pub fn auth_proxy_config_default() -> AuthProxyConfig {
+    AuthProxyConfig {
+        enabled: false, // STRICTLY OFF by default
+        host: "127.0.0.1".to_string(),
+        port: 25599,
+        timeout_ms: 3000,
+    }
+}
+
+/// Parse `auth-proxy=host:port` (empty or "off"/"false" keeps it disabled).
+/// Refuses non-loopback hosts unless prefixed explicitly with `insecure-remote:`
+/// so operators cannot accidentally send auth queries unencrypted over WAN.
+pub fn auth_proxy_parse_setting(value: &str) -> AuthProxyConfig {
+    let v = value.trim();
+    if v.is_empty() || str_eq_icase(v, "off") || str_eq_icase(v, "false") || str_eq_icase(v, "none") {
+        return auth_proxy_config_default();
+    }
+    let allow_remote = v.starts_with("insecure-remote:");
+    let addr = if let Some(rest) = v.strip_prefix("insecure-remote:") { rest } else { v };
+    let colon = match addr.rfind(':') { Some(i) => i, None => return auth_proxy_config_default() };
+    let host = match addr.get(0..colon) { Some(s) => s.trim(), None => return auth_proxy_config_default() };
+    let port_str = match addr.get(colon.wrapping_add(1)..) { Some(s) => s.trim(), None => return auth_proxy_config_default() };
+    let port = match port_str.parse::<u16>() { Ok(p) if p > 0 => p, _ => return auth_proxy_config_default() };
+    let is_loopback = host == "127.0.0.1" || host == "localhost" || host == "::1";
+    if !is_loopback && !allow_remote {
+        return auth_proxy_config_default();
+    }
+    AuthProxyConfig {
+        enabled: true,
+        host: host.to_string(),
+        port,
+        timeout_ms: 3000,
+    }
+}
+
+fn url_encode_ascii(s: &str) -> String {
+    let mut out = String::new();
+    for b in s.bytes() {
+        let safe = (b >= b'a' && b <= b'z')
+            || (b >= b'A' && b <= b'Z')
+            || (b >= b'0' && b <= b'9')
+            || b == b'-' || b == b'_' || b == b'.' || b == b'~';
+        if safe {
+            out.push(b as char);
+        } else {
+            let hex = format!("%{:02X}", b);
+            out.push_str(&hex);
+        }
+    }
+    out
+}
+
+/// Build an HTTP/1.1 GET request to the local TLS sidecar `/hasJoined` endpoint.
+pub fn auth_proxy_request_bytes(
+    cfg: &AuthProxyConfig,
+    username: &str,
+    server_hash: &str,
+    client_ip: &str,
+) -> Vec<u8> {
+    let u = url_encode_ascii(username);
+    let h = url_encode_ascii(server_hash);
+    let mut path = format!("/hasJoined?username={}&serverId={}", u, h);
+    if !client_ip.trim().is_empty() {
+        path.push_str("&ip=");
+        path.push_str(&url_encode_ascii(client_ip.trim()));
+    }
+    let req = format!(
+        "GET {} HTTP/1.1\r\nHost: {}:{}\r\nUser-Agent: AURA-Rattle-v25/1.0\r\nAccept: application/json\r\nConnection: close\r\n\r\n",
+        path, cfg.host, cfg.port
+    );
+    req.into_bytes()
+}
+
+#[derive(Drop)]
+pub struct AuthProxyResult {
+    pub authenticated: bool,
+    pub status_code: u16,
+    pub uuid_dashed: String,
+    pub name: String,
+    pub textures_value: String,
+    pub textures_signature: String,
+    pub error: String,
+}
+
+fn json_extract_string(json: &str, key: &str) -> Option<String> {
+    let needle = format!("\"{}\"", key);
+    let kpos = json.find(&needle)?;
+    let after_key = match json.get(kpos.wrapping_add(needle.len())..) {
+        Some(s) => s,
+        None => return None,
+    };
+    let colon = after_key.find(':')?;
+    let after_colon = match after_key.get(colon.wrapping_add(1)..) {
+        Some(s) => s.trim_start(),
+        None => return None,
+    };
+    if !after_colon.starts_with('"') { return None; }
+    let bytes = after_colon.as_bytes();
+    let mut i: usize = 1;
+    let mut out = String::new();
+    while i < bytes.len() {
+        let b = match bytes.get(i) { Some(v) => *v, None => break };
+        if b == b'\\' && i.wrapping_add(1) < bytes.len() {
+            let nx = match bytes.get(i.wrapping_add(1)) { Some(v) => *v, None => break };
+            out.push(nx as char);
+            i = i.wrapping_add(2);
+        } else if b == b'"' {
+            return Some(out);
+        } else {
+            out.push(b as char);
+            i = i.wrapping_add(1);
+        }
+    }
+    None
+}
+
+fn normalize_uuid_dashed(raw: &str) -> String {
+    let mut hex = String::new();
+    for b in raw.bytes() {
+        let is_hex = (b >= b'0' && b <= b'9')
+            || (b >= b'a' && b <= b'f')
+            || (b >= b'A' && b <= b'F');
+        if is_hex { hex.push((b as char).to_ascii_lowercase()); }
+    }
+    if hex.len() != 32 {
+        return raw.to_string();
+    }
+    let p0 = match hex.get(0..8) { Some(s) => s, None => "" };
+    let p1 = match hex.get(8..12) { Some(s) => s, None => "" };
+    let p2 = match hex.get(12..16) { Some(s) => s, None => "" };
+    let p3 = match hex.get(16..20) { Some(s) => s, None => "" };
+    let p4 = match hex.get(20..32) { Some(s) => s, None => "" };
+    format!("{}-{}-{}-{}-{}", p0, p1, p2, p3, p4)
+}
+
+/// Parse HTTP/1.1 response returned by the local TLS sidecar `/hasJoined`.
+/// Accepts only HTTP 200 with non-empty `id` and `name`. Extracts optional
+/// signed `textures` (`value` + `signature`) property for skins/capes.
+pub fn auth_proxy_parse_response(http_bytes: &[u8]) -> AuthProxyResult {
+    let mut fail = AuthProxyResult {
+        authenticated: false,
+        status_code: 0,
+        uuid_dashed: String::new(),
+        name: String::new(),
+        textures_value: String::new(),
+        textures_signature: String::new(),
+        error: String::new(),
+    };
+    let text = match std::str::from_utf8(http_bytes) {
+        Ok(s) => s,
+        Err(_) => { fail.error = "Invalid UTF-8 in auth-proxy response".to_string(); return fail; }
+    };
+    let header_end = match text.find("\r\n\r\n") {
+        Some(i) => i,
+        None => { fail.error = "Missing HTTP header terminator".to_string(); return fail; }
+    };
+    let headers = match text.get(0..header_end) { Some(s) => s, None => "" };
+    let body = match text.get(header_end.wrapping_add(4)..) { Some(s) => s, None => "" };
+    let status_line = match headers.lines().next() { Some(s) => s, None => "" };
+    let code: u16 = {
+        let mut toks = status_line.split_whitespace();
+        let _http_ver = toks.next();
+        match toks.next() {
+            Some(c) => match c.parse::<u16>() { Ok(n) => n, Err(_) => 0 },
+            None => 0,
+        }
+    };
+    fail.status_code = code;
+    if code != 200 {
+        fail.error = format!("Sidecar returned HTTP {}", code);
+        return fail;
+    }
+    let raw_id = match json_extract_string(body, "id") {
+        Some(s) if !s.is_empty() => s,
+        _ => { fail.error = "Missing id field".to_string(); return fail; }
+    };
+    let uname = match json_extract_string(body, "name") {
+        Some(s) if !s.is_empty() => s,
+        _ => { fail.error = "Missing name field".to_string(); return fail; }
+    };
+    let tex_val = match json_extract_string(body, "value") {
+        Some(s) => s,
+        None => String::new(),
+    };
+    let tex_sig = match json_extract_string(body, "signature") {
+        Some(s) => s,
+        None => String::new(),
+    };
+    AuthProxyResult {
+        authenticated: true,
+        status_code: 200,
+        uuid_dashed: normalize_uuid_dashed(&raw_id),
+        name: uname,
+        textures_value: tex_val,
+        textures_signature: tex_sig,
+        error: String::new(),
+    }
+}

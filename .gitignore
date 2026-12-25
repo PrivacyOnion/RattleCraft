@@ -1,0 +1,10 @@
+*.bak
+*.log
+__pycache__/
+aura-rattle-state*.txt
+pid
+server.properties
+world/
+plugins/*.state
+profile-results-*.txt
+target/

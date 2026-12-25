@@ -1,0 +1,3260 @@
+// ============================================================================
+// AURA-Rattle v24 — Track A: Worldgen, Dimensions, Physics, Redstone, Blocks,
+// Weather & Day/Night Cycle (Minecraft 1.8.9, protocol 47)
+// Pure standalone Rattle Foundation module (zero crate:: dependencies).
+// Anti-panic invariants: #[derive(Drop)] on every struct/enum, zero .unwrap(),
+// zero .expect(), zero unchecked indexing (.get()/.get_mut() everywhere).
+// ============================================================================
+
+// ============================================================================
+// SECTION 0: Primitives, Deterministic RNG, Noise & Protocol 47 Helpers
+// ============================================================================
+
+pub fn v24_abs_i32(v: i32) -> i32 {
+    if v < 0 { -v } else { v }
+}
+
+pub fn v24_floor_div(a: i32, b: i32) -> i32 {
+    if b == 0 { return 0; }
+    let q = a / b;
+    let r = a % b;
+    if r != 0 && ((a < 0) != (b < 0)) { q - 1 } else { q }
+}
+
+pub fn v24_rem_euclid(a: i32, b: i32) -> i32 {
+    if b == 0 { return 0; }
+    let r = a % b;
+    if r < 0 { r + v24_abs_i32(b) } else { r }
+}
+
+pub fn v24_clamp_i32(v: i32, lo: i32, hi: i32) -> i32 {
+    if v < lo { lo } else if v > hi { hi } else { v }
+}
+
+pub fn v24_clamp_f32(v: f32, lo: f32, hi: f32) -> f32 {
+    if v < lo { lo } else if v > hi { hi } else { v }
+}
+
+pub fn v24_clamp_f64(v: f64, lo: f64, hi: f64) -> f64 {
+    if v < lo { lo } else if v > hi { hi } else { v }
+}
+
+pub fn v24_block_state(id: u16, meta: u8) -> u16 {
+    (id << 4) | ((meta & 15) as u16)
+}
+
+pub fn v24_write_varint(out: &mut Vec<u8>, mut v: u32) {
+    let mut i = 0;
+    while i < 5 {
+        if v < 128 {
+            out.push(v as u8);
+            return;
+        }
+        out.push(((v & 127) as u8) | 128);
+        v >>= 7;
+        i += 1;
+    }
+}
+
+pub fn v24_encode_pos(x: i32, y: i32, z: i32) -> u64 {
+    let ux = (x as i64 as u64) & 0x3FFFFFF;
+    let uy = (y as i64 as u64) & 0xFFF;
+    let uz = (z as i64 as u64) & 0x3FFFFFF;
+    (ux << 38) | (uy << 26) | uz
+}
+
+pub fn v24_mix64(mut x: u64) -> u64 {
+    x = (x ^ (x >> 30)).wrapping_mul(0xBF58476D1CE4E5B9);
+    x = (x ^ (x >> 27)).wrapping_mul(0x94D049BB133111EB);
+    x ^ (x >> 31)
+}
+
+pub fn v24_hash2i(x: i32, z: i32, seed: u64) -> u64 {
+    let k = ((x as i64 as u64).wrapping_mul(0x9E3779B97F4A7C15))
+        ^ ((z as i64 as u64).wrapping_mul(0xC2B2AE3D27D4EB4F))
+        ^ seed;
+    v24_mix64(k)
+}
+
+pub fn v24_hash3i(x: i32, y: i32, z: i32, seed: u64) -> u64 {
+    let k = ((x as i64 as u64).wrapping_mul(0x9E3779B97F4A7C15))
+        ^ ((y as i64 as u64).wrapping_mul(0x165667B19E3779F9))
+        ^ ((z as i64 as u64).wrapping_mul(0xC2B2AE3D27D4EB4F))
+        ^ seed;
+    v24_mix64(k)
+}
+
+pub fn v24_rng_next(state: &mut u64) -> u64 {
+    *state = state.wrapping_add(0x9E3779B97F4A7C15);
+    v24_mix64(*state)
+}
+
+pub fn v24_rng_int(state: &mut u64, bound: i32) -> i32 {
+    if bound <= 1 { return 0; }
+    (v24_rng_next(state) % (bound as u64)) as i32
+}
+
+pub fn v24_rng_f32(state: &mut u64) -> f32 {
+    ((v24_rng_next(state) >> 40) as f32) / 16777216.0
+}
+
+// Exact 48-bit java.util.Random LCG (used for slime chunks & vanilla seeds).
+#[derive(Drop)]
+pub struct V24JavaRand {
+    pub state: u64,
+}
+
+pub fn v24_jrand_new(seed: u64) -> V24JavaRand {
+    V24JavaRand { state: (seed ^ 0x5DEECE66D) & 0xFFFFFFFFFFFF }
+}
+
+pub fn v24_jrand_next(r: &mut V24JavaRand, bits: u32) -> u64 {
+    r.state = r.state.wrapping_mul(0x5DEECE66D).wrapping_add(0xB) & 0xFFFFFFFFFFFF;
+    r.state >> (48 - bits)
+}
+
+pub fn v24_jrand_int_bound(r: &mut V24JavaRand, bound: i32) -> i32 {
+    if bound <= 0 { return 0; }
+    if (bound & (bound - 1)) == 0 {
+        return (((bound as i64) * (v24_jrand_next(r, 31) as i64)) >> 31) as i32;
+    }
+    let mut guard = 0;
+    while guard < 64 {
+        let bits = v24_jrand_next(r, 31) as i32;
+        let val = bits % bound;
+        let check = bits.wrapping_sub(val).wrapping_add(bound - 1);
+        if check >= 0 { return val; }
+        guard += 1;
+    }
+    0
+}
+
+pub fn v24_jrand_double(r: &mut V24JavaRand) -> f64 {
+    let hi = v24_jrand_next(r, 26) << 27;
+    let lo = v24_jrand_next(r, 27);
+    ((hi + lo) as f64) / 9007199254740992.0
+}
+
+fn v24_smooth(t: f32) -> f32 {
+    t * t * (3.0 - 2.0 * t)
+}
+
+pub fn v24_noise2(x: f32, z: f32, seed: u64) -> f32 {
+    let ix = x.floor() as i32;
+    let iz = z.floor() as i32;
+    let fx = v24_smooth(x - ix as f32);
+    let fz = v24_smooth(z - iz as f32);
+    let h00 = ((v24_hash2i(ix, iz, seed) >> 40) as f32) / 16777216.0;
+    let h10 = ((v24_hash2i(ix + 1, iz, seed) >> 40) as f32) / 16777216.0;
+    let h01 = ((v24_hash2i(ix, iz + 1, seed) >> 40) as f32) / 16777216.0;
+    let h11 = ((v24_hash2i(ix + 1, iz + 1, seed) >> 40) as f32) / 16777216.0;
+    let a = h00 + (h10 - h00) * fx;
+    let b = h01 + (h11 - h01) * fx;
+    a + (b - a) * fz
+}
+
+pub fn v24_fbm2(x: f32, z: f32, seed: u64, octaves: i32) -> f32 {
+    let mut amp: f32 = 1.0;
+    let mut freq: f32 = 1.0;
+    let mut sum: f32 = 0.0;
+    let mut norm: f32 = 0.0;
+    let mut i = 0;
+    while i < octaves {
+        sum += amp * v24_noise2(x * freq, z * freq, seed.wrapping_add((i as u64) * 97));
+        norm += amp;
+        amp *= 0.5;
+        freq *= 2.0;
+        i += 1;
+    }
+    if norm > 0.0 { sum / norm } else { 0.0 }
+}
+
+pub fn v24_noise3(x: f32, y: f32, z: f32, seed: u64) -> f32 {
+    let ix = x.floor() as i32;
+    let iy = y.floor() as i32;
+    let iz = z.floor() as i32;
+    let fx = v24_smooth(x - ix as f32);
+    let fy = v24_smooth(y - iy as f32);
+    let fz = v24_smooth(z - iz as f32);
+    let s = |dx: i32, dy: i32, dz: i32| -> f32 {
+        ((v24_hash3i(ix + dx, iy + dy, iz + dz, seed) >> 40) as f32) / 16777216.0
+    };
+    let c000 = s(0, 0, 0); let c100 = s(1, 0, 0);
+    let c010 = s(0, 1, 0); let c110 = s(1, 1, 0);
+    let c001 = s(0, 0, 1); let c101 = s(1, 0, 1);
+    let c011 = s(0, 1, 1); let c111 = s(1, 1, 1);
+    let x00 = c000 + (c100 - c000) * fx;
+    let x10 = c010 + (c110 - c010) * fx;
+    let x01 = c001 + (c101 - c001) * fx;
+    let x11 = c011 + (c111 - c011) * fx;
+    let y0 = x00 + (x10 - x00) * fy;
+    let y1 = x01 + (x11 - x01) * fy;
+    y0 + (y1 - y0) * fz
+}
+
+pub fn v24_fbm3(x: f32, y: f32, z: f32, seed: u64, octaves: i32) -> f32 {
+    let mut amp: f32 = 1.0;
+    let mut freq: f32 = 1.0;
+    let mut sum: f32 = 0.0;
+    let mut norm: f32 = 0.0;
+    let mut i = 0;
+    while i < octaves {
+        sum += amp * v24_noise3(x * freq, y * freq, z * freq, seed.wrapping_add((i as u64) * 131));
+        norm += amp;
+        amp *= 0.5;
+        freq *= 2.0;
+        i += 1;
+    }
+    if norm > 0.0 { sum / norm } else { 0.0 }
+}
+
+// Lightweight block edit record used by structure/tree builders.
+#[derive(Drop)]
+pub struct BlockEdit {
+    pub x: i32,
+    pub y: i32,
+    pub z: i32,
+    pub state: u16,
+}
+
+fn push_edit(out: &mut Vec<BlockEdit>, x: i32, y: i32, z: i32, state: u16) {
+    if y >= 0 && y <= 255 {
+        out.push(BlockEdit { x, y, z, state });
+    }
+}
+
+#[derive(Drop)]
+pub struct LootEntry {
+    pub item_id: i16,
+    pub count: u8,
+    pub meta: i16,
+}
+
+// ============================================================================
+// SECTION 1: Cat 1 — Biomes, Overworld 256, Trees, Flora, Ores, Ravines,
+// Structures (incl. Desert Well), Spawn, 256 Lighting, Chunk Packing, Border
+// ============================================================================
+
+#[derive(Drop)]
+pub struct BiomeParams {
+    pub id: u8,
+    pub base_height: f32,
+    pub height_var: f32,
+    pub temperature: f32,
+    pub rainfall: f32,
+    pub top_block: u16,
+    pub filler_block: u16,
+    pub tree_density_permille: i32,
+    pub tree_species: u8, // 0 oak, 1 birch, 2 spruce, 3 jungle, 4 acacia, 5 dark oak
+    pub flower_weight: u8,
+    pub grass_weight: u8,
+    pub is_oceanic: bool,
+    pub enable_snow: bool,
+}
+
+pub fn base_biome_id(id: u8) -> u8 {
+    if id >= 128 { id - 128 } else { id }
+}
+
+pub fn is_mutated_biome(id: u8) -> bool {
+    id >= 129 && id <= 167
+}
+
+fn mk_bp(
+    id: u8, bh: f32, hv: f32, temp: f32, rain: f32,
+    top: u16, fill: u16, td: i32, ts: u8, fw: u8, gw: u8,
+    ocean: bool, snow: bool,
+) -> BiomeParams {
+    BiomeParams {
+        id, base_height: bh, height_var: hv, temperature: temp, rainfall: rain,
+        top_block: top, filler_block: fill, tree_density_permille: td,
+        tree_species: ts, flower_weight: fw, grass_weight: gw,
+        is_oceanic: ocean, enable_snow: snow,
+    }
+}
+
+// Complete vanilla 1.8.9 BiomeGenBase table for IDs 0..39 and mutated 129..167.
+pub fn biome_params(id: u8) -> BiomeParams {
+    let g = 2u16 << 4;
+    let d = 3u16 << 4;
+    let st = 1u16 << 4;
+    let sa = 12u16 << 4;
+    let rs = v24_block_state(12, 1);
+    let gr = 13u16 << 4;
+    let my = 110u16 << 4;
+    let hc = 172u16 << 4;
+    let pd = v24_block_state(3, 2);
+    let cd = v24_block_state(3, 1);
+    let sn = 80u16 << 4;
+    match id {
+        0 => mk_bp(0, -1.0, 0.1, 0.5, 0.5, g, d, 0, 0, 0, 1, true, false),            // Ocean
+        1 => mk_bp(1, 0.125, 0.05, 0.8, 0.4, g, d, 1, 0, 4, 10, false, false),       // Plains
+        2 => mk_bp(2, 0.125, 0.05, 2.0, 0.0, sa, sa, 0, 0, 0, 0, false, false),      // Desert
+        3 => mk_bp(3, 1.0, 0.5, 0.2, 0.3, g, d, 3, 2, 1, 2, false, false),           // Extreme Hills
+        4 => mk_bp(4, 0.1, 0.2, 0.7, 0.8, g, d, 25, 0, 4, 3, false, false),          // Forest
+        5 => mk_bp(5, 0.2, 0.2, 0.25, 0.8, g, d, 22, 2, 2, 3, false, false),         // Taiga
+        6 => mk_bp(6, -0.2, 0.1, 0.8, 0.9, g, d, 6, 0, 1, 5, false, false),          // Swampland
+        7 => mk_bp(7, -0.5, 0.0, 0.5, 0.5, g, d, 0, 0, 0, 2, true, false),           // River
+        8 => mk_bp(8, 0.125, 0.05, 2.0, 0.0, 87 << 4, 87 << 4, 0, 0, 0, 0, false, false), // Hell
+        9 => mk_bp(9, 0.125, 0.05, 0.5, 0.5, 121 << 4, 121 << 4, 0, 0, 0, 0, false, false), // Sky
+        10 => mk_bp(10, -1.0, 0.1, 0.0, 0.5, g, d, 0, 0, 0, 1, true, true),          // Frozen Ocean
+        11 => mk_bp(11, -0.5, 0.0, 0.0, 0.5, g, d, 0, 0, 0, 1, true, true),          // Frozen River
+        12 => mk_bp(12, 0.125, 0.05, 0.0, 0.5, g, d, 1, 2, 0, 1, false, true),       // Ice Plains
+        13 => mk_bp(13, 0.45, 0.3, 0.0, 0.5, g, d, 2, 2, 0, 1, false, true),         // Ice Mountains
+        14 => mk_bp(14, 0.2, 0.3, 0.9, 1.0, my, d, 0, 0, 0, 0, false, false),        // Mushroom Island
+        15 => mk_bp(15, 0.0, 0.025, 0.9, 1.0, my, d, 0, 0, 0, 0, false, false),      // Mushroom Shore
+        16 => mk_bp(16, 0.0, 0.025, 0.8, 0.4, sa, sa, 0, 0, 0, 0, false, false),     // Beach
+        17 => mk_bp(17, 0.45, 0.3, 2.0, 0.0, sa, sa, 0, 0, 0, 0, false, false),      // Desert Hills
+        18 => mk_bp(18, 0.45, 0.3, 0.7, 0.8, g, d, 25, 0, 4, 3, false, false),       // Forest Hills
+        19 => mk_bp(19, 0.45, 0.3, 0.25, 0.8, g, d, 22, 2, 2, 3, false, false),      // Taiga Hills
+        20 => mk_bp(20, 0.8, 0.3, 0.2, 0.3, g, d, 3, 2, 1, 2, false, false),         // Extreme Hills Edge
+        21 => mk_bp(21, 0.1, 0.2, 0.95, 0.9, g, d, 45, 3, 4, 25, false, false),      // Jungle
+        22 => mk_bp(22, 0.45, 0.3, 0.95, 0.9, g, d, 45, 3, 4, 25, false, false),     // Jungle Hills
+        23 => mk_bp(23, 0.1, 0.2, 0.95, 0.8, g, d, 8, 3, 4, 15, false, false),       // Jungle Edge
+        24 => mk_bp(24, -1.8, 0.1, 0.5, 0.5, gr, gr, 0, 0, 0, 0, true, false),       // Deep Ocean
+        25 => mk_bp(25, 0.1, 0.8, 0.2, 0.3, st, st, 0, 0, 0, 0, false, false),       // Stone Beach
+        26 => mk_bp(26, 0.0, 0.025, 0.05, 0.3, sa, sa, 0, 0, 0, 0, false, true),     // Cold Beach
+        27 => mk_bp(27, 0.1, 0.2, 0.6, 0.6, g, d, 24, 1, 2, 3, false, false),        // Birch Forest
+        28 => mk_bp(28, 0.45, 0.3, 0.6, 0.6, g, d, 24, 1, 2, 3, false, false),       // Birch Forest Hills
+        29 => mk_bp(29, 0.1, 0.2, 0.7, 0.8, g, d, 38, 5, 2, 3, false, false),        // Roofed Forest
+        30 => mk_bp(30, 0.2, 0.2, -0.5, 0.4, g, d, 20, 2, 1, 2, false, true),        // Cold Taiga
+        31 => mk_bp(31, 0.45, 0.3, -0.5, 0.4, g, d, 20, 2, 1, 2, false, true),       // Cold Taiga Hills
+        32 => mk_bp(32, 0.2, 0.2, 0.3, 0.8, pd, d, 24, 2, 0, 7, false, false),       // Mega Taiga
+        33 => mk_bp(33, 0.45, 0.3, 0.3, 0.8, pd, d, 24, 2, 0, 7, false, false),      // Mega Taiga Hills
+        34 => mk_bp(34, 1.0, 0.5, 0.2, 0.3, g, d, 10, 2, 1, 2, false, false),        // Extreme Hills+
+        35 => mk_bp(35, 0.125, 0.05, 1.2, 0.0, g, d, 5, 4, 4, 20, false, false),     // Savanna
+        36 => mk_bp(36, 1.5, 0.025, 1.0, 0.0, g, d, 5, 4, 4, 20, false, false),      // Savanna Plateau
+        37 => mk_bp(37, 0.1, 0.2, 2.0, 0.0, rs, hc, 0, 0, 0, 0, false, false),       // Mesa
+        38 => mk_bp(38, 1.5, 0.025, 2.0, 0.0, cd, hc, 12, 0, 0, 0, false, false),    // Mesa Plateau F
+        39 => mk_bp(39, 1.5, 0.025, 2.0, 0.0, rs, hc, 0, 0, 0, 0, false, false),     // Mesa Plateau
+        // Mutated 1.8.9 variants (129..167)
+        129 => mk_bp(129, 0.125, 0.05, 0.8, 0.4, g, d, 0, 0, 12, 10, false, false),  // Sunflower Plains
+        130 => mk_bp(130, 0.225, 0.25, 2.0, 0.0, sa, sa, 0, 0, 0, 0, false, false),  // Desert M
+        131 => mk_bp(131, 1.0, 0.5, 0.2, 0.3, gr, gr, 2, 2, 1, 2, false, false),     // Extreme Hills M
+        132 => mk_bp(132, 0.1, 0.4, 0.7, 0.8, g, d, 18, 0, 20, 3, false, false),     // Flower Forest
+        133 => mk_bp(133, 0.3, 0.4, 0.25, 0.8, g, d, 22, 2, 2, 3, false, false),     // Taiga M
+        134 => mk_bp(134, -0.1, 0.3, 0.8, 0.9, g, d, 6, 0, 2, 5, false, false),      // Swampland M
+        140 => mk_bp(140, 0.425, 0.45, 0.0, 0.5, sn, sn, 0, 0, 0, 0, false, true),   // Ice Plains Spikes
+        149 => mk_bp(149, 0.2, 0.4, 0.95, 0.9, g, d, 45, 3, 4, 25, false, false),    // Jungle M
+        151 => mk_bp(151, 0.2, 0.4, 0.95, 0.8, g, d, 8, 3, 4, 15, false, false),     // Jungle Edge M
+        155 => mk_bp(155, 0.2, 0.4, 0.6, 0.6, g, d, 24, 1, 2, 3, false, false),      // Birch Forest M
+        156 => mk_bp(156, 0.55, 0.5, 0.6, 0.6, g, d, 24, 1, 2, 3, false, false),     // Birch Forest Hills M
+        157 => mk_bp(157, 0.2, 0.4, 0.7, 0.8, g, d, 38, 5, 2, 3, false, false),      // Roofed Forest M
+        158 => mk_bp(158, 0.3, 0.4, -0.5, 0.4, g, d, 20, 2, 1, 2, false, true),      // Cold Taiga M
+        160 => mk_bp(160, 0.2, 0.2, 0.25, 0.8, pd, d, 24, 2, 0, 7, false, false),    // Mega Spruce Taiga
+        161 => mk_bp(161, 0.2, 0.2, 0.25, 0.8, pd, d, 24, 2, 0, 7, false, false),    // Redwood Taiga Hills M
+        162 => mk_bp(162, 1.0, 0.5, 0.2, 0.3, gr, gr, 10, 2, 1, 2, false, false),    // Extreme Hills+ M
+        163 => mk_bp(163, 0.3625, 1.225, 1.1, 0.0, g, d, 6, 4, 4, 15, false, false), // Savanna M
+        164 => mk_bp(164, 1.05, 1.2125, 1.0, 0.0, g, d, 6, 4, 4, 15, false, false),  // Savanna Plateau M
+        165 => mk_bp(165, 0.1, 0.2, 2.0, 0.0, rs, hc, 0, 0, 0, 0, false, false),     // Mesa (Bryce)
+        166 => mk_bp(166, 0.45, 0.3, 2.0, 0.0, cd, hc, 12, 0, 0, 0, false, false),   // Mesa Plateau F M
+        167 => mk_bp(167, 0.45, 0.3, 2.0, 0.0, rs, hc, 0, 0, 0, 0, false, false),    // Mesa Plateau M
+        _ => {
+            if id >= 129 && id <= 167 {
+                let mut b = biome_params(id - 128);
+                b.id = id;
+                b.base_height += 0.1;
+                b.height_var += 0.2;
+                b
+            } else {
+                mk_bp(1, 0.125, 0.05, 0.8, 0.4, g, d, 1, 0, 4, 10, false, false)
+            }
+        }
+    }
+}
+
+// Vanilla 1.8.9 snow line formula: temp - (y - 64) * 0.00166667 < 0.15
+pub fn biome_temp_at_y(biome_id: u8, y: i32) -> f32 {
+    let bp = biome_params(biome_id);
+    if y > 64 {
+        bp.temperature - ((y - 64) as f32) * 0.00166667
+    } else {
+        bp.temperature
+    }
+}
+
+pub fn snow_line_cold(biome_id: u8, y: i32) -> bool {
+    let bp = biome_params(biome_id);
+    if bp.enable_snow { return true; }
+    biome_temp_at_y(biome_id, y) < 0.15
+}
+
+#[derive(Drop)]
+pub enum LevelType {
+    Default,
+    Flat,
+    Amplified,
+    LargeBiomes,
+    Customized,
+}
+
+#[derive(Drop)]
+pub struct WorldGenCfg {
+    pub seed: u64,
+    pub level_type: LevelType,
+    pub sea_level: i32,
+    pub height_scale: f32,
+    pub height_offset: f32,
+    pub view_distance: i32,
+    pub world_height: i32,
+}
+
+pub fn default_worldgen_cfg(seed: u64) -> WorldGenCfg {
+    WorldGenCfg {
+        seed,
+        level_type: LevelType::Default,
+        sea_level: 63,
+        height_scale: 1.0,
+        height_offset: 0.0,
+        view_distance: 3,
+        world_height: 256,
+    }
+}
+
+pub fn parse_level_type(s: &str) -> LevelType {
+    match s {
+        "FLAT" | "flat" => LevelType::Flat,
+        "AMPLIFIED" | "amplified" => LevelType::Amplified,
+        "LARGEBIOMES" | "largebiomes" | "largeBiomes" => LevelType::LargeBiomes,
+        "CUSTOMIZED" | "customized" => LevelType::Customized,
+        _ => LevelType::Default,
+    }
+}
+
+pub fn clamp_view_distance(vd: i32) -> i32 {
+    v24_clamp_i32(vd, 2, 16)
+}
+
+// Fast deterministic biome selector supporting LargeBiomes (4x scale).
+pub fn biome_at_cfg(x: i32, z: i32, cfg: &WorldGenCfg) -> u8 {
+    let scale: f32 = match cfg.level_type {
+        LevelType::LargeBiomes => 1200.0,
+        _ => 320.0,
+    };
+    let cont = v24_fbm2(x as f32 / (scale * 1.4), z as f32 / (scale * 1.4), cfg.seed ^ 0x101, 3);
+    let temp = v24_fbm2(x as f32 / scale, z as f32 / scale, cfg.seed ^ 0x202, 2);
+    let wet = v24_fbm2(x as f32 / scale, z as f32 / scale, cfg.seed ^ 0x303, 2);
+    let river = (v24_fbm2(x as f32 / (scale * 0.7), z as f32 / (scale * 0.7), cfg.seed ^ 0x404, 2) - 0.5).abs();
+    let mut_r = v24_hash2i(v24_floor_div(x, 64), v24_floor_div(z, 64), cfg.seed ^ 0x505) % 40;
+    if cont < 0.24 {
+        return 24; // Deep Ocean
+    }
+    if cont < 0.34 {
+        return if temp < 0.25 { 10 } else { 0 }; // Frozen / Ocean
+    }
+    if cont < 0.365 {
+        return if temp < 0.25 { 26 } else { 16 }; // Beach
+    }
+    if river < 0.018 && cont < 0.62 {
+        return if temp < 0.22 { 11 } else { 7 }; // River
+    }
+    let raw: u8 = if temp < 0.25 {
+        if wet > 0.55 { 30 } else { 12 } // Cold Taiga / Ice Plains
+    } else if temp < 0.45 {
+        if cont > 0.66 { 3 } else if wet > 0.62 { 32 } else if wet > 0.4 { 5 } else { 1 }
+    } else if temp < 0.70 {
+        if wet > 0.72 { 6 }
+        else if wet > 0.56 { 29 }
+        else if wet > 0.45 { 27 }
+        else if wet > 0.33 { 4 }
+        else { 1 }
+    } else {
+        if wet > 0.62 { 21 }
+        else if wet > 0.40 { 35 }
+        else if cont > 0.64 { 37 }
+        else { 2 }
+    };
+    if mut_r == 0 && raw == 1 { return 129; }
+    if mut_r == 1 && raw == 4 { return 132; }
+    raw
+}
+
+// Vanilla 1.8.9 parabolic 5x5 biome height smoothing around sea level 63.
+pub fn overworld_column_height_1to1(x: i32, z: i32, cfg: &WorldGenCfg) -> i32 {
+    match cfg.level_type {
+        LevelType::Flat => return cfg.sea_level,
+        _ => {}
+    }
+    let center_bp = biome_params(biome_at_cfg(x, z, cfg));
+    let mut w_sum: f32 = 0.0;
+    let mut bh_sum: f32 = 0.0;
+    let mut hv_sum: f32 = 0.0;
+    let step = 4i32;
+    let mut dz = -2i32;
+    while dz <= 2 {
+        let mut dx = -2i32;
+        while dx <= 2 {
+            let bp = biome_params(biome_at_cfg(x + dx * step, z + dz * step, cfg));
+            let mut bh = bp.base_height;
+            let mut hv = bp.height_var;
+            match cfg.level_type {
+                LevelType::Amplified => {
+                    if bh > 0.0 {
+                        bh = 1.0 + bh * 2.0;
+                        hv = 1.0 + hv * 4.0;
+                    }
+                }
+                _ => {}
+            }
+            let dist_sq = (dx * dx + dz * dz) as f32;
+            let mut w = 10.0 / (dist_sq + 0.2).sqrt();
+            if bh > center_bp.base_height {
+                w *= 0.5;
+            }
+            bh_sum += bh * w;
+            hv_sum += hv * w;
+            w_sum += w;
+            dx += 1;
+        }
+        dz += 1;
+    }
+    let avg_bh = if w_sum > 0.0 { bh_sum / w_sum } else { 0.125 };
+    let avg_hv = if w_sum > 0.0 { hv_sum / w_sum } else { 0.05 };
+    let n_main = v24_fbm2(x as f32 / 84.0, z as f32 / 84.0, cfg.seed ^ 0x711, 4) * 2.0 - 1.0;
+    let n_det = v24_fbm2(x as f32 / 24.0, z as f32 / 24.0, cfg.seed ^ 0x822, 3) * 2.0 - 1.0;
+    let base_y = cfg.sea_level as f32 + avg_bh * 14.0 * cfg.height_scale + cfg.height_offset;
+    let disp = (n_main * 10.0 + n_det * 3.5) * (0.45 + avg_hv * 2.4) * cfg.height_scale;
+    v24_clamp_i32((base_y + disp) as i32, 4, cfg.world_height - 12)
+}
+
+pub fn mesa_clay_meta(y: i32, seed: u64) -> u8 {
+    let shift = ((v24_hash2i(y, 17, seed ^ 0x4E5A) % 3) as i32) - 1;
+    let band = v24_rem_euclid(y + shift, 16);
+    match band {
+        0 | 1 | 2 => 1,   // orange
+        3 => 4,           // yellow
+        4 | 5 => 12,      // brown
+        6 => 14,          // red
+        7 | 8 => 0,       // white
+        9 => 8,           // light gray
+        10 | 11 => 1,     // orange
+        _ => 255,         // 255 => plain hardened clay (172)
+    }
+}
+
+pub fn bedrock_at(x: i32, y: i32, z: i32, max_y: i32, seed: u64) -> bool {
+    if y == 0 { return true; }
+    if y > 0 && y <= 4 {
+        let r = (v24_hash3i(x, y, z, seed ^ 0xBED0) % 5) as i32;
+        return r >= y;
+    }
+    if max_y > 0 {
+        if y == max_y { return true; }
+        if y >= max_y - 4 && y < max_y {
+            let d = max_y - y;
+            let r = (v24_hash3i(x, y, z, seed ^ 0xBED1) % 5) as i32;
+            return r >= d;
+        }
+    }
+    false
+}
+
+// Exact vanilla-style biome surface replacement for column (x, y, z).
+pub fn gen_biome_terrain(x: i32, y: i32, z: i32, surface_y: i32, biome_id: u8, seed: u64) -> u16 {
+    if y < 0 || y > 255 { return 0; }
+    if bedrock_at(x, y, z, -1, seed) { return 7 << 4; }
+    let sea = 63i32;
+    let b = base_biome_id(biome_id);
+    if y > surface_y {
+        if y <= sea {
+            if y == sea && snow_line_cold(biome_id, y) { return 79 << 4; } // Ice
+            return 9 << 4; // Still water
+        }
+        if y == surface_y + 1 && surface_y >= sea && snow_line_cold(biome_id, y) {
+            return 78 << 4; // Snow layer
+        }
+        return 0;
+    }
+    let bp = biome_params(biome_id);
+    let depth = surface_y - y;
+    let noise = v24_noise2(x as f32 / 14.0, z as f32 / 14.0, seed ^ 0xCAFE);
+    // Mesa terracotta strata
+    if b == 37 || b == 38 || b == 39 {
+        if depth == 0 && surface_y >= sea {
+            if b == 38 { return v24_block_state(3, 1); } // coarse dirt
+            return v24_block_state(12, 1); // red sand
+        }
+        if depth <= 15 && y >= 58 {
+            let m = mesa_clay_meta(y, seed);
+            return if m == 255 { 172 << 4 } else { v24_block_state(159, m) };
+        }
+        return 1 << 4;
+    }
+    // Extreme hills stone/gravel patches
+    if b == 3 || b == 20 || b == 34 {
+        if depth == 0 {
+            if noise > 0.72 { return 1 << 4; }
+            if biome_id == 131 || biome_id == 162 { return 13 << 4; }
+            return bp.top_block;
+        }
+        if depth <= 3 {
+            if noise > 0.72 { return 1 << 4; }
+            return bp.filler_block;
+        }
+        return 1 << 4;
+    }
+    // Desert / Beach sand + sandstone beneath
+    if b == 2 || b == 17 || b == 16 || b == 26 {
+        if depth == 0 { return 12 << 4; }
+        if depth <= 3 { return 12 << 4; }
+        if depth <= 7 { return 24 << 4; } // 4 sandstone
+        return 1 << 4;
+    }
+    // Swamp clay floor patches under water
+    if b == 6 && surface_y < sea && depth <= 2 && noise > 0.68 {
+        return 82 << 4; // Clay
+    }
+    // Standard surface / filler
+    if depth == 0 {
+        if surface_y < sea && (bp.top_block >> 4) == 2 {
+            return if noise > 0.6 { 12 << 4 } else { 3 << 4 };
+        }
+        return bp.top_block;
+    }
+    if depth <= 3 {
+        return bp.filler_block;
+    }
+    1 << 4 // Stone
+}
+
+// 6 vanilla tree species builders (0 oak/big oak, 1 birch, 2 spruce/mega,
+// 3 jungle/mega+cocoa+vines, 4 diagonal acacia, 5 2x2 dark oak).
+pub fn build_tree(species: u8, x: i32, y: i32, z: i32, seed: u64) -> Vec<BlockEdit> {
+    let mut out: Vec<BlockEdit> = Vec::new();
+    let mut rng = v24_hash3i(x, y, z, seed ^ 0x7BEE);
+    match species {
+        1 => {
+            // Birch (height 5..7)
+            let h = 5 + v24_rng_int(&mut rng, 3);
+            let log = v24_block_state(17, 2);
+            let leaf = v24_block_state(18, 2);
+            let mut dy = 0;
+            while dy < h { push_edit(&mut out, x, y + dy, z, log); dy += 1; }
+            let mut ly = h - 3;
+            while ly <= h {
+                let r = if ly >= h { 1 } else { 2 };
+                let mut dz = -r;
+                while dz <= r {
+                    let mut dx = -r;
+                    while dx <= r {
+                        if !(dx == 0 && dz == 0 && ly < h) && !(v24_abs_i32(dx) == r && v24_abs_i32(dz) == r && ly == h) {
+                            push_edit(&mut out, x + dx, y + ly, z + dz, leaf);
+                        }
+                        dx += 1;
+                    }
+                    dz += 1;
+                }
+                ly += 1;
+            }
+        }
+        2 => {
+            // Spruce/Pine (+ 2x2 mega spruce 1/4)
+            let mega = v24_rng_int(&mut rng, 4) == 0;
+            let log = v24_block_state(17, 1);
+            let leaf = v24_block_state(18, 1);
+            if mega {
+                let h = 14 + v24_rng_int(&mut rng, 6);
+                let mut dy = 0;
+                while dy < h {
+                    push_edit(&mut out, x, y + dy, z, log);
+                    push_edit(&mut out, x + 1, y + dy, z, log);
+                    push_edit(&mut out, x, y + dy, z + 1, log);
+                    push_edit(&mut out, x + 1, y + dy, z + 1, log);
+                    dy += 1;
+                }
+                let mut ly = h - 8;
+                while ly <= h + 1 {
+                    let r = v24_clamp_i32((h + 1 - ly) / 2, 1, 3);
+                    let mut dz = -r;
+                    while dz <= r + 1 {
+                        let mut dx = -r;
+                        while dx <= r + 1 {
+                            if dx * dx + dz * dz <= (r + 1) * (r + 1) {
+                                push_edit(&mut out, x + dx, y + ly, z + dz, leaf);
+                            }
+                            dx += 1;
+                        }
+                        dz += 1;
+                    }
+                    ly += 1;
+                }
+            } else {
+                let h = 7 + v24_rng_int(&mut rng, 4);
+                let mut dy = 0;
+                while dy < h { push_edit(&mut out, x, y + dy, z, log); dy += 1; }
+                let mut ly = 2;
+                while ly <= h {
+                    let r = if ly == h { 0 } else if (ly % 2) == 0 { 2 } else { 1 };
+                    let mut dz = -r;
+                    while dz <= r {
+                        let mut dx = -r;
+                        while dx <= r {
+                            if !(dx == 0 && dz == 0 && ly < h) && !(r == 2 && v24_abs_i32(dx) == 2 && v24_abs_i32(dz) == 2) {
+                                push_edit(&mut out, x + dx, y + ly, z + dz, leaf);
+                            }
+                            dx += 1;
+                        }
+                        dz += 1;
+                    }
+                    ly += 1;
+                }
+            }
+        }
+        3 => {
+            // Jungle (+ 2x2 mega + cocoa pods 127 + vines 106)
+            let mega = v24_rng_int(&mut rng, 3) == 0;
+            let log = v24_block_state(17, 3);
+            let leaf = v24_block_state(18, 3);
+            let h = if mega { 16 + v24_rng_int(&mut rng, 8) } else { 6 + v24_rng_int(&mut rng, 5) };
+            let mut dy = 0;
+            while dy < h {
+                push_edit(&mut out, x, y + dy, z, log);
+                if mega {
+                    push_edit(&mut out, x + 1, y + dy, z, log);
+                    push_edit(&mut out, x, y + dy, z + 1, log);
+                    push_edit(&mut out, x + 1, y + dy, z + 1, log);
+                }
+                if dy >= 2 && dy < h - 2 && v24_rng_int(&mut rng, 4) == 0 {
+                    push_edit(&mut out, x - 1, y + dy, z, v24_block_state(127, 3)); // cocoa pod
+                }
+                dy += 1;
+            }
+            let r = if mega { 3 } else { 2 };
+            let mut ly = h - 2;
+            while ly <= h + 1 {
+                let rad = if ly == h + 1 { r - 1 } else { r };
+                let mut dz = -rad;
+                while dz <= rad + (if mega { 1 } else { 0 }) {
+                    let mut dx = -rad;
+                    while dx <= rad + (if mega { 1 } else { 0 }) {
+                        if !(dx == 0 && dz == 0 && ly < h) {
+                            push_edit(&mut out, x + dx, y + ly, z + dz, leaf);
+                        }
+                        if ly == h - 2 && (v24_abs_i32(dx) == rad || v24_abs_i32(dz) == rad) && v24_rng_int(&mut rng, 3) == 0 {
+                            let mut vy = 1;
+                            while vy <= 3 {
+                                push_edit(&mut out, x + dx, y + ly - vy, z + dz, v24_block_state(106, 1)); // vine
+                                vy += 1;
+                            }
+                        }
+                        dx += 1;
+                    }
+                    dz += 1;
+                }
+                ly += 1;
+            }
+        }
+        4 => {
+            // Diagonal Acacia (savanna)
+            let h = 5 + v24_rng_int(&mut rng, 3);
+            let log = v24_block_state(162, 0);
+            let leaf = v24_block_state(161, 0);
+            let sx = if v24_rng_int(&mut rng, 2) == 0 { 1 } else { -1 };
+            let sz = if v24_rng_int(&mut rng, 2) == 0 { 0 } else { 1 };
+            let mut cx = x;
+            let mut cz = z;
+            let mut dy = 0;
+            while dy < h {
+                if dy >= 2 { cx += sx; cz += sz; }
+                push_edit(&mut out, cx, y + dy, cz, log);
+                dy += 1;
+            }
+            let mut dz = -2;
+            while dz <= 2 {
+                let mut dx = -2;
+                while dx <= 2 {
+                    if !(v24_abs_i32(dx) == 2 && v24_abs_i32(dz) == 2) {
+                        push_edit(&mut out, cx + dx, y + h - 1, cz + dz, leaf);
+                    }
+                    if v24_abs_i32(dx) <= 1 && v24_abs_i32(dz) <= 1 {
+                        push_edit(&mut out, cx + dx, y + h, cz + dz, leaf);
+                    }
+                    dx += 1;
+                }
+                dz += 1;
+            }
+        }
+        5 => {
+            // 2x2 Dark Oak (roofed forest)
+            let h = 6 + v24_rng_int(&mut rng, 3);
+            let log = v24_block_state(162, 1);
+            let leaf = v24_block_state(161, 1);
+            let mut dy = 0;
+            while dy < h {
+                push_edit(&mut out, x, y + dy, z, log);
+                push_edit(&mut out, x + 1, y + dy, z, log);
+                push_edit(&mut out, x, y + dy, z + 1, log);
+                push_edit(&mut out, x + 1, y + dy, z + 1, log);
+                dy += 1;
+            }
+            let mut ly = h - 2;
+            while ly <= h + 1 {
+                let r = if ly == h + 1 { 2 } else { 3 };
+                let mut dz = -r;
+                while dz <= r + 1 {
+                    let mut dx = -r;
+                    while dx <= r + 1 {
+                        if !(v24_abs_i32(dx) == r && v24_abs_i32(dz) == r) {
+                            push_edit(&mut out, x + dx, y + ly, z + dz, leaf);
+                        }
+                        dx += 1;
+                    }
+                    dz += 1;
+                }
+                ly += 1;
+            }
+        }
+        _ => {
+            // Oak (+ big oak variant 1/10)
+            let big = v24_rng_int(&mut rng, 10) == 0;
+            let h = if big { 9 + v24_rng_int(&mut rng, 4) } else { 4 + v24_rng_int(&mut rng, 3) };
+            let log = v24_block_state(17, 0);
+            let leaf = v24_block_state(18, 0);
+            let mut dy = 0;
+            while dy < h { push_edit(&mut out, x, y + dy, z, log); dy += 1; }
+            let r = if big { 3 } else { 2 };
+            let mut ly = h - 3;
+            while ly <= h {
+                let rad = if ly == h { 1 } else { r };
+                let mut dz = -rad;
+                while dz <= rad {
+                    let mut dx = -rad;
+                    while dx <= rad {
+                        if !(dx == 0 && dz == 0 && ly < h) && !(v24_abs_i32(dx) == rad && v24_abs_i32(dz) == rad && ly == h) {
+                            push_edit(&mut out, x + dx, y + ly, z + dz, leaf);
+                        }
+                        dx += 1;
+                    }
+                    dz += 1;
+                }
+                ly += 1;
+            }
+        }
+    }
+    out
+}
+
+// All 1.8.9 flowers/flora: returns (bottom_state, optional_top_state for id 175).
+pub fn flora_block_for_biome(biome_id: u8, x: i32, z: i32, seed: u64) -> Option<(u16, u16)> {
+    let b = base_biome_id(biome_id);
+    let h = v24_hash2i(x, z, seed ^ 0xF102);
+    let r = (h % 1000) as i32;
+    if b == 2 || b == 17 {
+        if r < 15 { return Some((81 << 4, 0)); } // Cactus
+        if r < 35 { return Some((32 << 4, 0)); } // Dead bush
+        return None;
+    }
+    if b == 37 || b == 38 || b == 39 {
+        if r < 20 { return Some((32 << 4, 0)); }
+        return None;
+    }
+    if b == 14 || b == 15 {
+        if r < 25 { return Some((if (h & 1) == 0 { 39 << 4 } else { 40 << 4 }, 0)); }
+        return None;
+    }
+    if b == 6 {
+        if r < 25 { return Some((v24_block_state(38, 1), 0)); } // Blue Orchid
+        if r < 40 { return Some((111 << 4, 0)); }               // Lily pad (water surface)
+        if r < 55 { return Some((39 << 4, 0)); }
+        if r < 120 { return Some((v24_block_state(31, 1), 0)); }
+        return None;
+    }
+    if biome_id == 129 && r < 60 {
+        return Some((v24_block_state(175, 0), v24_block_state(175, 8))); // Sunflower
+    }
+    if biome_id == 132 && r < 80 {
+        let m = ((h >> 8) % 9) as u8; // all 9 red_flower variants
+        return Some((v24_block_state(38, m), 0));
+    }
+    if r < 8 { return Some((37 << 4, 0)); }                       // Dandelion
+    if r < 14 { return Some((v24_block_state(38, 0), 0)); }       // Poppy
+    if r < 18 { return Some((v24_block_state(38, 2), 0)); }       // Allium
+    if r < 22 { return Some((v24_block_state(38, 3), 0)); }       // Azure Bluet
+    if r < 28 { return Some((v24_block_state(38, 4 + (((h >> 4) % 4) as u8)), 0)); } // 4 tulips
+    if r < 31 { return Some((v24_block_state(38, 8), 0)); }       // Oxeye Daisy
+    if r < 35 { return Some((v24_block_state(175, 2), v24_block_state(175, 8))); } // Double tallgrass
+    if r < 37 { return Some((86 << 4, 0)); }                      // Pumpkin
+    if r < 38 && (b == 21 || b == 22) { return Some((103 << 4, 0)); } // Melon
+    if r < 41 { return Some((83 << 4, 0)); }                      // Sugarcane (near water)
+    if (b == 5 || b == 19 || b == 21 || b == 32) && r < 95 {
+        return Some((v24_block_state(31, 2), 0));                 // Fern
+    }
+    if r < 105 { return Some((v24_block_state(31, 1), 0)); }      // Tall grass
+    None
+}
+
+// WorldGenMinable ore/stone variant veins (coal, iron, gold, lapis triangle y=16,
+// redstone, diamond, emerald 1-block in extreme hills, granite/diorite/andesite/dirt/gravel).
+pub fn ore_vein_block(x: i32, y: i32, z: i32, biome_id: u8, seed: u64) -> Option<u16> {
+    if y <= 0 || y > 127 { return None; }
+    let b = base_biome_id(biome_id);
+    // Emerald: 1-block ore in Extreme Hills y=4..31
+    if (b == 3 || b == 34 || b == 20) && y >= 4 && y <= 31 {
+        if (v24_hash3i(x, y, z, seed ^ 0xE3E2) % 380) == 0 {
+            return Some(129 << 4);
+        }
+    }
+    let gx = v24_floor_div(x, 3);
+    let gy = v24_floor_div(y, 2);
+    let gz = v24_floor_div(z, 3);
+    let r = (v24_hash3i(gx, gy, gz, seed ^ 0x0AE0) % 1000) as i32;
+    if y <= 16 && r < 6 { return Some(56 << 4); }                // Diamond
+    if y <= 16 && r >= 6 && r < 24 { return Some(73 << 4); }     // Redstone
+    // Lapis triangle distribution peaked at y=16 (range 0..32)
+    if y >= 1 && y <= 32 {
+        let tri = 16 - v24_abs_i32(y - 16);
+        if r >= 24 && r < 24 + tri { return Some(21 << 4); }     // Lapis
+    }
+    if y <= 32 && r >= 45 && r < 57 { return Some(14 << 4); }    // Gold
+    if y <= 64 && r >= 60 && r < 95 { return Some(15 << 4); }    // Iron
+    if y <= 127 && r >= 100 && r < 155 { return Some(16 << 4); } // Coal
+    if y <= 80 && r >= 160 && r < 185 { return Some(v24_block_state(1, 1)); } // Granite
+    if y <= 80 && r >= 185 && r < 210 { return Some(v24_block_state(1, 3)); } // Diorite
+    if y <= 80 && r >= 210 && r < 235 { return Some(v24_block_state(1, 5)); } // Andesite
+    if y <= 120 && r >= 240 && r < 260 { return Some(13 << 4); } // Gravel
+    if y <= 120 && r >= 260 && r < 280 { return Some(3 << 4); }  // Dirt
+    None
+}
+
+// MapGenRavine: vertical elliptical canyons carved through stone/dirt/sand.
+pub fn ravine_carve_at(x: i32, y: i32, z: i32, seed: u64) -> bool {
+    if y < 10 || y > 72 { return false; }
+    let n1 = (v24_fbm2(x as f32 / 90.0, z as f32 / 90.0, seed ^ 0xA417, 2) - 0.5).abs();
+    if n1 > 0.022 { return false; }
+    let n2 = v24_fbm2(x as f32 / 40.0, z as f32 / 40.0, seed ^ 0xA418, 2);
+    let yc = 20.0 + n2 * 36.0;
+    let dy = ((y as f32) - yc) / 18.0;
+    let w = (n1 / 0.022) * (1.0 + 0.25 * (y as f32 * 0.3).sin());
+    w * w + dy * dy * 0.35 < 0.85
+}
+
+pub fn lake_or_spring_at(x: i32, y: i32, z: i32, surface_y: i32, biome_id: u8, seed: u64) -> Option<u16> {
+    if y <= 10 && y >= 1 {
+        return Some(11 << 4); // Underground lava
+    }
+    let h = v24_hash2i(v24_floor_div(x, 16), v24_floor_div(z, 16), seed ^ 0x1A4E);
+    if y == surface_y - 1 && surface_y >= 64 && surface_y <= 80 && (h % 80) == 0 {
+        let b = base_biome_id(biome_id);
+        return Some(if b == 2 { 11 << 4 } else { 9 << 4 });
+    }
+    None
+}
+
+// ---------- Structures (1.8.9) ----------
+
+pub fn structure_loot(kind: u8, seed: u64) -> Vec<LootEntry> {
+    let mut rng = seed ^ ((kind as u64) * 0x9E37);
+    let mut out: Vec<LootEntry> = Vec::new();
+    match kind {
+        1 => { // Blacksmith
+            out.push(LootEntry { item_id: 265, count: (2 + v24_rng_int(&mut rng, 4)) as u8, meta: 0 });
+            out.push(LootEntry { item_id: 297, count: (1 + v24_rng_int(&mut rng, 3)) as u8, meta: 0 });
+            out.push(LootEntry { item_id: 49, count: (3 + v24_rng_int(&mut rng, 4)) as u8, meta: 0 });
+            if v24_rng_int(&mut rng, 3) == 0 { out.push(LootEntry { item_id: 264, count: 1, meta: 0 }); }
+        }
+        2 => { // Desert Temple
+            out.push(LootEntry { item_id: 266, count: (2 + v24_rng_int(&mut rng, 6)) as u8, meta: 0 });
+            out.push(LootEntry { item_id: 352, count: (3 + v24_rng_int(&mut rng, 4)) as u8, meta: 0 });
+            if v24_rng_int(&mut rng, 2) == 0 { out.push(LootEntry { item_id: 388, count: 2, meta: 0 }); }
+            if v24_rng_int(&mut rng, 3) == 0 { out.push(LootEntry { item_id: 322, count: 1, meta: 1 }); }
+        }
+        3 => { // Jungle Temple
+            out.push(LootEntry { item_id: 265, count: (1 + v24_rng_int(&mut rng, 5)) as u8, meta: 0 });
+            out.push(LootEntry { item_id: 266, count: (2 + v24_rng_int(&mut rng, 5)) as u8, meta: 0 });
+            out.push(LootEntry { item_id: 367, count: (3 + v24_rng_int(&mut rng, 4)) as u8, meta: 0 });
+        }
+        5 => { // Dungeon
+            out.push(LootEntry { item_id: 329, count: 1, meta: 0 }); // Saddle
+            out.push(LootEntry { item_id: 287, count: (2 + v24_rng_int(&mut rng, 4)) as u8, meta: 0 });
+            out.push(LootEntry { item_id: 331, count: (1 + v24_rng_int(&mut rng, 4)) as u8, meta: 0 });
+            out.push(LootEntry { item_id: 296, count: (2 + v24_rng_int(&mut rng, 4)) as u8, meta: 0 });
+        }
+        6 => { // Stronghold
+            out.push(LootEntry { item_id: 368, count: 1, meta: 0 });
+            out.push(LootEntry { item_id: 265, count: (2 + v24_rng_int(&mut rng, 4)) as u8, meta: 0 });
+            out.push(LootEntry { item_id: 340, count: 3, meta: 0 });
+        }
+        8 => { // Mineshaft
+            out.push(LootEntry { item_id: 66, count: (4 + v24_rng_int(&mut rng, 6)) as u8, meta: 0 });
+            out.push(LootEntry { item_id: 50, count: (2 + v24_rng_int(&mut rng, 8)) as u8, meta: 0 });
+            out.push(LootEntry { item_id: 265, count: (1 + v24_rng_int(&mut rng, 3)) as u8, meta: 0 });
+        }
+        _ => { // Nether Fortress etc.
+            out.push(LootEntry { item_id: 372, count: (2 + v24_rng_int(&mut rng, 4)) as u8, meta: 0 });
+            out.push(LootEntry { item_id: 266, count: (1 + v24_rng_int(&mut rng, 3)) as u8, meta: 0 });
+            out.push(LootEntry { item_id: 264, count: 1, meta: 0 });
+        }
+    }
+    out
+}
+
+pub fn build_village(ox: i32, oy: i32, oz: i32, biome_id: u8, seed: u64) -> Vec<BlockEdit> {
+    let mut out: Vec<BlockEdit> = Vec::new();
+    let b = base_biome_id(biome_id);
+    let wall = if b == 2 { 24u16 << 4 } else { 5u16 << 4 };
+    let path = if b == 2 { 24u16 << 4 } else { 13u16 << 4 };
+    let pillar = if b == 2 { v24_block_state(24, 2) } else if b == 35 { v24_block_state(162, 0) } else { 17u16 << 4 };
+    let roof = if b == 2 { 24u16 << 4 } else { 4u16 << 4 };
+    let _ = seed;
+    // Central well (6x6)
+    let mut dx = 0;
+    while dx < 6 {
+        let mut dz = 0;
+        while dz < 6 {
+            let edge = dx == 0 || dx == 5 || dz == 0 || dz == 5;
+            push_edit(&mut out, ox + dx, oy, oz + dz, if edge { roof } else { 9 << 4 });
+            if (dx == 0 || dx == 5) && (dz == 0 || dz == 5) {
+                push_edit(&mut out, ox + dx, oy + 1, oz + dz, 85 << 4);
+                push_edit(&mut out, ox + dx, oy + 2, oz + dz, 85 << 4);
+            }
+            push_edit(&mut out, ox + dx, oy + 3, oz + dz, roof);
+            dz += 1;
+        }
+        dx += 1;
+    }
+    // Cross paths
+    let mut p = -12;
+    while p <= 17 {
+        push_edit(&mut out, ox + p, oy - 1, oz + 2, path);
+        push_edit(&mut out, ox + p, oy - 1, oz + 3, path);
+        push_edit(&mut out, ox + 2, oy - 1, oz + p, path);
+        push_edit(&mut out, ox + 3, oy - 1, oz + p, path);
+        p += 1;
+    }
+    // Blacksmith (lava + furnaces + anvil + chest)
+    let bx = ox + 7;
+    let bz = oz + 4;
+    let mut ix = 0;
+    while ix < 7 {
+        let mut iz = 0;
+        while iz < 6 {
+            push_edit(&mut out, bx + ix, oy - 1, bz + iz, 4 << 4);
+            let mut iy = 0;
+            while iy <= 3 {
+                let border = ix == 0 || ix == 6 || iz == 0 || iz == 5;
+                if iy == 3 {
+                    push_edit(&mut out, bx + ix, oy + iy, bz + iz, roof);
+                } else if border && !(iz == 0 && ix == 3 && iy < 2) {
+                    push_edit(&mut out, bx + ix, oy + iy, bz + iz, wall);
+                } else {
+                    push_edit(&mut out, bx + ix, oy + iy, bz + iz, 0);
+                }
+                iy += 1;
+            }
+            iz += 1;
+        }
+        ix += 1;
+    }
+    push_edit(&mut out, bx + 1, oy, bz + 4, 11 << 4); // Lava
+    push_edit(&mut out, bx + 2, oy, bz + 4, 61 << 4); // Furnace
+    push_edit(&mut out, bx + 3, oy, bz + 4, 61 << 4); // Furnace
+    push_edit(&mut out, bx + 5, oy, bz + 2, 145 << 4); // Anvil
+    push_edit(&mut out, bx + 5, oy, bz + 4, 54 << 4); // Loot chest
+    push_edit(&mut out, bx, oy, bz, pillar);
+    // Wheat farm
+    let fx = ox - 9;
+    let fz = oz + 5;
+    let mut k = 0;
+    while k < 7 {
+        push_edit(&mut out, fx + k, oy - 1, fz, pillar);
+        push_edit(&mut out, fx + k, oy - 1, fz + 4, pillar);
+        let mut j = 1;
+        while j < 4 {
+            if k == 3 {
+                push_edit(&mut out, fx + k, oy - 1, fz + j, 9 << 4);
+            } else {
+                push_edit(&mut out, fx + k, oy - 1, fz + j, v24_block_state(60, 7));
+                push_edit(&mut out, fx + k, oy, fz + j, v24_block_state(59, 5));
+            }
+            j += 1;
+        }
+        k += 1;
+    }
+    // Simple church tower (stone/sandstone)
+    let cx = ox - 8;
+    let cz = oz - 8;
+    let mut tx = 0;
+    while tx < 5 {
+        let mut tz = 0;
+        while tz < 5 {
+            let mut ty = 0;
+            while ty <= 7 {
+                let border = tx == 0 || tx == 4 || tz == 0 || tz == 4;
+                if border || ty == 0 || ty == 7 {
+                    push_edit(&mut out, cx + tx, oy + ty, cz + tz, if b == 2 { 24 << 4 } else { 4 << 4 });
+                } else {
+                    push_edit(&mut out, cx + tx, oy + ty, cz + tz, 0);
+                }
+                ty += 1;
+            }
+            tz += 1;
+        }
+        tx += 1;
+    }
+    out
+}
+
+pub fn build_desert_temple(ox: i32, oy: i32, oz: i32, seed: u64) -> Vec<BlockEdit> {
+    let mut out: Vec<BlockEdit> = Vec::new();
+    let _ = seed;
+    let ss = 24u16 << 4;
+    let orange = v24_block_state(159, 1);
+    let blue = v24_block_state(159, 11);
+    // 21x21 stepped pyramid
+    let mut layer = 0;
+    while layer <= 10 {
+        let r = 10 - layer;
+        let mut dx = -r;
+        while dx <= r {
+            let mut dz = -r;
+            while dz <= r {
+                let edge = v24_abs_i32(dx) == r || v24_abs_i32(dz) == r || layer == 10;
+                if edge {
+                    push_edit(&mut out, ox + dx, oy + layer, oz + dz, ss);
+                } else if layer > 0 {
+                    push_edit(&mut out, ox + dx, oy + layer, oz + dz, 0);
+                }
+                dz += 1;
+            }
+            dx += 1;
+        }
+        layer += 1;
+    }
+    // Floor blue terracotta center + entrance
+    push_edit(&mut out, ox, oy, oz, blue);
+    push_edit(&mut out, ox, oy + 1, oz + 10, 0);
+    push_edit(&mut out, ox, oy + 2, oz + 10, 0);
+    // Orange cross motif on floor
+    let mut d = -2;
+    while d <= 2 {
+        if d != 0 {
+            push_edit(&mut out, ox + d, oy, oz, orange);
+            push_edit(&mut out, ox, oy, oz + d, orange);
+        }
+        d += 1;
+    }
+    // Treasure shaft down 12 blocks + pressure plate + 9 TNT + 4 chests
+    let mut dy = -12;
+    while dy < 0 {
+        let mut dx = -1;
+        while dx <= 1 {
+            let mut dz = -1;
+            while dz <= 1 {
+                push_edit(&mut out, ox + dx, oy + dy, oz + dz, 0);
+                dz += 1;
+            }
+            dx += 1;
+        }
+        dy += 1;
+    }
+    push_edit(&mut out, ox, oy - 11, oz, 70 << 4); // Stone pressure plate
+    let mut dx = -1;
+    while dx <= 1 {
+        let mut dz = -1;
+        while dz <= 1 {
+            push_edit(&mut out, ox + dx, oy - 12, oz + dz, 46 << 4); // 9 TNT
+            dz += 1;
+        }
+        dx += 1;
+    }
+    push_edit(&mut out, ox - 2, oy - 11, oz, 54 << 4);
+    push_edit(&mut out, ox + 2, oy - 11, oz, 54 << 4);
+    push_edit(&mut out, ox, oy - 11, oz - 2, 54 << 4);
+    push_edit(&mut out, ox, oy - 11, oz + 2, 54 << 4);
+    out
+}
+
+pub fn build_jungle_temple(ox: i32, oy: i32, oz: i32, seed: u64) -> Vec<BlockEdit> {
+    let mut out: Vec<BlockEdit> = Vec::new();
+    let _ = seed;
+    let mossy = 48u16 << 4;
+    let cobble = 4u16 << 4;
+    let mut dx = 0;
+    while dx < 12 {
+        let mut dz = 0;
+        while dz < 15 {
+            let mut dy = -3;
+            while dy <= 6 {
+                let wall = dx == 0 || dx == 11 || dz == 0 || dz == 14 || dy == -3 || dy == 6;
+                if wall {
+                    let s = if ((dx + dz + dy) & 1) == 0 { mossy } else { cobble };
+                    push_edit(&mut out, ox + dx, oy + dy, oz + dz, s);
+                } else {
+                    push_edit(&mut out, ox + dx, oy + dy, oz + dz, 0);
+                }
+                dy += 1;
+            }
+            dz += 1;
+        }
+        dx += 1;
+    }
+    // Trap corridor: tripwire hooks + wire + 2 dispensers
+    push_edit(&mut out, ox + 2, oy - 1, oz + 5, v24_block_state(131, 1));
+    push_edit(&mut out, ox + 3, oy - 1, oz + 5, 132 << 4);
+    push_edit(&mut out, ox + 4, oy - 1, oz + 5, 132 << 4);
+    push_edit(&mut out, ox + 5, oy - 1, oz + 5, v24_block_state(131, 3));
+    push_edit(&mut out, ox + 1, oy - 1, oz + 5, 23 << 4);
+    push_edit(&mut out, ox + 10, oy - 1, oz + 5, 23 << 4);
+    // Lever puzzle (3 levers)
+    push_edit(&mut out, ox + 4, oy - 1, oz + 12, 69 << 4);
+    push_edit(&mut out, ox + 6, oy - 1, oz + 12, 69 << 4);
+    push_edit(&mut out, ox + 8, oy - 1, oz + 12, 69 << 4);
+    // 2 loot chests
+    push_edit(&mut out, ox + 2, oy - 2, oz + 12, 54 << 4);
+    push_edit(&mut out, ox + 9, oy - 2, oz + 12, 54 << 4);
+    out
+}
+
+pub fn build_witch_hut(ox: i32, oy: i32, oz: i32) -> Vec<BlockEdit> {
+    let mut out: Vec<BlockEdit> = Vec::new();
+    let spruce = v24_block_state(5, 1);
+    let log = 17u16 << 4;
+    let mut dx = 0;
+    while dx < 7 {
+        let mut dz = 0;
+        while dz < 9 {
+            push_edit(&mut out, ox + dx, oy + 2, oz + dz, spruce);
+            let corner = (dx == 0 || dx == 6) && (dz == 0 || dz == 8);
+            if corner {
+                let mut dy = -2;
+                while dy <= 5 { push_edit(&mut out, ox + dx, oy + dy, oz + dz, log); dy += 1; }
+            }
+            if dx == 0 || dx == 6 || dz == 0 || dz == 8 {
+                if !(dz == 0 && dx == 3) {
+                    push_edit(&mut out, ox + dx, oy + 3, oz + dz, spruce);
+                    push_edit(&mut out, ox + dx, oy + 4, oz + dz, spruce);
+                }
+            }
+            push_edit(&mut out, ox + dx, oy + 5, oz + dz, spruce);
+            dz += 1;
+        }
+        dx += 1;
+    }
+    push_edit(&mut out, ox + 2, oy + 3, oz + 6, 118 << 4); // Cauldron
+    push_edit(&mut out, ox + 3, oy + 3, oz + 6, 58 << 4);  // Crafting table
+    push_edit(&mut out, ox + 1, oy + 3, oz + 4, 140 << 4); // Flower pot
+    out
+}
+
+pub fn build_dungeon(ox: i32, oy: i32, oz: i32, seed: u64) -> (Vec<BlockEdit>, u8) {
+    let mut out: Vec<BlockEdit> = Vec::new();
+    let mut rng = v24_hash3i(ox, oy, oz, seed ^ 0xD046);
+    let hx = 2 + v24_rng_int(&mut rng, 2); // 5 or 7 wide
+    let hz = 2 + v24_rng_int(&mut rng, 2);
+    let mut dx = -hx;
+    while dx <= hx {
+        let mut dz = -hz;
+        while dz <= hz {
+            let mut dy = -1;
+            while dy <= 4 {
+                if dy == -1 {
+                    let s = if v24_rng_int(&mut rng, 4) == 0 { 4 << 4 } else { 48 << 4 };
+                    push_edit(&mut out, ox + dx, oy + dy, oz + dz, s);
+                } else if v24_abs_i32(dx) == hx || v24_abs_i32(dz) == hz || dy == 4 {
+                    push_edit(&mut out, ox + dx, oy + dy, oz + dz, 4 << 4);
+                } else {
+                    push_edit(&mut out, ox + dx, oy + dy, oz + dz, 0);
+                }
+                dy += 1;
+            }
+            dz += 1;
+        }
+        dx += 1;
+    }
+    push_edit(&mut out, ox, oy, oz, 52 << 4); // Mob spawner
+    push_edit(&mut out, ox - hx + 1, oy, oz, 54 << 4);
+    if v24_rng_int(&mut rng, 2) == 0 {
+        push_edit(&mut out, ox + hx - 1, oy, oz, 54 << 4);
+    }
+    let mob_kind: u8 = match v24_rng_int(&mut rng, 4) {
+        0 => 51, // Skeleton
+        1 => 52, // Spider
+        _ => 54, // Zombie (50%)
+    };
+    (out, mob_kind)
+}
+
+// Strongholds: 1.8.9 ring of 3 at radius 640..1152 blocks.
+pub fn stronghold_pos(seed: u64, index: i32) -> (i32, i32) {
+    let mut r = v24_jrand_new(seed);
+    let mut angle = v24_jrand_double(&mut r) * 6.283185307179586;
+    let idx = if index < 0 { 0 } else { index % 3 };
+    let dist = 640.0 + v24_jrand_double(&mut r) * 512.0; // 640..1152 blocks
+    angle += (idx as f64) * 2.0943951023931953; // 120 deg
+    ((angle.cos() * dist) as i32, (angle.sin() * dist) as i32)
+}
+
+pub fn build_stronghold_portal_room(ox: i32, oy: i32, oz: i32, seed: u64) -> Vec<BlockEdit> {
+    let mut out: Vec<BlockEdit> = Vec::new();
+    let mut rng = v24_hash3i(ox, oy, oz, seed ^ 0x5720);
+    let mut dx = -5;
+    while dx <= 5 {
+        let mut dz = -5;
+        while dz <= 5 {
+            let mut dy = -1;
+            while dy <= 6 {
+                let wall = v24_abs_i32(dx) == 5 || v24_abs_i32(dz) == 5 || dy == -1 || dy == 6;
+                if wall {
+                    let m = (v24_rng_int(&mut rng, 5) % 3) as u8;
+                    push_edit(&mut out, ox + dx, oy + dy, oz + dz, v24_block_state(98, m));
+                } else {
+                    push_edit(&mut out, ox + dx, oy + dy, oz + dz, 0);
+                }
+                dy += 1;
+            }
+            dz += 1;
+        }
+        dx += 1;
+    }
+    // Lava pool under portal
+    let mut lx = -1;
+    while lx <= 1 {
+        let mut lz = -1;
+        while lz <= 1 {
+            push_edit(&mut out, ox + lx, oy, oz + lz, 11 << 4);
+            lz += 1;
+        }
+        lx += 1;
+    }
+    // 12 End Portal Frames (id 120), 10% chance of eye (meta bit 4)
+    let mut i = -1;
+    while i <= 1 {
+        let positions: [(i32, i32, u8); 4] = [
+            (ox + i, oz - 2, 0),
+            (ox + i, oz + 2, 2),
+            (ox - 2, oz + i, 3),
+            (ox + 2, oz + i, 1),
+        ];
+        for (px, pz, facing) in positions.iter() {
+            let eye = if v24_rng_int(&mut rng, 10) == 0 { 4u8 } else { 0u8 };
+            push_edit(&mut out, *px, oy + 2, *pz, v24_block_state(120, facing | eye));
+        }
+        i += 1;
+    }
+    push_edit(&mut out, ox, oy + 1, oz + 3, 52 << 4); // Silverfish spawner
+    out
+}
+
+pub fn build_ocean_monument(ox: i32, oy: i32, oz: i32) -> Vec<BlockEdit> {
+    let mut out: Vec<BlockEdit> = Vec::new();
+    let pris = v24_block_state(168, 0);
+    let pris_dark = v24_block_state(168, 2);
+    let lantern = 169u16 << 4;
+    let sponge = v24_block_state(19, 1);
+    let mut dx = -12;
+    while dx <= 12 {
+        let mut dz = -12;
+        while dz <= 12 {
+            push_edit(&mut out, ox + dx, oy, oz + dz, pris);
+            if v24_abs_i32(dx) == 12 || v24_abs_i32(dz) == 12 {
+                push_edit(&mut out, ox + dx, oy + 1, oz + dz, pris_dark);
+                push_edit(&mut out, ox + dx, oy + 2, oz + dz, pris);
+            }
+            dz += 1;
+        }
+        dx += 1;
+    }
+    // Treasure chamber with 8 gold blocks encased in dark prismarine
+    let mut gx = 0;
+    while gx < 2 {
+        let mut gy = 0;
+        while gy < 2 {
+            let mut gz = 0;
+            while gz < 2 {
+                push_edit(&mut out, ox + gx, oy + 3 + gy, oz + gz, 41 << 4);
+                gz += 1;
+            }
+            gy += 1;
+        }
+        gx += 1;
+    }
+    push_edit(&mut out, ox - 4, oy + 3, oz, lantern);
+    push_edit(&mut out, ox + 4, oy + 3, oz, lantern);
+    push_edit(&mut out, ox, oy + 3, oz - 4, lantern);
+    push_edit(&mut out, ox, oy + 3, oz + 4, lantern);
+    push_edit(&mut out, ox - 2, oy + 2, oz + 2, sponge);
+    push_edit(&mut out, ox + 2, oy + 2, oz - 2, sponge);
+    out
+}
+
+pub fn build_mineshaft_segment(ox: i32, oy: i32, oz: i32, axis: u8, len: i32, seed: u64) -> Vec<BlockEdit> {
+    let mut out: Vec<BlockEdit> = Vec::new();
+    let mut rng = v24_hash3i(ox, oy, oz, seed ^ 0x314E);
+    let mut s = 0;
+    while s < len {
+        let (bx, bz) = if axis == 0 { (ox + s, oz) } else { (ox, oz + s) };
+        let mut w = -1;
+        while w <= 1 {
+            let (px, pz) = if axis == 0 { (bx, bz + w) } else { (bx + w, bz) };
+            push_edit(&mut out, px, oy, pz, 5 << 4); // oak planks floor
+            let mut dy = 1;
+            while dy <= 3 {
+                push_edit(&mut out, px, oy + dy, pz, 0);
+                dy += 1;
+            }
+            w += 1;
+        }
+        if (s % 4) == 0 {
+            let (l1x, l1z) = if axis == 0 { (bx, bz - 1) } else { (bx - 1, bz) };
+            let (l2x, l2z) = if axis == 0 { (bx, bz + 1) } else { (bx + 1, bz) };
+            push_edit(&mut out, l1x, oy + 1, l1z, 85 << 4);
+            push_edit(&mut out, l1x, oy + 2, l1z, 85 << 4);
+            push_edit(&mut out, l2x, oy + 1, l2z, 85 << 4);
+            push_edit(&mut out, l2x, oy + 2, l2z, 85 << 4);
+            push_edit(&mut out, l1x, oy + 3, l1z, 5 << 4);
+            push_edit(&mut out, bx, oy + 3, bz, 5 << 4);
+            push_edit(&mut out, l2x, oy + 3, l2z, 5 << 4);
+        }
+        if v24_rng_int(&mut rng, 3) != 0 {
+            push_edit(&mut out, bx, oy + 1, bz, 66 << 4); // rail
+        }
+        if v24_rng_int(&mut rng, 8) == 0 {
+            push_edit(&mut out, bx, oy + 2, bz, 30 << 4); // cobweb
+        }
+        s += 1;
+    }
+    if v24_rng_int(&mut rng, 6) == 0 {
+        push_edit(&mut out, ox + len / 2, oy + 1, oz, 52 << 4); // cave spider spawner
+    }
+    out
+}
+
+// Desert Well: 1/1000 per chunk deterministic in desert (5x5 sandstone/slabs/water).
+pub fn desert_well_candidate(cx: i32, cz: i32, seed: u64) -> Option<(i32, i32)> {
+    let h = v24_hash2i(cx, cz, seed ^ 0x2020);
+    if (h % 1000) != 0 { return None; }
+    let lx = ((h >> 16) % 16) as i32;
+    let lz = ((h >> 32) % 16) as i32;
+    Some((cx * 16 + lx, cz * 16 + lz))
+}
+
+pub fn build_desert_well(ox: i32, oy: i32, oz: i32) -> Vec<BlockEdit> {
+    let mut out: Vec<BlockEdit> = Vec::new();
+    let ss = 24u16 << 4;
+    let slab = v24_block_state(44, 1);
+    let water = 9u16 << 4;
+    let mut dx = -2;
+    while dx <= 2 {
+        let mut dz = -2;
+        while dz <= 2 {
+            push_edit(&mut out, ox + dx, oy - 1, oz + dz, ss);
+            if v24_abs_i32(dx) == 2 || v24_abs_i32(dz) == 2 {
+                push_edit(&mut out, ox + dx, oy, oz + dz, slab);
+            } else if v24_abs_i32(dx) == 1 && v24_abs_i32(dz) == 1 {
+                push_edit(&mut out, ox + dx, oy, oz + dz, ss);
+                push_edit(&mut out, ox + dx, oy + 1, oz + dz, ss);
+                push_edit(&mut out, ox + dx, oy + 2, oz + dz, ss);
+            } else {
+                push_edit(&mut out, ox + dx, oy, oz + dz, water);
+            }
+            if v24_abs_i32(dx) <= 1 && v24_abs_i32(dz) <= 1 {
+                push_edit(&mut out, ox + dx, oy + 3, oz + dz, slab);
+            }
+            dz += 1;
+        }
+        dx += 1;
+    }
+    out
+}
+
+pub fn find_desert_well_chunk(seed: u64, max_radius: i32) -> Option<(i32, i32, i32, i32)> {
+    let cfg = default_worldgen_cfg(seed);
+    let mut r = 0;
+    while r <= max_radius {
+        let mut cz = -r;
+        while cz <= r {
+            let mut cx = -r;
+            while cx <= r {
+                if v24_abs_i32(cx) == r || v24_abs_i32(cz) == r {
+                    if let Some((ox, oz)) = desert_well_candidate(cx, cz, seed) {
+                        let b = base_biome_id(biome_at_cfg(ox, oz, &cfg));
+                        if b == 2 || b == 17 {
+                            return Some((cx, cz, ox, oz));
+                        }
+                    }
+                }
+                cx += 1;
+            }
+            cz += 1;
+        }
+        r += 1;
+    }
+    None
+}
+
+// Spawn point search ensuring valid solid ground y >= 63 with grass nearby.
+pub fn spawn_point_search(cfg: &WorldGenCfg) -> (i32, i32, i32) {
+    let mut r = 0i32;
+    while r <= 64 {
+        let mut dz = -r;
+        while dz <= r {
+            let mut dx = -r;
+            while dx <= r {
+                if v24_abs_i32(dx) == r || v24_abs_i32(dz) == r {
+                    let x = dx * 4;
+                    let z = dz * 4;
+                    let h = overworld_column_height_1to1(x, z, cfg);
+                    let b = biome_at_cfg(x, z, cfg);
+                    let bp = biome_params(b);
+                    if h >= cfg.sea_level && !bp.is_oceanic && (bp.top_block >> 4) == 2 {
+                        return (x, h + 1, z);
+                    }
+                }
+                dx += 1;
+            }
+            dz += 1;
+        }
+        r += 1;
+    }
+    (8, cfg.sea_level + 1, 8)
+}
+
+// ---------- Full 256-Height Lighting (IDs 0..197) ----------
+
+pub fn light_opacity_1to1(id: u16) -> u8 {
+    match id {
+        0 => 0,
+        8 | 9 => 3,
+        10 | 11 => 15,
+        18 | 161 => 1,
+        30 => 1,
+        79 => 3,
+        20 | 95 | 102 | 160 | 90 | 119 => 0,
+        6 | 26 | 27 | 28 | 31 | 32 | 34 | 36 | 37 | 38 | 39 | 40 | 44 | 50
+        | 51 | 53 | 55 | 59 | 63 | 64 | 65 | 66 | 67 | 68 | 69 | 70 | 71 | 72
+        | 75 | 76 | 77 | 78 | 81 | 83 | 85 | 92 | 93 | 94 | 96 | 101 | 104
+        | 105 | 106 | 107 | 108 | 109 | 111 | 113 | 114 | 115 | 116 | 117
+        | 118 | 122 | 126 | 127 | 128 | 130 | 131 | 132 | 134 | 135 | 136
+        | 139 | 140 | 141 | 142 | 143 | 144 | 145 | 146 | 147 | 148 | 149
+        | 150 | 151 | 154 | 156 | 157 | 163 | 164 | 165 | 167 | 171 | 175
+        | 176 | 177 | 178 | 180 | 181 | 182 | 183 | 184 | 185 | 186 | 187
+        | 188 | 189 | 190 | 191 | 192 | 193 | 194 | 195 | 196 | 197 => 0,
+        52 | 54 | 138 | 166 => 0, // spawner, chest, beacon, barrier
+        _ => 15,
+    }
+}
+
+pub fn light_emission_1to1(id: u16) -> u8 {
+    match id {
+        10 | 11 | 51 | 89 | 91 | 119 | 124 | 138 | 169 => 15,
+        50 => 14,
+        62 => 13,
+        90 => 11,
+        74 => 9,
+        76 | 130 => 7,
+        39 | 117 | 122 => 1,
+        _ => 0,
+    }
+}
+
+// 3D BFS skylight + blocklight on a 16x256x16 chunk (index: (y*16 + z)*16 + x).
+// Guarantees strict wall occlusion (zero light leaking through opacity >= 15).
+pub fn compute_chunk_light_256(blocks: &[u16], has_sky: bool) -> (Vec<u8>, Vec<u8>) {
+    let vol: usize = 65536;
+    let mut sky: Vec<u8> = vec![0; vol];
+    let mut blk: Vec<u8> = vec![0; vol];
+    let mut q_idx: Vec<u32> = Vec::new();
+    let mut q_lvl: Vec<u8> = Vec::new();
+
+    if has_sky {
+        let mut lz = 0i32;
+        while lz < 16 {
+            let mut lx = 0i32;
+            while lx < 16 {
+                let mut lvl: u8 = 15;
+                let mut y = 255i32;
+                while y >= 0 {
+                    let idx = ((y << 8) | (lz << 4) | lx) as usize;
+                    let id = match blocks.get(idx) { Some(v) => *v >> 4, None => 0 };
+                    let op = light_opacity_1to1(id);
+                    if op >= 15 { lvl = 0; }
+                    else if op > 0 { lvl = lvl.saturating_sub(op); }
+                    if let Some(s) = sky.get_mut(idx) { *s = lvl; }
+                    if lvl > 0 {
+                        q_idx.push(idx as u32);
+                        q_lvl.push(lvl);
+                    }
+                    y -= 1;
+                }
+                lx += 1;
+            }
+            lz += 1;
+        }
+        let mut head: usize = 0;
+        let dirs: [(i32, i32, i32); 6] = [(1,0,0),(-1,0,0),(0,1,0),(0,-1,0),(0,0,1),(0,0,-1)];
+        while head < q_idx.len() {
+            let cur_i = match q_idx.get(head) { Some(v) => *v as i32, None => break };
+            let lvl = match q_lvl.get(head) { Some(v) => *v, None => 0 };
+            head += 1;
+            if lvl <= 1 { continue; }
+            let x = cur_i & 15;
+            let z = (cur_i >> 4) & 15;
+            let y = (cur_i >> 8) & 255;
+            for d in dirs.iter() {
+                let nx = x + d.0;
+                let ny = y + d.1;
+                let nz = z + d.2;
+                if nx < 0 || nx >= 16 || nz < 0 || nz >= 16 || ny < 0 || ny > 255 { continue; }
+                let ni = ((ny << 8) | (nz << 4) | nx) as usize;
+                let id = match blocks.get(ni) { Some(v) => *v >> 4, None => 0 };
+                let op = light_opacity_1to1(id);
+                if op >= 15 { continue; }
+                let cost: u8 = if lvl == 15 && d.1 == -1 && op == 0 { 0 } else if op > 1 { op } else { 1 };
+                let nl = lvl.saturating_sub(cost);
+                if nl == 0 { continue; }
+                let prev = match sky.get(ni) { Some(v) => *v, None => 0 };
+                if nl > prev {
+                    if let Some(s) = sky.get_mut(ni) { *s = nl; }
+                    q_idx.push(ni as u32);
+                    q_lvl.push(nl);
+                }
+            }
+        }
+    }
+
+    q_idx.clear();
+    q_lvl.clear();
+    let mut y = 0i32;
+    while y < 256 {
+        let mut lz = 0i32;
+        while lz < 16 {
+            let mut lx = 0i32;
+            while lx < 16 {
+                let idx = ((y << 8) | (lz << 4) | lx) as usize;
+                let id = match blocks.get(idx) { Some(v) => *v >> 4, None => 0 };
+                let em = light_emission_1to1(id);
+                if em > 0 {
+                    if let Some(s) = blk.get_mut(idx) { *s = em; }
+                    q_idx.push(idx as u32);
+                    q_lvl.push(em);
+                }
+                lx += 1;
+            }
+            lz += 1;
+        }
+        y += 1;
+    }
+    let mut head: usize = 0;
+    let dirs: [(i32, i32, i32); 6] = [(1,0,0),(-1,0,0),(0,1,0),(0,-1,0),(0,0,1),(0,0,-1)];
+    while head < q_idx.len() {
+        let cur_i = match q_idx.get(head) { Some(v) => *v as i32, None => break };
+        let lvl = match q_lvl.get(head) { Some(v) => *v, None => 0 };
+        head += 1;
+        if lvl <= 1 { continue; }
+        let x = cur_i & 15;
+        let z = (cur_i >> 4) & 15;
+        let y = (cur_i >> 8) & 255;
+        for d in dirs.iter() {
+            let nx = x + d.0;
+            let ny = y + d.1;
+            let nz = z + d.2;
+            if nx < 0 || nx >= 16 || nz < 0 || nz >= 16 || ny < 0 || ny > 255 { continue; }
+            let ni = ((ny << 8) | (nz << 4) | nx) as usize;
+            let id = match blocks.get(ni) { Some(v) => *v >> 4, None => 0 };
+            let op = light_opacity_1to1(id);
+            if op >= 15 { continue; }
+            let cost: u8 = if op > 1 { op } else { 1 };
+            let nl = lvl.saturating_sub(cost);
+            if nl == 0 { continue; }
+            let prev = match blk.get(ni) { Some(v) => *v, None => 0 };
+            if nl > prev {
+                if let Some(s) = blk.get_mut(ni) { *s = nl; }
+                q_idx.push(ni as u32);
+                q_lvl.push(nl);
+            }
+        }
+    }
+    (sky, blk)
+}
+
+// Dynamic 16-section chunk payload builder (heights 0..255) for protocol 47 0x21.
+pub fn pack_chunk_sections_256(
+    cx: i32, cz: i32, blocks: &[u16], sky: &[u8], blk: &[u8], biomes: &[u8], has_sky: bool,
+) -> (u16, Vec<u8>) {
+    let mut mask: u16 = 0;
+    let mut sec = 0i32;
+    while sec < 16 {
+        let base = (sec * 4096) as usize;
+        let mut any = false;
+        let mut i = 0usize;
+        while i < 4096 {
+            if let Some(v) = blocks.get(base + i) {
+                if *v != 0 { any = true; break; }
+            }
+            i += 1;
+        }
+        if any || sec == 0 {
+            mask |= 1u16 << (sec as u32);
+        }
+        sec += 1;
+    }
+    let mut data: Vec<u8> = Vec::new();
+    // Blocks (LE u16 per cell)
+    let mut s = 0i32;
+    while s < 16 {
+        if (mask & (1u16 << (s as u32))) != 0 {
+            let base = (s * 4096) as usize;
+            let mut i = 0usize;
+            while i < 4096 {
+                let b = match blocks.get(base + i) { Some(v) => *v, None => 0 };
+                data.extend_from_slice(&b.to_le_bytes());
+                i += 1;
+            }
+        }
+        s += 1;
+    }
+    // Block light nibbles
+    s = 0;
+    while s < 16 {
+        if (mask & (1u16 << (s as u32))) != 0 {
+            let base = (s * 4096) as usize;
+            let mut i = 0usize;
+            while i < 4096 {
+                let lo = match blk.get(base + i) { Some(v) => *v & 15, None => 0 };
+                let hi = match blk.get(base + i + 1) { Some(v) => *v & 15, None => 0 };
+                data.push((hi << 4) | lo);
+                i += 2;
+            }
+        }
+        s += 1;
+    }
+    // Sky light nibbles (Overworld only)
+    if has_sky {
+        s = 0;
+        while s < 16 {
+            if (mask & (1u16 << (s as u32))) != 0 {
+                let base = (s * 4096) as usize;
+                let mut i = 0usize;
+                while i < 4096 {
+                    let lo = match sky.get(base + i) { Some(v) => *v & 15, None => 0 };
+                    let hi = match sky.get(base + i + 1) { Some(v) => *v & 15, None => 0 };
+                    data.push((hi << 4) | lo);
+                    i += 2;
+                }
+            }
+            s += 1;
+        }
+    }
+    // Biomes (256 bytes)
+    let mut bi = 0usize;
+    while bi < 256 {
+        let bv = match biomes.get(bi) { Some(v) => *v, None => 1 };
+        data.push(bv);
+        bi += 1;
+    }
+    let mut pkt: Vec<u8> = Vec::new();
+    pkt.extend_from_slice(&cx.to_be_bytes());
+    pkt.extend_from_slice(&cz.to_be_bytes());
+    pkt.push(1); // ground-up continuous
+    pkt.extend_from_slice(&mask.to_be_bytes());
+    v24_write_varint(&mut pkt, data.len() as u32);
+    pkt.extend_from_slice(&data);
+    (mask, pkt)
+}
+
+// ---------- World Border (0x44 actions 0..5) ----------
+
+#[derive(Drop)]
+pub struct WorldBorder1to1 {
+    pub cx: f64,
+    pub cz: f64,
+    pub old_size: f64,
+    pub new_size: f64,
+    pub lerp_ms: i64,
+    pub elapsed_ms: i64,
+    pub portal_boundary: i32,
+    pub warning_time: i32,
+    pub warning_blocks: i32,
+    pub damage_amount: f64,
+    pub damage_buffer: f64,
+}
+
+pub fn world_border_default() -> WorldBorder1to1 {
+    WorldBorder1to1 {
+        cx: 0.0, cz: 0.0,
+        old_size: 60000000.0, new_size: 60000000.0,
+        lerp_ms: 0, elapsed_ms: 0,
+        portal_boundary: 29999984,
+        warning_time: 15, warning_blocks: 5,
+        damage_amount: 0.2, damage_buffer: 5.0,
+    }
+}
+
+pub fn border_size_at(b: &WorldBorder1to1) -> f64 {
+    if b.lerp_ms <= 0 || b.elapsed_ms >= b.lerp_ms { return b.new_size; }
+    if b.elapsed_ms <= 0 { return b.old_size; }
+    let t = (b.elapsed_ms as f64) / (b.lerp_ms as f64);
+    b.old_size + (b.new_size - b.old_size) * t
+}
+
+pub fn border_clamp(b: &WorldBorder1to1, x: f64, z: f64) -> (f64, f64) {
+    let half = border_size_at(b) * 0.5;
+    (
+        v24_clamp_f64(x, b.cx - half, b.cx + half),
+        v24_clamp_f64(z, b.cz - half, b.cz + half),
+    )
+}
+
+pub fn border_damage(b: &WorldBorder1to1, x: f64, z: f64) -> f64 {
+    let half = border_size_at(b) * 0.5;
+    let dx = (x - b.cx).abs() - half;
+    let dz = (z - b.cz).abs() - half;
+    let dist = if dx > dz { dx } else { dz };
+    if dist <= b.damage_buffer { 0.0 } else { (dist - b.damage_buffer) * b.damage_amount }
+}
+
+pub fn world_border_packet_0x44(b: &WorldBorder1to1, action: u32) -> Vec<u8> {
+    let mut p: Vec<u8> = Vec::new();
+    v24_write_varint(&mut p, action);
+    match action {
+        0 => { // SET_SIZE
+            p.extend_from_slice(&b.new_size.to_be_bytes());
+        }
+        1 => { // LERP_SIZE
+            p.extend_from_slice(&b.old_size.to_be_bytes());
+            p.extend_from_slice(&b.new_size.to_be_bytes());
+            v24_write_varint(&mut p, if b.lerp_ms < 0 { 0 } else { b.lerp_ms as u32 });
+        }
+        2 => { // SET_CENTER
+            p.extend_from_slice(&b.cx.to_be_bytes());
+            p.extend_from_slice(&b.cz.to_be_bytes());
+        }
+        3 => { // INITIALIZE
+            p.extend_from_slice(&b.cx.to_be_bytes());
+            p.extend_from_slice(&b.cz.to_be_bytes());
+            p.extend_from_slice(&b.old_size.to_be_bytes());
+            p.extend_from_slice(&b.new_size.to_be_bytes());
+            v24_write_varint(&mut p, if b.lerp_ms < 0 { 0 } else { b.lerp_ms as u32 });
+            v24_write_varint(&mut p, b.portal_boundary as u32);
+            v24_write_varint(&mut p, b.warning_time as u32);
+            v24_write_varint(&mut p, b.warning_blocks as u32);
+        }
+        4 => { // SET_WARNING_TIME
+            v24_write_varint(&mut p, b.warning_time as u32);
+        }
+        _ => { // 5: SET_WARNING_BLOCKS
+            v24_write_varint(&mut p, b.warning_blocks as u32);
+        }
+    }
+    p
+}
+
+// ============================================================================
+// SECTION 2: Cat 2 — Nether (0..127, Fortress, Portals 4x5..23x23, Bed Boom)
+// ============================================================================
+
+pub fn nether_block_1to1(x: i32, y: i32, z: i32, seed: u64) -> u16 {
+    if y < 0 || y > 127 { return 0; }
+    if bedrock_at(x, y, z, 127, seed ^ 0x4E74) { return 7 << 4; }
+    let d3 = v24_fbm3(x as f32 / 28.0, y as f32 / 20.0, z as f32 / 28.0, seed ^ 0x4E75, 3);
+    let edge_boost: f32 = if y < 28 { (28 - y) as f32 * 0.025 }
+        else if y > 96 { (y - 96) as f32 * 0.025 }
+        else { 0.0 };
+    let solid = (d3 + edge_boost) > 0.56;
+    if !solid {
+        if y <= 31 { return 11 << 4; } // Lava sea
+        return 0;
+    }
+    let h = v24_hash3i(x, y, z, seed ^ 0x4E76);
+    let r = (h % 1000) as i32;
+    // Glowstone clusters hanging on ceilings
+    if y >= 65 && y <= 122 {
+        let cn = v24_fbm3(x as f32 / 9.0, y as f32 / 7.0, z as f32 / 9.0, seed ^ 0x6103, 2);
+        if cn > 0.78 && r < 240 { return 89 << 4; }
+    }
+    // Soul sand & gravel bands around lava level
+    if y >= 28 && y <= 40 {
+        let sn = v24_noise2(x as f32 / 18.0, z as f32 / 18.0, seed ^ 0x5041);
+        if sn > 0.70 { return 88 << 4; }
+        if sn < 0.22 && y <= 35 { return 13 << 4; }
+    }
+    // Nether Quartz Ore veins
+    if r < 9 { return 153 << 4; }
+    // Scattered mushrooms on top floor surfaces
+    if y > 32 && y < 100 && r == 999 {
+        return if (h & 1) == 0 { 39 << 4 } else { 40 << 4 };
+    }
+    87 << 4 // Netherrack
+}
+
+pub fn build_nether_fortress(ox: i32, oy: i32, oz: i32, seed: u64) -> Vec<BlockEdit> {
+    let mut out: Vec<BlockEdit> = Vec::new();
+    let _ = seed;
+    let nb = 112u16 << 4;
+    let nf = 113u16 << 4;
+    let ns = 114u16 << 4;
+    // Cross bridges (length 31) with pillars & fence arches
+    let mut d = -15i32;
+    while d <= 15 {
+        let mut w = -2i32;
+        while w <= 2 {
+            push_edit(&mut out, ox + d, oy, oz + w, nb);
+            push_edit(&mut out, ox + w, oy, oz + d, nb);
+            if v24_abs_i32(w) == 2 {
+                push_edit(&mut out, ox + d, oy + 1, oz + w, nf);
+                push_edit(&mut out, ox + w, oy + 1, oz + d, nf);
+            }
+            w += 1;
+        }
+        if (d % 6) == 0 {
+            let mut py = oy - 1;
+            while py >= oy - 10 {
+                push_edit(&mut out, ox + d, py, oz - 2, nb);
+                push_edit(&mut out, ox + d, py, oz + 2, nb);
+                py -= 1;
+            }
+        }
+        d += 1;
+    }
+    // Blaze spawner balcony
+    let bx = ox + 12;
+    let bz = oz;
+    let mut dx = -3i32;
+    while dx <= 3 {
+        let mut dz = -3i32;
+        while dz <= 3 {
+            push_edit(&mut out, bx + dx, oy + 1, bz + dz, nb);
+            if v24_abs_i32(dx) == 3 || v24_abs_i32(dz) == 3 {
+                push_edit(&mut out, bx + dx, oy + 2, bz + dz, nf);
+            }
+            dz += 1;
+        }
+        dx += 1;
+    }
+    push_edit(&mut out, bx, oy + 2, bz, 52 << 4); // Blaze spawner
+    push_edit(&mut out, bx - 2, oy + 2, bz, ns);
+    // Nether wart room
+    let wx = ox - 12;
+    let mut ix = -3i32;
+    while ix <= 3 {
+        let mut iz = -3i32;
+        while iz <= 3 {
+            push_edit(&mut out, wx + ix, oy, oz + iz, nb);
+            if v24_abs_i32(ix) <= 2 && v24_abs_i32(iz) <= 2 {
+                push_edit(&mut out, wx + ix, oy, oz + iz, 88 << 4); // soul sand
+                push_edit(&mut out, wx + ix, oy + 1, oz + iz, 115 << 4); // nether wart
+            }
+            iz += 1;
+        }
+        ix += 1;
+    }
+    push_edit(&mut out, ox, oy + 1, oz + 10, 54 << 4); // Fortress loot chest
+    out
+}
+
+#[derive(Drop)]
+pub struct PortalRect {
+    pub axis: u8, // 0 = X plane, 1 = Z plane
+    pub width: i32,
+    pub height: i32,
+    pub valid: bool,
+}
+
+// Validates Nether portal dimensions from 4x5 (2x3 interior) up to 23x23 (21x21 interior).
+// Corners are optional in vanilla 1.8.9.
+pub fn validate_nether_portal_rect(
+    width: i32, height: i32, edge_blocks: &[u16], interior_blocks: &[u16],
+) -> bool {
+    if width < 4 || width > 23 || height < 5 || height > 23 {
+        return false;
+    }
+    let need_edges = 2 * (width - 2) + 2 * (height - 2);
+    if (edge_blocks.len() as i32) < need_edges { return false; }
+    let mut i = 0;
+    while i < need_edges {
+        let id = match edge_blocks.get(i as usize) { Some(v) => *v >> 4, None => 0 };
+        if id != 49 { return false; }
+        i += 1;
+    }
+    let need_int = (width - 2) * (height - 2);
+    if (interior_blocks.len() as i32) < need_int { return false; }
+    let mut j = 0;
+    while j < need_int {
+        let id = match interior_blocks.get(j as usize) { Some(v) => *v >> 4, None => 1 };
+        if id != 0 && id != 51 && id != 90 { return false; }
+        j += 1;
+    }
+    true
+}
+
+pub fn bed_explosion_power(dim: i32) -> (f32, bool) {
+    if dim == -1 || dim == 1 { (5.0, true) } else { (0.0, false) }
+}
+
+// ============================================================================
+// SECTION 3: Cat 3 — The End & Ender Dragon AI (1.8.9)
+// ============================================================================
+
+// Returns 10 obsidian pillars: (cx, cz, top_y, radius).
+pub fn end_pillar_specs() -> Vec<(i32, i32, i32, i32)> {
+    let mut v: Vec<(i32, i32, i32, i32)> = Vec::new();
+    let mut i = 0i32;
+    while i < 10 {
+        let ang = (i as f32) * 0.62831853;
+        let px = (ang.cos() * 42.0) as i32;
+        let pz = (ang.sin() * 42.0) as i32;
+        let top_y = 76 + i * 3;
+        let rad = if (i % 3) == 0 { 2 } else { 1 };
+        v.push((px, pz, top_y, rad));
+        i += 1;
+    }
+    v
+}
+
+pub fn end_block_1to1(x: i32, y: i32, z: i32, seed: u64) -> u16 {
+    if y < 0 || y > 127 { return 0; }
+    // Obsidian spawn platform at (100, 49, 0) with cleared air above
+    if x >= 98 && x <= 102 && z >= -2 && z <= 2 {
+        if y == 49 { return 49 << 4; }
+        if y >= 50 && y <= 52 { return 0; }
+    }
+    // Exit portal bedrock fountain at (0, 63, 0)
+    if v24_abs_i32(x) <= 2 && v24_abs_i32(z) <= 2 && y == 63 { return 7 << 4; }
+    if x == 0 && z == 0 && y >= 64 && y <= 67 { return 7 << 4; }
+    // 10 obsidian pillars with bedrock crystal base
+    let pillars = end_pillar_specs();
+    for p in pillars.iter() {
+        let dx = v24_abs_i32(x - p.0);
+        let dz = v24_abs_i32(z - p.1);
+        if dx <= p.3 && dz <= p.3 && y >= 58 && y < p.2 {
+            return 49 << 4;
+        }
+        if x == p.0 && z == p.1 && y == p.2 {
+            return 7 << 4;
+        }
+    }
+    // Main End Stone island
+    let d2 = (x as i64) * (x as i64) + (z as i64) * (z as i64);
+    if d2 > 9604 { return 0; }
+    let dist = (d2 as f32).sqrt();
+    let n = v24_fbm2(x as f32 / 28.0, z as f32 / 28.0, seed ^ 0xE4D1, 3);
+    let top = 62 - (dist * 0.14) as i32 + ((n - 0.5) * 6.0) as i32;
+    let bot = 48 + (dist * 0.18) as i32 - ((n - 0.5) * 4.0) as i32;
+    if y <= top && y >= bot {
+        return 121 << 4; // End Stone
+    }
+    0
+}
+
+pub fn build_end_exit_portal(cx: i32, cy: i32, cz: i32, active: bool, place_egg: bool) -> Vec<BlockEdit> {
+    let mut out: Vec<BlockEdit> = Vec::new();
+    let mut dx = -2i32;
+    while dx <= 2 {
+        let mut dz = -2i32;
+        while dz <= 2 {
+            if v24_abs_i32(dx) == 2 && v24_abs_i32(dz) == 2 {
+                dz += 1; continue;
+            }
+            let rim = v24_abs_i32(dx) == 2 || v24_abs_i32(dz) == 2;
+            push_edit(&mut out, cx + dx, cy, cz + dz, if rim { 7 << 4 } else if active { 119 << 4 } else { 0 });
+            dz += 1;
+        }
+        dx += 1;
+    }
+    push_edit(&mut out, cx, cy + 1, cz, 7 << 4);
+    push_edit(&mut out, cx, cy + 2, cz, 7 << 4);
+    push_edit(&mut out, cx, cy + 3, cz, 7 << 4);
+    push_edit(&mut out, cx, cy + 4, cz, if place_egg { 122 << 4 } else { 7 << 4 });
+    out
+}
+
+#[derive(Drop)]
+pub enum DragonPhase {
+    Circling,
+    Charging,
+    Swooping,
+    Dying,
+    Dead,
+}
+
+#[derive(Drop)]
+pub struct DragonAI {
+    pub phase: DragonPhase,
+    pub hp: f32,
+    pub x: f64,
+    pub y: f64,
+    pub z: f64,
+    pub target_x: f64,
+    pub target_y: f64,
+    pub target_z: f64,
+    pub phase_ticks: i32,
+    pub death_ticks: i32,
+    pub healing_crystal: i32,
+    pub portal_spawned: bool,
+    pub egg_placed: bool,
+    pub xp_dropped: i32,
+}
+
+pub fn dragon_ai_new() -> DragonAI {
+    DragonAI {
+        phase: DragonPhase::Circling,
+        hp: 200.0,
+        x: 0.0, y: 92.0, z: 42.0,
+        target_x: 42.0, target_y: 92.0, target_z: 0.0,
+        phase_ticks: 0,
+        death_ticks: 0,
+        healing_crystal: -1,
+        portal_spawned: false,
+        egg_placed: false,
+        xp_dropped: 0,
+    }
+}
+
+pub fn dragon_crystal_beam(d: &DragonAI, crystals: &[(f64, f64, f64, bool)]) -> i32 {
+    let mut best_idx: i32 = -1;
+    let mut best_d2: f64 = 32.0 * 32.0;
+    let mut i = 0usize;
+    while i < crystals.len() {
+        if let Some(c) = crystals.get(i) {
+            if c.3 {
+                let dx = d.x - c.0;
+                let dy = d.y - c.1;
+                let dz = d.z - c.2;
+                let d2 = dx * dx + dy * dy + dz * dz;
+                if d2 < best_d2 {
+                    best_d2 = d2;
+                    best_idx = i as i32;
+                }
+            }
+        }
+        i += 1;
+    }
+    best_idx
+}
+
+// Returns (spawn_exit_portal, place_egg, xp_to_drop).
+pub fn dragon_ai_tick(
+    d: &mut DragonAI, crystals: &[(f64, f64, f64, bool)], player_pos: Option<(f64, f64, f64)>,
+) -> (bool, bool, i32) {
+    if d.hp <= 0.0 {
+        d.phase = DragonPhase::Dying;
+    }
+    match d.phase {
+        DragonPhase::Dead => return (false, false, 0),
+        DragonPhase::Dying => {
+            d.death_ticks += 1;
+            d.y += 0.1;
+            if d.death_ticks >= 200 && !d.portal_spawned {
+                d.portal_spawned = true;
+                d.egg_placed = true;
+                d.xp_dropped = 12000;
+                d.phase = DragonPhase::Dead;
+                return (true, true, 12000);
+            }
+            return (false, false, 0);
+        }
+        _ => {}
+    }
+    d.phase_ticks += 1;
+    // Healing beam check from nearby alive End Crystals (+1 HP / 10 ticks)
+    let cid = dragon_crystal_beam(d, crystals);
+    d.healing_crystal = cid;
+    if cid >= 0 && (d.phase_ticks % 10) == 0 && d.hp < 200.0 {
+        d.hp = v24_clamp_f32(d.hp + 1.0, 0.0, 200.0);
+    }
+    match d.phase {
+        DragonPhase::Circling => {
+            let ang = (d.phase_ticks as f64) * 0.035;
+            d.target_x = ang.cos() * 44.0;
+            d.target_z = ang.sin() * 44.0;
+            d.target_y = 88.0 + (ang * 2.0).sin() * 6.0;
+            if d.phase_ticks >= 160 {
+                if let Some((px, py, pz)) = player_pos {
+                    d.target_x = px; d.target_y = py + 1.5; d.target_z = pz;
+                    d.phase = DragonPhase::Charging;
+                    d.phase_ticks = 0;
+                }
+            }
+        }
+        DragonPhase::Charging => {
+            if d.phase_ticks >= 80 {
+                d.phase = DragonPhase::Swooping;
+                d.phase_ticks = 0;
+            }
+        }
+        DragonPhase::Swooping => {
+            d.target_y = 70.0;
+            if d.phase_ticks >= 60 {
+                d.phase = DragonPhase::Circling;
+                d.phase_ticks = 0;
+            }
+        }
+        _ => {}
+    }
+    let dx = d.target_x - d.x;
+    let dy = d.target_y - d.y;
+    let dz = d.target_z - d.z;
+    let dist = (dx * dx + dy * dy + dz * dz).sqrt();
+    if dist > 0.05 {
+        let speed = 1.25;
+        let step = if dist < speed { dist } else { speed };
+        d.x += (dx / dist) * step;
+        d.y += (dy / dist) * step;
+        d.z += (dz / dist) * step;
+    }
+    (false, false, 0)
+}
+
+// ============================================================================
+// SECTION 4: Cat 4 — Physics & Simulation
+// ============================================================================
+
+fn yaw_to_horiz(yaw: f32) -> u8 {
+    let ay = ((yaw % 360.0) + 360.0) % 360.0;
+    if ay >= 315.0 || ay < 45.0 { 0 }       // South (+z)
+    else if ay < 135.0 { 1 }                 // West (-x)
+    else if ay < 225.0 { 2 }                 // North (-z)
+    else { 3 }                               // East (+x)
+}
+
+// Complete directional block placement metadata for vanilla 1.8.9.
+// face: 0 down, 1 up, 2 north, 3 south, 4 west, 5 east.
+pub fn placement_meta_1to1(
+    item_id: u16, item_meta: u8, face: u8,
+    _hit_x: f32, hit_y: f32, _hit_z: f32,
+    player_yaw: f32, player_pitch: f32,
+) -> (u16, u8) {
+    let q = yaw_to_horiz(player_yaw);
+    match item_id {
+        // Stairs: meta 0..3 facing (0 E, 1 W, 2 S, 3 N), bit 4 = upside down
+        53 | 67 | 108 | 109 | 114 | 128 | 134 | 135 | 136 | 156 | 163 | 164 | 180 => {
+            let facing: u8 = match q { 0 => 2, 1 => 1, 2 => 3, _ => 0 };
+            let up = if face == 0 || (face != 1 && hit_y > 0.5) { 4u8 } else { 0u8 };
+            (item_id, facing | up)
+        }
+        // Slabs: bit 8 = upper half
+        44 | 126 | 182 => {
+            let up = if face == 0 || (face != 1 && hit_y > 0.5) { 8u8 } else { 0u8 };
+            (item_id, (item_meta & 7) | up)
+        }
+        // Logs / Hay / Quartz pillar: bits 4/8 = axis
+        17 | 162 | 170 => {
+            let axis: u8 = match face { 4 | 5 => 4, 2 | 3 => 8, _ => 0 };
+            (item_id, (item_meta & 3) | axis)
+        }
+        // Torches
+        50 | 75 | 76 => {
+            let m: u8 = match face { 5 => 1, 4 => 2, 3 => 3, 2 => 4, _ => 5 };
+            (item_id, m)
+        }
+        // Buttons
+        77 | 143 => {
+            let m: u8 = match face { 5 => 1, 4 => 2, 3 => 3, 2 => 4, 1 => 5, _ => 0 };
+            (item_id, m)
+        }
+        // Lever
+        69 => {
+            let m: u8 = match face { 5 => 1, 4 => 2, 3 => 3, 2 => 4, 1 => 5, _ => 0 };
+            (item_id, m)
+        }
+        // Ladders, Furnaces, Chests, Ender Chest, Signs wall
+        65 | 61 | 62 | 54 | 146 | 130 | 68 => {
+            let m: u8 = match item_id {
+                65 | 68 => match face { 2 => 2, 3 => 3, 4 => 4, 5 => 5, _ => 2 },
+                _ => match q { 0 => 2, 1 => 5, 2 => 3, _ => 4 },
+            };
+            (item_id, m)
+        }
+        // Standing sign / banner (16 rotations)
+        63 | 176 => {
+            let rot = ((((player_yaw + 180.0) * 16.0 / 360.0) + 0.5).floor() as i32) & 15;
+            (item_id, rot as u8)
+        }
+        // Pistons, Dispensers, Droppers (6 directions)
+        29 | 33 | 23 | 158 => {
+            let m: u8 = if player_pitch < -45.0 { 1 }
+                else if player_pitch > 45.0 { 0 }
+                else { match q { 0 => 2, 1 => 5, 2 => 3, _ => 4 } };
+            (item_id, m)
+        }
+        // Hopper (never points up)
+        154 => {
+            let m: u8 = match face { 2 => 3, 3 => 2, 4 => 5, 5 => 4, _ => 0 };
+            (item_id, m)
+        }
+        // Repeaters, Comparators, Fence Gates, Beds
+        93 | 149 | 107 | 183 | 184 | 185 | 186 | 187 | 26 => {
+            (item_id, q)
+        }
+        // Doors (lower half 0..3)
+        64 | 71 | 193 | 194 | 195 | 196 | 197 => {
+            let m: u8 = match q { 0 => 1, 1 => 2, 2 => 3, _ => 0 };
+            (item_id, m)
+        }
+        // Trapdoors
+        96 | 167 => {
+            let side: u8 = match face { 2 => 0, 3 => 1, 4 => 2, 5 => 3, _ => 0 };
+            let top = if hit_y > 0.5 && face != 1 { 8u8 } else { 0u8 };
+            (item_id, side | top)
+        }
+        // Anvil
+        145 => {
+            let rot = ((q + 1) & 3) as u8;
+            (item_id, ((item_meta & 3) << 2) | (rot & 1))
+        }
+        // Skulls / Banner wall
+        144 | 177 => (item_id, face & 7),
+        _ => (item_id, item_meta & 15),
+    }
+}
+
+pub fn fluid_tick_delay(id: u16, dim: i32) -> i32 {
+    if id == 10 || id == 11 {
+        if dim == -1 { 10 } else { 30 }
+    } else {
+        5
+    }
+}
+
+pub fn fluid_max_reach(id: u16, dim: i32) -> i32 {
+    if id == 10 || id == 11 {
+        if dim == -1 { 7 } else { 3 }
+    } else {
+        7
+    }
+}
+
+pub fn fluid_mix_result(fluid_a: u16, state_b: u16) -> Option<u16> {
+    let bid = state_b >> 4;
+    let bmeta = state_b & 15;
+    let a_water = fluid_a == 8 || fluid_a == 9;
+    let a_lava = fluid_a == 10 || fluid_a == 11;
+    let b_water = bid == 8 || bid == 9;
+    let b_lava = bid == 10 || bid == 11;
+    if a_water && b_lava {
+        return Some(if bmeta == 0 { 49 << 4 } else { 4 << 4 }); // Obsidian / Cobble
+    }
+    if a_lava && b_water {
+        return Some(1 << 4); // Stone
+    }
+    None
+}
+
+pub fn fluid_is_infinite_source(adj_sources: i32, below_solid_or_water: bool) -> bool {
+    adj_sources >= 2 && below_solid_or_water
+}
+
+pub fn flow_vector_at(center_lvl: i32, xp: i32, xn: i32, zp: i32, zn: i32) -> (f64, f64) {
+    let mut vx = 0.0f64;
+    let mut vz = 0.0f64;
+    if xp >= 0 { vx += (xp - center_lvl) as f64; }
+    if xn >= 0 { vx -= (xn - center_lvl) as f64; }
+    if zp >= 0 { vz += (zp - center_lvl) as f64; }
+    if zn >= 0 { vz -= (zn - center_lvl) as f64; }
+    let len = (vx * vx + vz * vz).sqrt();
+    if len > 0.0001 { (vx / len, vz / len) } else { (0.0, 0.0) }
+}
+
+pub fn swim_drag_and_buoyancy(vy: f64, in_water: bool, in_lava: bool, jumping: bool) -> f64 {
+    if in_water {
+        let next = if jumping { vy + 0.04 } else { vy * 0.8 - 0.02 };
+        v24_clamp_f64(next, -0.5, 0.35)
+    } else if in_lava {
+        let next = if jumping { vy + 0.04 } else { vy * 0.5 - 0.02 };
+        v24_clamp_f64(next, -0.35, 0.25)
+    } else {
+        (vy - 0.08) * 0.98
+    }
+}
+
+// Fire encouragement & flammability table (vanilla 1.8.9).
+pub fn fire_encouragement(id: u16) -> u8 {
+    match id {
+        5 | 44 | 53 | 85 | 125 | 126 | 134 | 135 | 136 | 163 | 164
+        | 183 | 184 | 185 | 186 | 187 | 188 | 189 | 190 | 191 | 192 => 5,
+        17 | 162 | 173 => 5,
+        18 | 161 | 35 | 47 => 30,
+        31 | 37 | 38 | 106 | 175 => 60,
+        46 => 15,
+        170 | 171 => 60,
+        _ => 0,
+    }
+}
+
+pub fn fire_flammability(id: u16) -> u8 {
+    match id {
+        5 | 53 | 85 | 125 | 126 | 134 | 135 | 136 | 163 | 164
+        | 183 | 184 | 185 | 186 | 187 | 188 | 189 | 190 | 191 | 192 => 20,
+        17 | 162 | 173 => 5,
+        47 | 170 => 20,
+        18 | 161 | 35 => 60,
+        31 | 37 | 38 | 46 | 106 | 175 => 100,
+        171 => 20,
+        _ => 0,
+    }
+}
+
+pub fn fire_extinguished_by_rain(raining: bool, sky_exposed: bool, age: u8) -> bool {
+    raining && sky_exposed && age >= 1
+}
+
+// ---------- Explosion 16x16x16 Raycast Solver ----------
+
+pub fn explosion_power_for_source(kind: u8) -> (f32, bool) {
+    match kind {
+        0 => (4.0, false),  // TNT
+        1 => (3.0, false),  // Creeper
+        2 => (6.0, false),  // Charged Creeper
+        3 => (1.0, true),   // Ghast fireball
+        4 => (5.0, true),   // Bed (Nether/End)
+        5 => (6.0, false),  // End Crystal
+        6 => (7.0, false),  // Wither
+        _ => (4.0, false),
+    }
+}
+
+#[derive(Drop)]
+pub struct ExplosionResult {
+    pub destroyed: Vec<(i32, i32, i32)>,
+    pub fire_cells: Vec<(i32, i32, i32)>,
+}
+
+pub fn compute_explosion_rays(
+    w: i32, h: i32, d: i32, blocks: &[u16],
+    cx: f32, cy: f32, cz: f32, power: f32, spawn_fire: bool, seed: u64,
+) -> ExplosionResult {
+    let mut rng = seed ^ 0xE791;
+    let total = (w * h * d) as usize;
+    let mut marked: Vec<u8> = vec![0; total];
+    let mut destroyed: Vec<(i32, i32, i32)> = Vec::new();
+    let mut fire_cells: Vec<(i32, i32, i32)> = Vec::new();
+    let mut j = 0i32;
+    while j < 16 {
+        let mut k = 0i32;
+        while k < 16 {
+            let mut l = 0i32;
+            while l < 16 {
+                if j == 0 || j == 15 || k == 0 || k == 15 || l == 0 || l == 15 {
+                    let mut d0 = (j as f32) / 15.0 * 2.0 - 1.0;
+                    let mut d1 = (k as f32) / 15.0 * 2.0 - 1.0;
+                    let mut d2 = (l as f32) / 15.0 * 2.0 - 1.0;
+                    let len = (d0 * d0 + d1 * d1 + d2 * d2).sqrt();
+                    if len > 0.0 {
+                        d0 /= len; d1 /= len; d2 /= len;
+                    }
+                    let mut f = power * (0.7 + v24_rng_f32(&mut rng) * 0.6);
+                    let mut rx = cx;
+                    let mut ry = cy;
+                    let mut rz = cz;
+                    while f > 0.0 {
+                        let bx = rx.floor() as i32;
+                        let by = ry.floor() as i32;
+                        let bz = rz.floor() as i32;
+                        if bx >= 0 && bx < w && by >= 0 && by < h && bz >= 0 && bz < d {
+                            let idx = ((by * d + bz) * w + bx) as usize;
+                            let id = match blocks.get(idx) { Some(v) => *v >> 4, None => 0 };
+                            if id != 0 {
+                                let res = block_blast_resistance_1to1(id);
+                                f -= (res / 5.0 + 0.3) * 0.3;
+                            }
+                            if f > 0.0 && id != 0 {
+                                if let Some(m) = marked.get_mut(idx) {
+                                    if *m == 0 {
+                                        *m = 1;
+                                        destroyed.push((bx, by, bz));
+                                    }
+                                }
+                            }
+                        }
+                        rx += d0 * 0.3;
+                        ry += d1 * 0.3;
+                        rz += d2 * 0.3;
+                        f -= 0.225;
+                    }
+                }
+                l += 1;
+            }
+            k += 1;
+        }
+        j += 1;
+    }
+    if spawn_fire {
+        for pos in destroyed.iter() {
+            let (bx, by, bz) = *pos;
+            if by > 0 && v24_rng_int(&mut rng, 3) == 0 {
+                let b_idx = (((by - 1) * d + bz) * w + bx) as usize;
+                let below = match blocks.get(b_idx) { Some(v) => *v >> 4, None => 0 };
+                if below != 0 && light_opacity_1to1(below) >= 15 {
+                    fire_cells.push((bx, by, bz));
+                }
+            }
+        }
+    }
+    ExplosionResult { destroyed, fire_cells }
+}
+
+// Fall damage: (damage, bounced_on_slime)
+pub fn fall_damage_1to1(
+    dist: f32, jump_boost_lvl: i32, feather_falling_lvl: i32, landing_block: u16,
+) -> (f32, bool) {
+    if landing_block == 8 || landing_block == 9 || landing_block == 30
+        || landing_block == 65 || landing_block == 106 {
+        return (0.0, false);
+    }
+    if landing_block == 165 {
+        return (0.0, true); // Slime block bounce
+    }
+    let raw = (dist - 3.0 - (jump_boost_lvl as f32)).ceil();
+    if raw <= 0.0 { return (0.0, false); }
+    let red = v24_clamp_f32((feather_falling_lvl as f32) * 0.12, 0.0, 0.8);
+    (raw * (1.0 - red), false)
+}
+
+pub fn random_tick_crop_next(id: u16, meta: u8, light: u8, moisture: u8, rng: &mut u64) -> Option<u16> {
+    match id {
+        59 | 141 | 142 | 104 | 105 => {
+            if light < 9 || meta >= 7 { return None; }
+            let rate = 1 + (moisture as i32);
+            if v24_rng_int(rng, (25 / rate).max(1)) == 0 {
+                return Some(v24_block_state(id, meta + 1));
+            }
+            None
+        }
+        115 => {
+            if meta < 3 && v24_rng_int(rng, 10) == 0 {
+                Some(v24_block_state(115, meta + 1))
+            } else { None }
+        }
+        127 => {
+            let age = (meta >> 2) & 3;
+            if age < 2 && v24_rng_int(rng, 5) == 0 {
+                Some(v24_block_state(127, (meta & 3) | ((age + 1) << 2)))
+            } else { None }
+        }
+        _ => None,
+    }
+}
+
+pub fn bonemeal_growth(id: u16, meta: u8, rng: &mut u64) -> Option<u16> {
+    match id {
+        59 | 141 | 142 | 104 | 105 => {
+            if meta >= 7 { return None; }
+            let next = v24_clamp_i32((meta as i32) + 2 + v24_rng_int(rng, 4), 0, 7) as u8;
+            Some(v24_block_state(id, next))
+        }
+        127 => {
+            let age = (meta >> 2) & 3;
+            if age < 2 { Some(v24_block_state(127, (meta & 3) | ((age + 1) << 2))) } else { None }
+        }
+        _ => None,
+    }
+}
+
+pub fn snow_ice_melt(id: u16, block_light: u8) -> Option<u16> {
+    if block_light <= 11 { return None; }
+    match id {
+        78 => Some(0),
+        79 => Some(9 << 4),
+        _ => None,
+    }
+}
+
+pub fn water_freeze_check(id: u16, meta: u8, biome_id: u8, y: i32, block_light: u8) -> bool {
+    (id == 8 || id == 9) && meta == 0 && block_light < 10 && snow_line_cold(biome_id, y)
+}
+
+pub fn leaves_decay_check(dist_from_log: i32, persistent_bit: bool) -> bool {
+    !persistent_bit && dist_from_log > 4
+}
+
+pub fn farmland_hydration_next(meta: u8, water_near: bool, raining: bool, has_crop_above: bool) -> Option<u16> {
+    if water_near || raining {
+        if meta != 7 { Some(v24_block_state(60, 7)) } else { None }
+    } else if meta > 0 {
+        Some(v24_block_state(60, meta - 1))
+    } else if !has_crop_above {
+        Some(3 << 4)
+    } else {
+        None
+    }
+}
+
+pub fn drowning_air_tick(air: i32, submerged: bool, respiration_lvl: i32, rng: &mut u64) -> (i32, f32) {
+    if !submerged { return (300, 0.0); }
+    let lose = if respiration_lvl > 0 {
+        v24_rng_int(rng, respiration_lvl + 1) == 0
+    } else {
+        true
+    };
+    let next = if lose { air - 1 } else { air };
+    if next <= -20 { (0, 2.0) } else { (next, 0.0) }
+}
+
+pub fn soul_sand_cobweb_speed(feet_block: u16, below_block: u16) -> f32 {
+    if feet_block == 30 { 0.25 }
+    else if below_block == 88 { 0.40 }
+    else { 1.0 }
+}
+
+pub fn block_break_anim_0x25(eid: i32, x: i32, y: i32, z: i32, stage: i8) -> Vec<u8> {
+    let mut p: Vec<u8> = Vec::new();
+    v24_write_varint(&mut p, eid as u32);
+    p.extend_from_slice(&v24_encode_pos(x, y, z).to_be_bytes());
+    p.push(stage as u8);
+    p
+}
+
+// ============================================================================
+// SECTION 5: Cat 5 — Redstone (Burnout, Plates, Tripwire, Repeaters,
+// Comparators, Pistons+Slime, Dispensers, Rails, Note Block, Daylight Sensor)
+// ============================================================================
+
+#[derive(Drop)]
+pub struct TorchBurnoutTracker {
+    pub history: Vec<(i32, i32, i32, u64)>,
+}
+
+pub fn torch_burnout_new() -> TorchBurnoutTracker {
+    TorchBurnoutTracker { history: Vec::new() }
+}
+
+// Returns true if torch burns out (>= 8 toggles in 60 ticks at same position).
+pub fn torch_burnout_record(t: &mut TorchBurnoutTracker, x: i32, y: i32, z: i32, tick: u64) -> bool {
+    let mut kept: Vec<(i32, i32, i32, u64)> = Vec::new();
+    let mut count = 0i32;
+    for e in t.history.iter() {
+        if tick >= e.3 && (tick - e.3) <= 60 {
+            kept.push(*e);
+            if e.0 == x && e.1 == y && e.2 == z { count += 1; }
+        }
+    }
+    kept.push((x, y, z, tick));
+    count += 1;
+    t.history = kept;
+    count >= 8
+}
+
+pub fn button_duration_ticks(id: u16) -> i32 {
+    if id == 143 { 30 } else { 20 } // wood 30t, stone 20t
+}
+
+pub fn weighted_plate_power(id: u16, entity_count: i32) -> u8 {
+    if entity_count <= 0 { return 0; }
+    if id == 147 {
+        v24_clamp_i32(entity_count, 0, 15) as u8 // light (gold): 1 per entity
+    } else if id == 148 {
+        v24_clamp_i32((entity_count + 9) / 10, 0, 15) as u8 // heavy (iron): 1 per 10
+    } else {
+        15
+    }
+}
+
+pub fn tripwire_scan_len(blocks_along_line: &[u16]) -> (bool, usize) {
+    let max_len = if blocks_along_line.len() > 40 { 40 } else { blocks_along_line.len() };
+    let mut i = 0usize;
+    while i < max_len {
+        let id = match blocks_along_line.get(i) { Some(v) => *v >> 4, None => 0 };
+        if id == 131 { return (true, i); }
+        if id != 132 { return (false, i); }
+        i += 1;
+    }
+    (false, max_len)
+}
+
+pub fn repeater_delay_ticks(meta: u8) -> i32 {
+    ((((meta >> 2) & 3) as i32) + 1) * 2
+}
+
+pub fn repeater_is_locked(side_left_power: u8, side_right_power: u8) -> bool {
+    side_left_power > 0 || side_right_power > 0
+}
+
+pub fn comparator_output(back: u8, side_max: u8, subtract_mode: bool) -> u8 {
+    if subtract_mode {
+        back.saturating_sub(side_max)
+    } else if back >= side_max {
+        back
+    } else {
+        0
+    }
+}
+
+// items: (item_id, count, max_stack). Exact vanilla 1.8.9 formula.
+pub fn comparator_container_signal(items: &[(i16, u8, u8)]) -> u8 {
+    if items.is_empty() { return 0; }
+    let mut non_empty = 0i32;
+    let mut sum_frac: f32 = 0.0;
+    for s in items.iter() {
+        if s.0 > 0 && s.1 > 0 && s.2 > 0 {
+            non_empty += 1;
+            sum_frac += (s.1 as f32) / (s.2 as f32);
+        }
+    }
+    if non_empty == 0 { return 0; }
+    let avg = sum_frac / (items.len() as f32);
+    v24_clamp_i32((1.0 + avg * 14.0).floor() as i32, 1, 15) as u8
+}
+
+pub fn comparator_special_signal(block_id: u16, meta: u8, cmd_success_count: i32) -> u8 {
+    match block_id {
+        92 => ((7 - v24_clamp_i32(meta as i32, 0, 6)) * 2) as u8, // Cake
+        118 => v24_clamp_i32(meta as i32, 0, 3) as u8,            // Cauldron
+        84 => if meta > 0 { 1 } else { 0 },                       // Jukebox
+        120 => if (meta & 4) != 0 { 15 } else { 0 },              // End Portal Frame
+        137 => v24_clamp_i32(cmd_success_count, 0, 15) as u8,     // Command Block
+        _ => 0,
+    }
+}
+
+fn is_immovable_by_piston(id: u16) -> bool {
+    matches!(id, 7 | 49 | 90 | 119 | 120 | 137 | 138 | 166 | 52 | 54 | 61 | 62 | 116 | 117 | 130 | 146 | 154)
+}
+
+// Piston push planner with 12-block push limit & slime block (165) BFS adhesion.
+pub fn piston_push_plan(
+    w: i32, h: i32, d: i32, blocks: &[u16],
+    x: i32, y: i32, z: i32, dx: i32, dy: i32, dz: i32,
+) -> Option<Vec<(i32, i32, i32, u16)>> {
+    let mut visited: Vec<u8> = vec![0; (w * h * d) as usize];
+    let mut queue: Vec<(i32, i32, i32)> = Vec::new();
+    let mut moving: Vec<(i32, i32, i32, u16)> = Vec::new();
+    let sx = x + dx;
+    let sy = y + dy;
+    let sz = z + dz;
+    if sx < 0 || sx >= w || sy < 0 || sy >= h || sz < 0 || sz >= d { return None; }
+    let sidx = ((sy * d + sz) * w + sx) as usize;
+    let sstate = match blocks.get(sidx) { Some(v) => *v, None => 0 };
+    if (sstate >> 4) == 0 { return Some(moving); }
+    queue.push((sx, sy, sz));
+    let dirs: [(i32, i32, i32); 6] = [(1,0,0),(-1,0,0),(0,1,0),(0,-1,0),(0,0,1),(0,0,-1)];
+    let mut head: usize = 0;
+    while head < queue.len() {
+        let (cx, cy, cz) = match queue.get(head) { Some(v) => *v, None => break };
+        head += 1;
+        if cx < 0 || cx >= w || cy < 0 || cy >= h || cz < 0 || cz >= d { return None; }
+        if cx == x && cy == y && cz == z { return None; }
+        let idx = ((cy * d + cz) * w + cx) as usize;
+        if match visited.get(idx) { Some(v) => *v, None => 1 } != 0 { continue; }
+        let state = match blocks.get(idx) { Some(v) => *v, None => 0 };
+        let id = state >> 4;
+        if id == 0 { continue; }
+        if is_immovable_by_piston(id) { return None; }
+        if let Some(v) = visited.get_mut(idx) { *v = 1; }
+        moving.push((cx, cy, cz, state));
+        if moving.len() > 12 { return None; }
+        // Block ahead in push direction
+        queue.push((cx + dx, cy + dy, cz + dz));
+        // Slime block adheres to all 6 adjacent non-air blocks (excluding the pushing piston base)
+        if id == 165 {
+            for dd in dirs.iter() {
+                let nx = cx + dd.0;
+                let ny = cy + dd.1;
+                let nz = cz + dd.2;
+                if nx == x && ny == y && nz == z { continue; }
+                if nx >= 0 && nx < w && ny >= 0 && ny < h && nz >= 0 && nz < d {
+                    queue.push((nx, ny, nz));
+                }
+            }
+        }
+    }
+    Some(moving)
+}
+
+pub fn piston_quasi_powered(above_powered: bool, direct_powered: bool) -> bool {
+    above_powered || direct_powered
+}
+
+pub fn piston_spits_block(pulse_ticks: i32, sticky: bool) -> bool {
+    sticky && pulse_ticks <= 1
+}
+
+#[derive(Drop)]
+pub struct LampOffQueue {
+    pub pending: Vec<(i32, i32, i32, u64)>,
+}
+
+pub fn lamp_queue_schedule_off(q: &mut LampOffQueue, x: i32, y: i32, z: i32, tick: u64) {
+    q.pending.push((x, y, z, tick + 4)); // 4-tick turn-off delay
+}
+
+#[derive(Drop)]
+pub enum DispenserAction {
+    ShootArrow,
+    ThrowSnowball,
+    ThrowEgg,
+    FireCharge,
+    PlaceWater,
+    PlaceLava,
+    PickupLiquid,
+    IgniteTnt,
+    FlintAndSteel,
+    Bonemeal,
+    PlaceMinecart,
+    PlaceBoat,
+    SplashPotion,
+    EquipArmor,
+    DropItem,
+}
+
+pub fn classify_dispenser_item(item_id: i16, item_meta: i16) -> DispenserAction {
+    match item_id {
+        262 => DispenserAction::ShootArrow,
+        332 => DispenserAction::ThrowSnowball,
+        344 => DispenserAction::ThrowEgg,
+        385 => DispenserAction::FireCharge,
+        326 => DispenserAction::PlaceWater,
+        327 => DispenserAction::PlaceLava,
+        325 => DispenserAction::PickupLiquid,
+        46 => DispenserAction::IgniteTnt,
+        259 => DispenserAction::FlintAndSteel,
+        351 => if item_meta == 15 { DispenserAction::Bonemeal } else { DispenserAction::DropItem },
+        328 | 342 | 343 | 407 | 408 => DispenserAction::PlaceMinecart,
+        333 => DispenserAction::PlaceBoat,
+        373 => if (item_meta & 0x4000) != 0 { DispenserAction::SplashPotion } else { DispenserAction::DropItem },
+        298..=317 | 86 | 397 => DispenserAction::EquipArmor,
+        _ => DispenserAction::DropItem,
+    }
+}
+
+// 8-block propagation limit for powered/activator rails.
+pub fn powered_rail_propagate(source_powered: &[bool]) -> Vec<bool> {
+    let n = source_powered.len();
+    let mut out: Vec<bool> = vec![false; n];
+    let mut dist: Vec<i32> = vec![99; n];
+    let mut i = 0usize;
+    while i < n {
+        if match source_powered.get(i) { Some(v) => *v, None => false } {
+            if let Some(d) = dist.get_mut(i) { *d = 0; }
+        }
+        i += 1;
+    }
+    i = 1;
+    while i < n {
+        let prev = match dist.get(i - 1) { Some(v) => *v, None => 99 };
+        let cur = match dist.get(i) { Some(v) => *v, None => 99 };
+        if prev + 1 < cur {
+            if let Some(d) = dist.get_mut(i) { *d = prev + 1; }
+        }
+        i += 1;
+    }
+    if n >= 2 {
+        let mut j = n - 1;
+        while j > 0 {
+            let next = match dist.get(j) { Some(v) => *v, None => 99 };
+            let cur = match dist.get(j - 1) { Some(v) => *v, None => 99 };
+            if next + 1 < cur {
+                if let Some(d) = dist.get_mut(j - 1) { *d = next + 1; }
+            }
+            j -= 1;
+        }
+    }
+    i = 0;
+    while i < n {
+        let d = match dist.get(i) { Some(v) => *v, None => 99 };
+        if d <= 8 {
+            if let Some(o) = out.get_mut(i) { *o = true; }
+        }
+        i += 1;
+    }
+    out
+}
+
+pub fn note_block_instrument(below_id: u16) -> u8 {
+    match below_id {
+        5 | 17 | 47 | 53 | 54 | 58 | 63 | 64 | 68 | 72 | 84 | 85 | 96 | 107
+        | 125 | 126 | 134 | 135 | 136 | 143 | 146 | 162 | 163 | 164 | 183
+        | 184 | 185 | 186 | 187 | 188 | 189 | 190 | 191 | 192 | 193 | 194
+        | 195 | 196 | 197 => 1, // bass
+        12 | 13 | 88 => 2,      // snare
+        20 | 89 | 95 | 102 | 160 | 169 => 3, // hat
+        1 | 4 | 7 | 14 | 15 | 16 | 21 | 22 | 23 | 24 | 41 | 42 | 43 | 44 | 45
+        | 48 | 49 | 56 | 57 | 61 | 62 | 67 | 70 | 71 | 73 | 74 | 87 | 97 | 98
+        | 108 | 109 | 112 | 113 | 114 | 121 | 128 | 129 | 130 | 133 | 139
+        | 145 | 153 | 154 | 155 | 156 | 158 | 159 | 168 | 172 | 173 | 179
+        | 180 | 181 | 182 => 4, // bd
+        _ => 0,                 // harp
+    }
+}
+
+pub fn note_block_pitch_ratio(note: u8) -> f32 {
+    let n = (note % 25) as i32;
+    let table: [f32; 25] = [
+        0.5000, 0.5297, 0.5612, 0.5946, 0.6299, 0.6674, 0.7071, 0.7491,
+        0.7937, 0.8409, 0.8909, 0.9439, 1.0000, 1.0595, 1.1225, 1.1892,
+        1.2599, 1.3348, 1.4142, 1.4983, 1.5874, 1.6818, 1.7818, 1.8877, 2.0000,
+    ];
+    match table.get(n as usize) { Some(v) => *v, None => 1.0 }
+}
+
+pub fn block_action_0x24(x: i32, y: i32, z: i32, b1: u8, b2: u8, block_id: u16) -> Vec<u8> {
+    let mut p: Vec<u8> = Vec::new();
+    p.extend_from_slice(&v24_encode_pos(x, y, z).to_be_bytes());
+    p.push(b1);
+    p.push(b2);
+    v24_write_varint(&mut p, block_id as u32);
+    p
+}
+
+// Vanilla 1.8.9 Daylight Sensor / Inverted Daylight Sensor (151 <-> 178).
+pub fn daylight_sensor_power(
+    world_time: i64, sky_light: u8, rain_strength: f32, thunder_strength: f32, inverted: bool,
+) -> u8 {
+    let tod = ((world_time % 24000) + 24000) % 24000;
+    let mut angle = (((tod as f32) / 24000.0) - 0.25) * 6.2831853;
+    let adj = (angle.cos() * 0.2).clamp(-0.2, 0.2);
+    angle += adj;
+    let mut light = (sky_light as f32) - rain_strength * 3.0 - thunder_strength * 3.0;
+    if light < 0.0 { light = 0.0; }
+    let mut out = (light * angle.cos()).round() as i32;
+    out = v24_clamp_i32(out, 0, 15);
+    if inverted { (15 - out) as u8 } else { out as u8 }
+}
+
+// ============================================================================
+// SECTION 6: Cat 6 — Block Properties (0..197), Drops, Sponge, Cauldron, Cake
+// ============================================================================
+
+pub fn block_hardness_1to1(id: u16) -> f32 {
+    match id {
+        7 | 90 | 119 | 137 | 166 => -1.0, // unbreakable
+        0 | 6 | 31 | 32 | 37 | 38 | 39 | 40 | 50 | 51 | 55 | 59 | 69 | 75
+        | 76 | 83 | 93 | 94 | 104 | 105 | 111 | 115 | 131 | 132 | 140 | 141
+        | 142 | 144 | 149 | 150 | 165 | 175 | 177 => 0.0,
+        46 => 0.0,
+        78 | 171 => 0.1,
+        18 | 80 | 106 | 161 | 127 => 0.2,
+        20 | 89 | 95 | 102 | 151 | 160 | 169 | 178 => 0.3,
+        65 | 81 => 0.4,
+        3 | 12 | 25 | 66 | 27 | 28 | 157 | 77 | 143 | 70 | 72 | 147 | 148
+        | 88 | 79 | 87 | 170 | 174 | 29 | 33 | 34 | 92 => 0.5,
+        2 | 13 | 19 | 60 | 82 | 110 => 0.6,
+        35 => 0.8,
+        24 | 155 | 156 | 179 | 180 | 181 | 182 => 0.8,
+        63 | 68 | 86 | 91 | 103 | 176 => 1.0,
+        159 | 172 => 1.25,
+        1 | 98 | 109 | 168 => 1.5,
+        4 | 5 | 43 | 44 | 45 | 47 | 48 | 53 | 67 | 84 | 85 | 108 | 112 | 113
+        | 114 | 118 | 125 | 126 | 134 | 135 | 136 | 139 | 163 | 164 | 183..=192 => 2.0,
+        54 | 58 | 146 => 2.5,
+        14 | 15 | 16 | 21 | 22 | 41 | 56 | 73 | 74 | 121 | 123 | 124 | 129
+        | 153 | 154 | 158 | 23 | 64 | 96 | 107 | 120 | 122 | 138 | 193..=197 => 3.0,
+        61 | 62 | 117 => 3.5,
+        30 => 4.0,
+        42 | 52 | 57 | 71 | 101 | 116 | 133 | 145 | 152 | 167 | 173 => 5.0,
+        130 => 22.5,
+        49 => 50.0,
+        8 | 9 | 10 | 11 => 100.0,
+        _ => 1.5,
+    }
+}
+
+pub fn block_blast_resistance_1to1(id: u16) -> f32 {
+    match id {
+        7 | 119 | 120 | 137 | 166 => 18000000.0,
+        49 | 145 => 6000.0,
+        130 | 116 => 3000.0,
+        8 | 9 | 10 | 11 => 500.0,
+        121 => 45.0,
+        1 | 4 | 41 | 42 | 43 | 44 | 45 | 48 | 57 | 67 | 98 | 101 | 108 | 109
+        | 112 | 113 | 114 | 128 | 133 | 139 | 152 | 159 | 168 | 172 | 173 | 181 => 30.0,
+        52 | 71 | 167 => 25.0,
+        61 | 62 => 17.5,
+        5 | 14 | 15 | 16 | 21 | 22 | 53 | 56 | 64 | 73 | 74 | 85 | 96 | 107
+        | 125 | 126 | 129 | 134..=136 | 153 | 154 | 163 | 164 | 183..=197 => 15.0,
+        54 | 58 | 146 => 12.5,
+        17 | 162 | 84 => 10.0,
+        23 | 158 => 17.5,
+        24 | 35 | 155 | 156 | 179 | 180 => 4.0,
+        13 | 19 | 60 | 82 | 110 => 3.0,
+        2 | 3 | 12 | 25 | 66 | 27 | 28 | 157 | 79 | 88 | 174 => 2.5,
+        87 => 2.0,
+        20 | 89 | 95 | 102 | 160 | 169 => 1.5,
+        18 | 161 | 80 => 1.0,
+        _ => 0.5,
+    }
+}
+
+// Returns (tool_kind: 0 none, 1 pick, 2 axe, 3 shovel, 4 shears, 5 sword; min_tier: 0..4).
+pub fn block_tool_tier_1to1(id: u16) -> (u8, u8) {
+    match id {
+        49 => (1, 4), // obsidian: diamond pick
+        14 | 56 | 73 | 74 | 129 | 41 | 57 | 133 => (1, 3), // iron pick
+        15 | 21 | 22 | 42 => (1, 2), // stone pick
+        1 | 4 | 23 | 24 | 43 | 44 | 45 | 48 | 52 | 61 | 62 | 67 | 71 | 87
+        | 98 | 101 | 108 | 109 | 112 | 113 | 114 | 116 | 118 | 121 | 128
+        | 130 | 139 | 145 | 152 | 153 | 154 | 155 | 156 | 158 | 159 | 167
+        | 168 | 172 | 173 | 174 | 179 | 180 | 181 | 182 => (1, 1), // wood pick
+        5 | 17 | 47 | 53 | 54 | 58 | 63 | 64 | 65 | 68 | 84 | 85 | 86 | 91
+        | 96 | 103 | 107 | 125 | 126 | 134..=136 | 146 | 162..=164 | 176
+        | 177 | 183..=197 => (2, 0), // axe
+        2 | 3 | 12 | 13 | 60 | 78 | 80 | 82 | 88 | 110 => (3, 0), // shovel
+        18 | 35 | 106 | 161 => (4, 0), // shears
+        30 => (5, 0), // sword for cobweb
+        _ => (0, 0),
+    }
+}
+
+fn fortune_mult(fortune: i32, rng: &mut u64) -> u8 {
+    if fortune <= 0 { return 1; }
+    let r = v24_rng_int(rng, fortune + 2) - 1;
+    (if r < 0 { 0 } else { r } + 1) as u8
+}
+
+// Block drops for 1.8.9 returning Vec<(item_id, count, meta)>.
+pub fn block_drops_1to1(id: u16, meta: u8, fortune: i32, silk_touch: bool, rng: &mut u64) -> Vec<(i16, u8, i16)> {
+    let mut out: Vec<(i16, u8, i16)> = Vec::new();
+    if id == 0 || id == 7 || id == 8 || id == 9 || id == 10 || id == 11 || id == 51 || id == 90 || id == 119 {
+        return out;
+    }
+    if silk_touch {
+        match id {
+            2 | 13 | 16 | 18 | 20 | 21 | 47 | 56 | 73 | 74 | 79 | 89 | 95 | 102
+            | 110 | 129 | 130 | 153 | 160 | 161 | 169 | 174 => {
+                out.push((id as i16, 1, (meta & 15) as i16));
+                return out;
+            }
+            _ => {}
+        }
+    }
+    match id {
+        1 => {
+            if (meta & 15) == 0 { out.push((4, 1, 0)); }
+            else { out.push((1, 1, (meta & 15) as i16)); }
+        }
+        2 => out.push((3, 1, 0)),
+        13 => {
+            let denom = if fortune >= 3 { 1 } else { 10 - fortune * 3 };
+            if v24_rng_int(rng, denom.max(1)) == 0 { out.push((318, 1, 0)); } // Flint
+            else { out.push((13, 1, 0)); }
+        }
+        16 => out.push((263, fortune_mult(fortune, rng), 0)),              // Coal
+        21 => {
+            let base = 4 + v24_rng_int(rng, 5);
+            out.push((351, ((base as u8).saturating_mul(fortune_mult(fortune, rng))), 4)); // Lapis
+        }
+        47 => out.push((340, 3, 0)),                                       // Bookshelf -> 3 books
+        56 => out.push((264, fortune_mult(fortune, rng), 0)),              // Diamond
+        73 | 74 => out.push((331, (4 + v24_rng_int(rng, 2 + fortune.max(0))) as u8, 0)), // Redstone
+        79 | 20 | 95 | 102 | 160 => {}                                     // Ice/glass drop nothing
+        82 => out.push((337, 4, 0)),                                       // Clay balls
+        89 => out.push((348, v24_clamp_i32(2 + v24_rng_int(rng, 3 + fortune.max(0)), 1, 4) as u8, 0)),
+        103 => out.push((360, v24_clamp_i32(3 + v24_rng_int(rng, 5 + fortune.max(0)), 1, 9) as u8, 0)),
+        110 => out.push((3, 1, 0)),
+        129 => out.push((388, fortune_mult(fortune, rng), 0)),             // Emerald
+        130 => out.push((49, 8, 0)),                                       // Ender chest -> 8 obsidian
+        153 => out.push((406, fortune_mult(fortune, rng), 0)),             // Quartz
+        169 => out.push((410, v24_clamp_i32(2 + v24_rng_int(rng, 2 + fortune.max(0)), 1, 5) as u8, 0)),
+        18 | 161 => {
+            let sp = if id == 18 { meta & 3 } else { (meta & 1) + 4 };
+            let sap_chance = if sp == 3 { 40 } else { 20 };
+            if v24_rng_int(rng, sap_chance) == 0 { out.push((6, 1, sp as i16)); }
+            if (sp == 0 || sp == 5) && v24_rng_int(rng, 200) == 0 { out.push((260, 1, 0)); } // Apple
+        }
+        _ => out.push((id as i16, 1, (meta & 15) as i16)),
+    }
+    out
+}
+
+pub fn trapped_chest_signal(viewer_count: i32) -> u8 {
+    v24_clamp_i32(viewer_count, 0, 15) as u8
+}
+
+// Returns (new_level, returned_item_id, changed).
+pub fn cauldron_use(level: u8, item_id: i16) -> (u8, i16, bool) {
+    match item_id {
+        326 => if level < 3 { (3, 325, true) } else { (level, item_id, false) }, // Water bucket -> fill
+        325 => if level == 3 { (0, 326, true) } else { (level, item_id, false) }, // Bucket -> take water
+        374 => if level > 0 { (level - 1, 373, true) } else { (level, item_id, false) }, // Glass bottle -> potion
+        298..=301 => if level > 0 { (level - 1, item_id, true) } else { (level, item_id, false) }, // Wash leather
+        _ => (level, item_id, false),
+    }
+}
+
+// Returns (next_block_state_or_none_to_break, food_gain, sat_gain).
+pub fn cake_bite(meta: u8) -> (Option<u16>, i32, f32) {
+    if meta >= 6 { (None, 2, 0.4) }
+    else { (Some(v24_block_state(92, meta + 1)), 2, 0.4) }
+}
+
+// Sponge absorption BFS: removes up to 65 water blocks within taxicab radius <= 6.
+pub fn sponge_absorb_bfs(
+    w: i32, h: i32, d: i32, blocks: &mut [u16], sx: i32, sy: i32, sz: i32,
+) -> i32 {
+    let mut qx: Vec<i32> = Vec::new();
+    let mut qy: Vec<i32> = Vec::new();
+    let mut qz: Vec<i32> = Vec::new();
+    let mut qd: Vec<i32> = Vec::new();
+    qx.push(sx); qy.push(sy); qz.push(sz); qd.push(0);
+    let dirs: [(i32, i32, i32); 6] = [(1,0,0),(-1,0,0),(0,1,0),(0,-1,0),(0,0,1),(0,0,-1)];
+    let mut absorbed = 0i32;
+    let mut head = 0usize;
+    while head < qx.len() && absorbed < 65 {
+        let cx = match qx.get(head) { Some(v) => *v, None => break };
+        let cy = match qy.get(head) { Some(v) => *v, None => break };
+        let cz = match qz.get(head) { Some(v) => *v, None => break };
+        let dist = match qd.get(head) { Some(v) => *v, None => 7 };
+        head += 1;
+        if dist >= 6 { continue; }
+        for dd in dirs.iter() {
+            let nx = cx + dd.0;
+            let ny = cy + dd.1;
+            let nz = cz + dd.2;
+            if nx < 0 || nx >= w || ny < 0 || ny >= h || nz < 0 || nz >= d { continue; }
+            let idx = ((ny * d + nz) * w + nx) as usize;
+            let id = match blocks.get(idx) { Some(v) => *v >> 4, None => 0 };
+            if id == 8 || id == 9 {
+                if let Some(slot) = blocks.get_mut(idx) { *slot = 0; }
+                absorbed += 1;
+                if absorbed >= 65 { break; }
+                qx.push(nx); qy.push(ny); qz.push(nz); qd.push(dist + 1);
+            }
+        }
+    }
+    absorbed
+}
+
+pub fn flower_pot_accepts(item_id: i16, item_meta: i16) -> bool {
+    match item_id {
+        6 | 32 | 37 | 38 | 39 | 40 | 81 => true,
+        31 => item_meta == 2, // fern only
+        _ => false,
+    }
+}
+
+pub fn validate_sign_lines(lines: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut i = 0usize;
+    while i < 4 {
+        let raw = match lines.get(i) { Some(s) => s.as_str(), None => "" };
+        let mut clipped = String::new();
+        let mut n = 0usize;
+        for ch in raw.chars() {
+            if n >= 15 { break; }
+            clipped.push(ch);
+            n += 1;
+        }
+        out.push(clipped);
+        i += 1;
+    }
+    out
+}
+
+pub fn skull_banner_meta(item_meta: u8, face: u8, player_yaw: f32, is_banner: bool) -> (u16, u8) {
+    let id: u16 = if is_banner {
+        if face == 1 { 176 } else { 177 }
+    } else {
+        144
+    };
+    if face == 1 && is_banner {
+        let rot = ((((player_yaw + 180.0) * 16.0 / 360.0) + 0.5).floor() as i32) & 15;
+        (id, rot as u8)
+    } else if is_banner {
+        (id, face & 7)
+    } else {
+        (id, (item_meta & 7))
+    }
+}
+
+// ============================================================================
+// SECTION 7: Cat 21 — Weather, Cycle, Lightning, Snow, Moon Phases, Slime
+// ============================================================================
+
+pub fn time_of_day(world_time: i64) -> i64 {
+    ((world_time % 24000) + 24000) % 24000
+}
+
+pub fn time_cmd_apply(world_time: i64, sub: &str, arg: &str) -> Option<i64> {
+    match sub {
+        "set" => {
+            let val: i64 = match arg {
+                "day" => 1000,
+                "night" => 13000,
+                "noon" => 6000,
+                "midnight" => 18000,
+                _ => match arg.parse::<i64>() { Ok(v) => v, Err(_) => return None },
+            };
+            let days = if world_time >= 0 { world_time / 24000 } else { 0 };
+            Some(days * 24000 + ((val % 24000) + 24000) % 24000)
+        }
+        "add" => {
+            let delta = match arg.parse::<i64>() { Ok(v) => v, Err(_) => return None };
+            Some(world_time.wrapping_add(delta))
+        }
+        "query" => match arg {
+            "daytime" => Some(time_of_day(world_time)),
+            "gametime" => Some(world_time),
+            "day" => Some(world_time / 24000),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+// weather_kind: 0 clear, 1 rain, 2 thunder
+pub fn next_weather_duration(weather_kind: u8, rng: &mut u64) -> i32 {
+    match weather_kind {
+        1 => 12000 + v24_rng_int(rng, 12000),   // 10..20 min
+        2 => 3600 + v24_rng_int(rng, 12000),    // 3..13 min
+        _ => 12000 + v24_rng_int(rng, 168000),  // 10..150 min
+    }
+}
+
+// Protocol 47 0x2C Spawn Global Entity (type 1 = lightning bolt).
+pub fn lightning_bolt_0x2c(eid: i32, x: f64, y: f64, z: f64) -> Vec<u8> {
+    let mut p: Vec<u8> = Vec::new();
+    v24_write_varint(&mut p, eid as u32);
+    p.push(1); // type = thunderbolt
+    let ix = (x * 32.0).floor() as i32;
+    let iy = (y * 32.0).floor() as i32;
+    let iz = (z * 32.0).floor() as i32;
+    p.extend_from_slice(&ix.to_be_bytes());
+    p.extend_from_slice(&iy.to_be_bytes());
+    p.extend_from_slice(&iz.to_be_bytes());
+    p
+}
+
+// Returns Some((new_mob_kind, is_charged)).
+pub fn lightning_entity_transform(mob_kind: i32) -> Option<(i32, bool)> {
+    match mob_kind {
+        90 => Some((57, false)),   // Pig -> Zombie Pigman
+        50 => Some((50, true)),    // Creeper -> Charged Creeper
+        120 => Some((66, false)),  // Villager -> Witch
+        _ => None,
+    }
+}
+
+pub fn snow_layer_accumulate(cur_meta: u8, max_layers: u8) -> u8 {
+    let cap = if max_layers > 7 { 7 } else { max_layers };
+    if cur_meta < cap { cur_meta + 1 } else { cur_meta }
+}
+
+pub fn moon_phase(world_time: i64) -> u8 {
+    let days = if world_time >= 0 { world_time / 24000 } else { 0 };
+    (days % 8) as u8
+}
+
+// Exact vanilla 1.8.9 slime chunk formula using Java Random.
+pub fn is_slime_chunk(cx: i32, cz: i32, world_seed: u64) -> bool {
+    let cxi = cx as i64;
+    let czi = cz as i64;
+    let term1 = cxi.wrapping_mul(cxi).wrapping_mul(4987142);
+    let term2 = cxi.wrapping_mul(5947611);
+    let term3 = czi.wrapping_mul(czi).wrapping_mul(4392871);
+    let term4 = czi.wrapping_mul(389711);
+    let s = (world_seed as i64)
+        .wrapping_add(term1)
+        .wrapping_add(term2)
+        .wrapping_add(term3)
+        .wrapping_add(term4)
+        ^ 987234911;
+    let mut r = v24_jrand_new(s as u64);
+    v24_jrand_int_bound(&mut r, 10) == 0
+}
+
+pub fn swamp_slime_spawn_mult(phase: u8) -> f32 {
+    let table: [f32; 8] = [1.0, 0.75, 0.5, 0.25, 0.0, 0.25, 0.5, 0.75];
+    match table.get((phase & 7) as usize) { Some(v) => *v, None => 0.0 }
+}
+
+// Exact vanilla 1.8.9 local/regional difficulty formula (0.0 .. 6.75).
+pub fn local_difficulty(difficulty: i32, total_time: i64, inhabited_ticks: i64, phase: u8) -> f32 {
+    if difficulty <= 0 { return 0.0; }
+    let moon_factor = swamp_slime_spawn_mult(phase);
+    let time_f = v24_clamp_f32(((total_time as f32) - 72000.0) / 1440000.0, 0.0, 1.0) * 0.25;
+    let chunk_f = v24_clamp_f32((inhabited_ticks as f32) / 3600000.0, 0.0, 1.0)
+        * (if difficulty == 3 { 1.0 } else { 0.75 });
+    let moon_add = v24_clamp_f32(moon_factor * 0.25, 0.0, time_f);
+    let mult = 0.75 + time_f + chunk_f + moon_add;
+    let base = if difficulty == 1 { mult * 0.5 } else { mult };
+    (difficulty as f32) * base
+}

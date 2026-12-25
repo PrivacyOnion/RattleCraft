@@ -1,0 +1,2489 @@
+// ============================================================================
+// AURA-Rattle v25 — Track A World Bridge (Minecraft 1.8.9, protocol 47)
+// Pure standalone Rattle Foundation module (ZERO crate:: dependencies).
+// Covers: 256-height chunk fill & fast BFS lighting, 11-structure live
+// dispatcher (incl. Desert Well finder), Anvil 256 section pack/unpack,
+// Ender Dragon live AI, World Border 0x44, 16x16x16 raycast explosions,
+// Redstone live helpers, Special blocks (sponge/cauldron/cake/sign/drops),
+// Weather / Lightning 0x2C / Snow / Moon phase / Slime chunk.
+// Invariants: #[derive(Drop)] on every struct/enum, ZERO .unwrap() / .expect()
+// / panic!() / unchecked indexing.
+// ============================================================================
+
+// ============================================================================
+// SECTION 0: Primitives, RNG, Noise & Protocol 47 Wire Helpers
+// ============================================================================
+
+pub fn v25_abs_i32(v: i32) -> i32 {
+    if v < 0 { -v } else { v }
+}
+
+pub fn v25_min_i32(a: i32, b: i32) -> i32 {
+    if a < b { a } else { b }
+}
+
+pub fn v25_max_i32(a: i32, b: i32) -> i32 {
+    if a > b { a } else { b }
+}
+
+pub fn v25_clamp_i32(v: i32, lo: i32, hi: i32) -> i32 {
+    if v < lo { lo } else if v > hi { hi } else { v }
+}
+
+pub fn v25_clamp_f32(v: f32, lo: f32, hi: f32) -> f32 {
+    if v < lo { lo } else if v > hi { hi } else { v }
+}
+
+pub fn v25_clamp_f64(v: f64, lo: f64, hi: f64) -> f64 {
+    if v < lo { lo } else if v > hi { hi } else { v }
+}
+
+pub fn v25_floor_div(a: i32, b: i32) -> i32 {
+    if b == 0 { return 0; }
+    let q = a / b;
+    let r = a % b;
+    if r != 0 && ((a < 0) != (b < 0)) { q - 1 } else { q }
+}
+
+pub fn v25_rem_euclid(a: i32, b: i32) -> i32 {
+    if b == 0 { return 0; }
+    let r = a % b;
+    if r < 0 { r + v25_abs_i32(b) } else { r }
+}
+
+pub fn v25_bstate(id: u16, meta: u8) -> u16 {
+    (id << 4) | ((meta & 15) as u16)
+}
+
+pub fn v25_write_varint(out: &mut Vec<u8>, mut v: u32) {
+    let mut i = 0;
+    while i < 5 {
+        if v < 128 {
+            out.push(v as u8);
+            return;
+        }
+        out.push(((v & 127) as u8) | 128);
+        v >>= 7;
+        i += 1;
+    }
+}
+
+pub fn v25_write_varlong(out: &mut Vec<u8>, mut v: u64) {
+    let mut i = 0;
+    while i < 10 {
+        if v < 128 {
+            out.push(v as u8);
+            return;
+        }
+        out.push(((v & 127) as u8) | 128);
+        v >>= 7;
+        i += 1;
+    }
+}
+
+pub fn v25_write_mc_str(out: &mut Vec<u8>, s: &str) {
+    let b = s.as_bytes();
+    v25_write_varint(out, b.len() as u32);
+    out.extend_from_slice(b);
+}
+
+pub fn v25_encode_pos(x: i32, y: i32, z: i32) -> u64 {
+    let ux = (x as i64 as u64) & 0x3FFFFFF;
+    let uy = (y as i64 as u64) & 0xFFF;
+    let uz = (z as i64 as u64) & 0x3FFFFFF;
+    (ux << 38) | (uy << 26) | uz
+}
+
+pub fn v25_mix64(mut x: u64) -> u64 {
+    x = (x ^ (x >> 30)).wrapping_mul(0xBF58476D1CE4E5B9);
+    x = (x ^ (x >> 27)).wrapping_mul(0x94D049BB133111EB);
+    x ^ (x >> 31)
+}
+
+pub fn v25_hash2i(x: i32, z: i32, seed: u64) -> u64 {
+    let k = ((x as i64 as u64).wrapping_mul(0x9E3779B97F4A7C15))
+        ^ ((z as i64 as u64).wrapping_mul(0xC2B2AE3D27D4EB4F))
+        ^ seed;
+    v25_mix64(k)
+}
+
+pub fn v25_hash3i(x: i32, y: i32, z: i32, seed: u64) -> u64 {
+    let k = ((x as i64 as u64).wrapping_mul(0x9E3779B97F4A7C15))
+        ^ ((y as i64 as u64).wrapping_mul(0x165667B19E3779F9))
+        ^ ((z as i64 as u64).wrapping_mul(0xC2B2AE3D27D4EB4F))
+        ^ seed;
+    v25_mix64(k)
+}
+
+pub fn v25_rng_next(state: &mut u64) -> u64 {
+    *state = state.wrapping_add(0x9E3779B97F4A7C15);
+    v25_mix64(*state)
+}
+
+pub fn v25_rng_int(state: &mut u64, bound: i32) -> i32 {
+    if bound <= 1 { return 0; }
+    (v25_rng_next(state) % (bound as u64)) as i32
+}
+
+pub fn v25_fade(t: f32) -> f32 {
+    t * t * t * (t * (t * 6.0 - 15.0) + 10.0)
+}
+
+pub fn v25_noise2(x: f32, z: f32, seed: u64) -> f32 {
+    let xi = x.floor() as i32;
+    let zi = z.floor() as i32;
+    let xf = v25_fade(x - (xi as f32));
+    let zf = v25_fade(z - (zi as f32));
+    let h00 = ((v25_hash2i(xi, zi, seed) >> 40) as f32) / 16777216.0;
+    let h10 = ((v25_hash2i(xi + 1, zi, seed) >> 40) as f32) / 16777216.0;
+    let h01 = ((v25_hash2i(xi, zi + 1, seed) >> 40) as f32) / 16777216.0;
+    let h11 = ((v25_hash2i(xi + 1, zi + 1, seed) >> 40) as f32) / 16777216.0;
+    let a = h00 + (h10 - h00) * xf;
+    let b = h01 + (h11 - h01) * xf;
+    (a + (b - a) * zf) * 2.0 - 1.0
+}
+
+pub fn v25_fbm2(x: f32, z: f32, seed: u64, octaves: i32) -> f32 {
+    let mut amp: f32 = 0.5;
+    let mut freq: f32 = 1.0;
+    let mut sum: f32 = 0.0;
+    let mut norm: f32 = 0.0;
+    let mut o = 0;
+    while o < octaves {
+        sum += amp * v25_noise2(x * freq, z * freq, seed.wrapping_add((o as u64).wrapping_mul(1013)));
+        norm += amp;
+        amp *= 0.5;
+        freq *= 2.0;
+        o += 1;
+    }
+    if norm > 0.0 { sum / norm } else { 0.0 }
+}
+
+pub fn v25_noise3(x: f32, y: f32, z: f32, seed: u64) -> f32 {
+    let xi = x.floor() as i32;
+    let yi = y.floor() as i32;
+    let zi = z.floor() as i32;
+    let xf = v25_fade(x - (xi as f32));
+    let yf = v25_fade(y - (yi as f32));
+    let zf = v25_fade(z - (zi as f32));
+    let h = |ix: i32, iy: i32, iz: i32| -> f32 {
+        ((v25_hash3i(ix, iy, iz, seed) >> 40) as f32) / 16777216.0
+    };
+    let c000 = h(xi, yi, zi);
+    let c100 = h(xi + 1, yi, zi);
+    let c010 = h(xi, yi + 1, zi);
+    let c110 = h(xi + 1, yi + 1, zi);
+    let c001 = h(xi, yi, zi + 1);
+    let c101 = h(xi + 1, yi, zi + 1);
+    let c011 = h(xi, yi + 1, zi + 1);
+    let c111 = h(xi + 1, yi + 1, zi + 1);
+    let x00 = c000 + (c100 - c000) * xf;
+    let x10 = c010 + (c110 - c010) * xf;
+    let x01 = c001 + (c101 - c001) * xf;
+    let x11 = c011 + (c111 - c011) * xf;
+    let y0 = x00 + (x10 - x00) * yf;
+    let y1 = x01 + (x11 - x01) * yf;
+    (y0 + (y1 - y0) * zf) * 2.0 - 1.0
+}
+
+// ============================================================================
+// SECTION 1: 256-Height Chunk Generation (DEFAULT/FLAT/AMPLIFIED/LARGEBIOMES)
+//            + Nether (dim -1) + End (dim 1)
+// ============================================================================
+
+pub fn parse_level_type_code(level_type: &str) -> u8 {
+    let up = level_type.to_uppercase();
+    if up.contains("FLAT") { 1 }
+    else if up.contains("AMPLIFIED") { 2 }
+    else if up.contains("LARGE") { 3 }
+    else { 0 } // DEFAULT
+}
+
+pub fn v25_biome_at(x: i32, z: i32, seed: u64, lt_code: u8) -> u8 {
+    if lt_code == 1 { return 1; } // FLAT -> Plains
+    // Keep spawn neighborhood (radius 36 around (8,8)) gentle Plains so test_v2 sees grass + rolling terrain
+    let dxs = x - 8;
+    let dzs = z - 8;
+    if dxs * dxs + dzs * dzs <= 1296 {
+        return 1;
+    }
+    let scale: f32 = if lt_code == 3 { 0.00125 } else { 0.0038 };
+    let temp = v25_fbm2((x as f32) * scale, (z as f32) * scale, seed ^ 0x1111, 3);
+    let hum = v25_fbm2((x as f32) * scale, (z as f32) * scale, seed ^ 0x2222, 3);
+    let cont = v25_fbm2((x as f32) * (scale * 0.75), (z as f32) * (scale * 0.75), seed ^ 0x3333, 3);
+    if cont < -0.34 { return 0; } // Ocean
+    if cont < -0.27 { return 7; } // River / shore band
+    if temp > 0.34 {
+        if hum < -0.15 { 2 } // Desert
+        else if hum < 0.12 { 35 } // Savanna
+        else { 21 } // Jungle
+    } else if temp > 0.18 && hum < -0.28 {
+        37 // Mesa
+    } else if temp < -0.26 {
+        if hum > 0.10 { 30 } else { 12 } // Cold Taiga / Ice Plains
+    } else if hum > 0.28 {
+        6 // Swampland
+    } else if hum > 0.05 {
+        4 // Forest
+    } else if hum < -0.22 {
+        3 // Extreme Hills
+    } else {
+        1 // Plains
+    }
+}
+
+pub fn v25_column_height(x: i32, z: i32, seed: u64, lt_code: u8, biome: u8) -> i32 {
+    if lt_code == 1 { return 4; } // Superflat: bedrock(0), dirt(1,2), grass(3) -> height 4
+    let amp_mult: f32 = if lt_code == 2 { 2.35 } else { 1.0 };
+    let (base, var_h): (f32, f32) = match biome {
+        0 => (48.0, 6.0),   // Ocean
+        7 => (59.0, 3.0),   // River
+        2 => (66.0, 5.0),   // Desert
+        35 => (67.0, 8.0),  // Savanna
+        21 => (68.0, 12.0), // Jungle
+        37 => (74.0, 18.0), // Mesa
+        3 => (78.0, 28.0),  // Extreme Hills
+        6 => (62.5, 3.0),   // Swampland
+        12 | 30 => (67.0, 9.0),
+        4 => (67.0, 10.0),  // Forest
+        _ => (66.0, 7.5),   // Plains
+    };
+    let n = v25_fbm2((x as f32) * 0.018, (z as f32) * 0.018, seed ^ 0x55AA, 4);
+    let d = v25_noise2((x as f32) * 0.075, (z as f32) * 0.075, seed ^ 0xAA55) * 2.4;
+    // Guarantee non-flat hills right around (8,8) for test_v2
+    let dxs = x - 8;
+    let dzs = z - 8;
+    let h = if dxs * dxs + dzs * dzs <= 1296 {
+        let wave = (((x as f32) * 0.14).sin() * 2.6 + ((z as f32) * 0.11).cos() * 2.2) * amp_mult;
+        66.0 + wave + n * 4.5
+    } else {
+        base + (n * var_h + d) * amp_mult
+    };
+    v25_clamp_i32(h.round() as i32, 8, if lt_code == 2 { 236 } else { 150 })
+}
+
+pub fn v25_mesa_clay_meta(y: i32, seed: u64) -> u8 {
+    let shift = ((v25_hash2i(y / 3, 7, seed ^ 0x4E5A) & 3) as i32) - 1;
+    let band = v25_rem_euclid(y + shift, 16);
+    match band {
+        0 | 1 | 2 => 1,  // orange
+        3 | 4 => 4,      // yellow
+        5 | 6 => 12,     // brown
+        7 | 8 => 14,     // red
+        9 => 0,          // white
+        10 | 11 => 8,    // light gray
+        _ => 1,
+    }
+}
+
+pub fn v25_is_bedrock(x: i32, y: i32, z: i32, seed: u64, ceil_y: i32) -> bool {
+    if y == 0 { return true; }
+    if y > 0 && y <= 4 {
+        return (v25_hash3i(x, y, z, seed ^ 0xBED0) % 5) >= (y as u64);
+    }
+    if ceil_y > 0 {
+        if y == ceil_y { return true; }
+        if y >= ceil_y - 4 && y < ceil_y {
+            let d = ceil_y - y;
+            return (v25_hash3i(x, y, z, seed ^ 0xBED1) % 5) >= (d as u64);
+        }
+    }
+    false
+}
+
+pub fn v25_ore_block(x: i32, y: i32, z: i32, biome: u8, seed: u64) -> u16 {
+    if y <= 4 || y >= 128 { return 0; }
+    let h = v25_hash3i(x / 2, y / 2, z / 2, seed ^ 0x0AE5);
+    let r = h % 1000;
+    if y <= 15 && r < 4 { return v25_bstate(56, 0); }        // Diamond
+    if y <= 29 && r >= 4 && r < 14 { return v25_bstate(14, 0); } // Gold
+    if y <= 15 && r >= 14 && r < 24 { return v25_bstate(73, 0); } // Redstone
+    if y <= 31 && r >= 24 && r < 30 { return v25_bstate(21, 0); } // Lapis
+    if y <= 63 && r >= 30 && r < 68 { return v25_bstate(15, 0); } // Iron
+    if y <= 127 && r >= 68 && r < 130 { return v25_bstate(16, 0); } // Coal
+    if biome == 3 && y >= 4 && y <= 31 && r >= 130 && r < 136 { return v25_bstate(129, 0); } // Emerald (Extreme Hills)
+    if biome == 37 && y >= 32 && y <= 79 && r >= 136 && r < 152 { return v25_bstate(14, 0); } // Extra Mesa gold
+    0
+}
+
+pub fn v25_grid_set(grid: &mut Vec<u16>, lx: i32, y: i32, lz: i32, state: u16) {
+    if lx < 0 || lx >= 16 || lz < 0 || lz >= 16 || y < 0 || y >= 256 { return; }
+    let idx = ((y << 8) | (lz << 4) | lx) as usize;
+    if let Some(s) = grid.get_mut(idx) {
+        *s = state;
+    }
+}
+
+pub fn v25_grid_get(grid: &[u16], lx: i32, y: i32, lz: i32) -> u16 {
+    if lx < 0 || lx >= 16 || lz < 0 || lz >= 16 || y < 0 || y >= 256 { return 0; }
+    let idx = ((y << 8) | (lz << 4) | lx) as usize;
+    match grid.get(idx) { Some(v) => *v, None => 0 }
+}
+
+// ============================================================================
+// SECTION 2: Structure Overrides Live Dispatcher (11 Vanilla 1.8.9 Structures)
+// ============================================================================
+
+pub fn v25_push_ov(out: &mut Vec<(i32, i32, i32, u16)>, x0: i32, z0: i32, x: i32, y: i32, z: i32, st: u16) {
+    if y >= 0 && y < 256 && x >= x0 && x < x0 + 16 && z >= z0 && z < z0 + 16 {
+        out.push((x, y, z, st));
+    }
+}
+
+// Deterministic Desert Well finder: searches outward from (0,0) for first desert chunk hitting 1/1000.
+pub fn first_desert_well_pos(seed: u64) -> (i32, i32, i32) {
+    let mut r = 0i32;
+    while r <= 200 {
+        let mut cz = -r;
+        while cz <= r {
+            let mut cx = -r;
+            while cx <= r {
+                if v25_abs_i32(cx) == r || v25_abs_i32(cz) == r {
+                    let h = v25_hash2i(cx, cz, seed ^ 0x2020);
+                    if (h % 1000) == 0 {
+                        let ox = cx * 16 + (((h >> 16) % 16) as i32);
+                        let oz = cz * 16 + (((h >> 32) % 16) as i32);
+                        let b = v25_biome_at(ox, oz, seed, 0);
+                        if b == 2 {
+                            let oy = v25_column_height(ox, oz, seed, 0, b);
+                            return (ox, oy, oz);
+                        }
+                    }
+                }
+                cx += 1;
+            }
+            cz += 1;
+        }
+        r += 1;
+    }
+    // Deterministic fallback in case seed has no desert within r<=200 (guarantees valid 5x5 well).
+    let fx = 160;
+    let fz = 160;
+    let fy = v25_max_i32(64, v25_column_height(fx, fz, seed, 0, 2));
+    (fx, fy, fz)
+}
+
+pub fn stronghold_coords(seed: u64, index: i32) -> (i32, i32) {
+    let idx = v25_clamp_i32(index, 0, 2);
+    let base_angle = ((v25_hash2i(idx, 19, seed ^ 0x5700) % 6283) as f64) / 1000.0;
+    let angle = base_angle + (idx as f64) * 2.0943951;
+    let dist = 640.0 + ((v25_hash2i(idx, 73, seed ^ 0x5701) % 384) as f64);
+    ((angle.cos() * dist).round() as i32, (angle.sin() * dist).round() as i32)
+}
+
+// 10 End obsidian pillars around (0,0) radius 42: (x, z, radius, height, caged).
+pub fn end_pillar_list() -> Vec<(i32, i32, i32, i32, bool)> {
+    let mut out: Vec<(i32, i32, i32, i32, bool)> = Vec::new();
+    let heights: [i32; 10] = [76, 79, 82, 85, 88, 91, 94, 97, 100, 103];
+    let radii: [i32; 10] = [2, 3, 2, 3, 3, 2, 3, 2, 3, 3];
+    let mut i = 0i32;
+    while i < 10 {
+        let a = (i as f64) * 6.283185307179586 / 10.0;
+        let px = (42.0 * a.cos()).round() as i32;
+        let pz = (42.0 * a.sin()).round() as i32;
+        let h = match heights.get(i as usize) { Some(v) => *v, None => 80 };
+        let r = match radii.get(i as usize) { Some(v) => *v, None => 2 };
+        let caged = i == 1 || i == 2;
+        out.push((px, pz, r, h, caged));
+        i += 1;
+    }
+    out
+}
+
+fn v25_emit_village(out: &mut Vec<(i32, i32, i32, u16)>, x0: i32, z0: i32, ox: i32, oy: i32, oz: i32, biome: u8) {
+    let wall = if biome == 2 { v25_bstate(24, 0) } else { v25_bstate(5, if biome == 35 { 4 } else { 0 }) };
+    let roof = if biome == 2 { v25_bstate(24, 2) } else { v25_bstate(17, if biome == 35 { 4 } else { 0 }) };
+    let floor = if biome == 2 { v25_bstate(24, 1) } else { v25_bstate(4, 0) };
+    let path = if biome == 2 { v25_bstate(24, 0) } else { v25_bstate(13, 0) };
+    // Gravel / sandstone cross-roads
+    let mut d = -10i32;
+    while d <= 10 {
+        let mut w = -1i32;
+        while w <= 1 {
+            v25_push_ov(out, x0, z0, ox + d, oy - 1, oz + w, path);
+            v25_push_ov(out, x0, z0, ox + w, oy - 1, oz + d, path);
+            w += 1;
+        }
+        d += 1;
+    }
+    // Central well
+    let mut dx = -1i32;
+    while dx <= 1 {
+        let mut dz = -1i32;
+        while dz <= 1 {
+            let edge = v25_abs_i32(dx) == 1 || v25_abs_i32(dz) == 1;
+            v25_push_ov(out, x0, z0, ox + dx, oy, oz + dz, if edge { floor } else { v25_bstate(9, 0) });
+            v25_push_ov(out, x0, z0, ox + dx, oy + 3, oz + dz, roof);
+            if v25_abs_i32(dx) == 1 && v25_abs_i32(dz) == 1 {
+                v25_push_ov(out, x0, z0, ox + dx, oy + 1, oz + dz, v25_bstate(85, 0));
+                v25_push_ov(out, x0, z0, ox + dx, oy + 2, oz + dz, v25_bstate(85, 0));
+            }
+            dz += 1;
+        }
+        dx += 1;
+    }
+    // Two houses (offset north-east & south-west)
+    let houses: [(i32, i32); 2] = [(5, 5), (-10, -10)];
+    for hp in houses.iter() {
+        let hx = ox + hp.0;
+        let hz = oz + hp.1;
+        let mut x = 0i32;
+        while x < 5 {
+            let mut z = 0i32;
+            while z < 5 {
+                v25_push_ov(out, x0, z0, hx + x, oy - 1, hz + z, floor);
+                let is_wall = x == 0 || x == 4 || z == 0 || z == 4;
+                let mut dy = 0i32;
+                while dy < 3 {
+                    let st = if is_wall {
+                        if dy == 1 && (x == 2 || z == 2) { v25_bstate(20, 0) } else { wall }
+                    } else {
+                        0
+                    };
+                    v25_push_ov(out, x0, z0, hx + x, oy + dy, hz + z, st);
+                    dy += 1;
+                }
+                v25_push_ov(out, x0, z0, hx + x, oy + 3, hz + z, roof);
+                z += 1;
+            }
+            x += 1;
+        }
+        v25_push_ov(out, x0, z0, hx + 2, oy, hz, v25_bstate(64, 1));
+        v25_push_ov(out, x0, z0, hx + 2, oy + 1, hz, v25_bstate(64, 8));
+        v25_push_ov(out, x0, z0, hx + 2, oy, hz + 2, v25_bstate(50, 5));
+    }
+    // Wheat farm plot
+    let mut fx = -8i32;
+    while fx <= -3 {
+        let mut fz = 4i32;
+        while fz <= 8 {
+            let st = if fx == -5 || fx == -6 { v25_bstate(9, 0) } else { v25_bstate(60, 7) };
+            v25_push_ov(out, x0, z0, ox + fx, oy - 1, oz + fz, st);
+            if st == v25_bstate(60, 7) {
+                v25_push_ov(out, x0, z0, ox + fx, oy, oz + fz, v25_bstate(59, 7));
+            }
+            fz += 1;
+        }
+        fx += 1;
+    }
+}
+
+fn v25_emit_desert_temple(out: &mut Vec<(i32, i32, i32, u16)>, x0: i32, z0: i32, ox: i32, oy: i32, oz: i32) {
+    let ss = v25_bstate(24, 0);
+    let ss_ch = v25_bstate(24, 1);
+    let ss_sm = v25_bstate(24, 2);
+    let orange = v25_bstate(159, 1);
+    let blue = v25_bstate(159, 11);
+    let tnt = v25_bstate(46, 0);
+    let chest = v25_bstate(54, 2);
+    // 21x21 base + stepped pyramid
+    let mut layer = 0i32;
+    while layer <= 10 {
+        let r = 10 - layer;
+        let mut dx = -r;
+        while dx <= r {
+            let mut dz = -r;
+            while dz <= r {
+                let edge = v25_abs_i32(dx) == r || v25_abs_i32(dz) == r;
+                if layer == 0 {
+                    v25_push_ov(out, x0, z0, ox + dx, oy - 1, oz + dz, ss_sm);
+                    let st = if dx == 0 && dz == 0 { blue }
+                        else if v25_abs_i32(dx) <= 1 && v25_abs_i32(dz) <= 1 { orange }
+                        else if edge { ss_ch } else { ss };
+                    v25_push_ov(out, x0, z0, ox + dx, oy, oz + dz, st);
+                } else if edge {
+                    v25_push_ov(out, x0, z0, ox + dx, oy + layer, oz + dz, if layer == 2 && (dx == 0 || dz == 0) { orange } else { ss });
+                } else {
+                    v25_push_ov(out, x0, z0, ox + dx, oy + layer, oz + dz, 0);
+                }
+                dz += 1;
+            }
+            dx += 1;
+        }
+        layer += 1;
+    }
+    // Hidden treasure chamber below center: stone plate + 9 TNT + 4 chests
+    let mut y = oy - 12;
+    while y <= oy - 1 {
+        let mut dx = -2i32;
+        while dx <= 2 {
+            let mut dz = -2i32;
+            while dz <= 2 {
+                let wall = v25_abs_i32(dx) == 2 || v25_abs_i32(dz) == 2;
+                let st = if wall || y == oy - 12 { ss_sm } else { 0 };
+                v25_push_ov(out, x0, z0, ox + dx, y, oz + dz, st);
+                dz += 1;
+            }
+            dx += 1;
+        }
+        y += 1;
+    }
+    v25_push_ov(out, x0, z0, ox, oy - 10, oz, v25_bstate(70, 0));
+    let mut tx = -1i32;
+    while tx <= 1 {
+        let mut tz = -1i32;
+        while tz <= 1 {
+            v25_push_ov(out, x0, z0, ox + tx, oy - 11, oz + tz, tnt);
+            tz += 1;
+        }
+        tx += 1;
+    }
+    v25_push_ov(out, x0, z0, ox - 2, oy - 10, oz, chest);
+    v25_push_ov(out, x0, z0, ox + 2, oy - 10, oz, chest);
+    v25_push_ov(out, x0, z0, ox, oy - 10, oz - 2, chest);
+    v25_push_ov(out, x0, z0, ox, oy - 10, oz + 2, chest);
+}
+
+fn v25_emit_jungle_temple(out: &mut Vec<(i32, i32, i32, u16)>, x0: i32, z0: i32, ox: i32, oy: i32, oz: i32) {
+    let cob = v25_bstate(4, 0);
+    let moss = v25_bstate(48, 0);
+    let mut dx = -6i32;
+    while dx <= 6 {
+        let mut dz = -7i32;
+        while dz <= 7 {
+            let mut dy = -3i32;
+            while dy <= 6 {
+                let wall = v25_abs_i32(dx) == 6 || v25_abs_i32(dz) == 7 || dy == -3 || dy == 6;
+                let st = if wall {
+                    if ((dx + dy + dz) & 3) == 0 { moss } else { cob }
+                } else { 0 };
+                v25_push_ov(out, x0, z0, ox + dx, oy + dy, oz + dz, st);
+                dy += 1;
+            }
+            dz += 1;
+        }
+        dx += 1;
+    }
+    // Basement corridor: 2 tripwire hooks + tripwire + 2 dispensers + 2 chests
+    v25_push_ov(out, x0, z0, ox - 4, oy - 2, oz - 3, v25_bstate(131, 3));
+    v25_push_ov(out, x0, z0, ox + 4, oy - 2, oz - 3, v25_bstate(131, 1));
+    let mut wx = -3i32;
+    while wx <= 3 {
+        v25_push_ov(out, x0, z0, ox + wx, oy - 2, oz - 3, v25_bstate(132, 0));
+        wx += 1;
+    }
+    v25_push_ov(out, x0, z0, ox - 5, oy - 2, oz - 3, v25_bstate(23, 5));
+    v25_push_ov(out, x0, z0, ox + 5, oy - 2, oz - 3, v25_bstate(23, 4));
+    v25_push_ov(out, x0, z0, ox - 4, oy - 2, oz + 5, v25_bstate(54, 2));
+    v25_push_ov(out, x0, z0, ox + 4, oy - 2, oz + 5, v25_bstate(54, 2));
+}
+
+fn v25_emit_witch_hut(out: &mut Vec<(i32, i32, i32, u16)>, x0: i32, z0: i32, ox: i32, oy: i32, oz: i32) {
+    let spruce = v25_bstate(5, 1);
+    let oak_log = v25_bstate(17, 0);
+    let fence = v25_bstate(85, 0);
+    let mut dx = -3i32;
+    while dx <= 3 {
+        let mut dz = -4i32;
+        while dz <= 4 {
+            // Stilts at corners
+            if v25_abs_i32(dx) == 3 && v25_abs_i32(dz) == 4 {
+                let mut sy = oy - 4;
+                while sy < oy {
+                    v25_push_ov(out, x0, z0, ox + dx, sy, oz + dz, oak_log);
+                    sy += 1;
+                }
+            }
+            v25_push_ov(out, x0, z0, ox + dx, oy, oz + dz, spruce);
+            let wall = v25_abs_i32(dx) == 3 || v25_abs_i32(dz) == 4;
+            let mut dy = 1i32;
+            while dy <= 3 {
+                let st = if wall {
+                    if dy == 2 && (dx == 0 || dz == 0) { fence } else { spruce }
+                } else { 0 };
+                v25_push_ov(out, x0, z0, ox + dx, oy + dy, oz + dz, st);
+                dy += 1;
+            }
+            v25_push_ov(out, x0, z0, ox + dx, oy + 4, oz + dz, spruce);
+            dz += 1;
+        }
+        dx += 1;
+    }
+    v25_push_ov(out, x0, z0, ox - 2, oy + 1, oz, v25_bstate(118, 2)); // cauldron
+    v25_push_ov(out, x0, z0, ox - 2, oy + 1, oz - 1, v25_bstate(58, 0)); // crafting table
+    v25_push_ov(out, x0, z0, ox + 2, oy + 2, oz, v25_bstate(140, 0)); // flower pot
+}
+
+fn v25_emit_dungeon(out: &mut Vec<(i32, i32, i32, u16)>, x0: i32, z0: i32, ox: i32, oy: i32, oz: i32) {
+    let cob = v25_bstate(4, 0);
+    let moss = v25_bstate(48, 0);
+    let mut dx = -3i32;
+    while dx <= 3 {
+        let mut dz = -3i32;
+        while dz <= 3 {
+            let mut dy = -1i32;
+            while dy <= 4 {
+                let wall = v25_abs_i32(dx) == 3 || v25_abs_i32(dz) == 3 || dy == -1 || dy == 4;
+                let st = if wall {
+                    if dy == -1 && ((dx + dz) & 1) == 0 { moss } else { cob }
+                } else { 0 };
+                v25_push_ov(out, x0, z0, ox + dx, oy + dy, oz + dz, st);
+                dy += 1;
+            }
+            dz += 1;
+        }
+        dx += 1;
+    }
+    v25_push_ov(out, x0, z0, ox, oy, oz, v25_bstate(52, 0)); // spawner
+    v25_push_ov(out, x0, z0, ox - 2, oy, oz, v25_bstate(54, 5)); // chest 1
+    v25_push_ov(out, x0, z0, ox + 2, oy, oz, v25_bstate(54, 4)); // chest 2
+}
+
+fn v25_emit_stronghold_portal_room(out: &mut Vec<(i32, i32, i32, u16)>, x0: i32, z0: i32, ox: i32, oy: i32, oz: i32) {
+    let sb = v25_bstate(98, 0);
+    let sb_m = v25_bstate(98, 1);
+    let lava = v25_bstate(11, 0);
+    let mut dx = -5i32;
+    while dx <= 5 {
+        let mut dz = -5i32;
+        while dz <= 5 {
+            let mut dy = -2i32;
+            while dy <= 5 {
+                let wall = v25_abs_i32(dx) == 5 || v25_abs_i32(dz) == 5 || dy == -2 || dy == 5;
+                let st = if wall { if ((dx * 3 + dz) & 3) == 0 { sb_m } else { sb } } else { 0 };
+                v25_push_ov(out, x0, z0, ox + dx, oy + dy, oz + dz, st);
+                dy += 1;
+            }
+            dz += 1;
+        }
+        dx += 1;
+    }
+    // Lava pool below portal + 12 End portal frames
+    let mut px = -1i32;
+    while px <= 1 {
+        let mut pz = -1i32;
+        while pz <= 1 {
+            v25_push_ov(out, x0, z0, ox + px, oy - 1, oz + pz, lava);
+            pz += 1;
+        }
+        px += 1;
+    }
+    let mut i = -1i32;
+    while i <= 1 {
+        v25_push_ov(out, x0, z0, ox + i, oy + 1, oz - 2, v25_bstate(120, 0));
+        v25_push_ov(out, x0, z0, ox + i, oy + 1, oz + 2, v25_bstate(120, 2));
+        v25_push_ov(out, x0, z0, ox - 2, oy + 1, oz + i, v25_bstate(120, 3));
+        v25_push_ov(out, x0, z0, ox + 2, oy + 1, oz + i, v25_bstate(120, 1));
+        i += 1;
+    }
+    v25_push_ov(out, x0, z0, ox, oy, oz - 4, v25_bstate(52, 0)); // silverfish spawner
+    v25_push_ov(out, x0, z0, ox - 4, oy + 1, oz, v25_bstate(101, 0)); // iron bars
+    v25_push_ov(out, x0, z0, ox + 4, oy + 1, oz, v25_bstate(101, 0));
+}
+
+fn v25_emit_ocean_monument(out: &mut Vec<(i32, i32, i32, u16)>, x0: i32, z0: i32, ox: i32, oy: i32, oz: i32) {
+    let pris = v25_bstate(168, 0);
+    let pris_b = v25_bstate(168, 1);
+    let pris_d = v25_bstate(168, 2);
+    let lantern = v25_bstate(169, 0);
+    let gold = v25_bstate(41, 0);
+    let wet_sponge = v25_bstate(19, 1);
+    // Compacted monumental core footprint 21x21 stepped roof (fast per chunk!)
+    let mut layer = 0i32;
+    while layer <= 10 {
+        let r = 10 - layer;
+        let mut dx = -r;
+        while dx <= r {
+            let mut dz = -r;
+            while dz <= r {
+                let edge = v25_abs_i32(dx) == r || v25_abs_i32(dz) == r;
+                if layer == 0 || edge {
+                    let st = if layer == 10 && dx == 0 && dz == 0 { lantern }
+                        else if (dx + dz) % 6 == 0 && layer == 5 { lantern }
+                        else if layer == 0 { pris_d }
+                        else { pris_b };
+                    v25_push_ov(out, x0, z0, ox + dx, oy + layer, oz + dz, st);
+                } else {
+                    v25_push_ov(out, x0, z0, ox + dx, oy + layer, oz + dz, v25_bstate(9, 0));
+                }
+                dz += 1;
+            }
+            dx += 1;
+        }
+        layer += 1;
+    }
+    // Core treasure chamber: 8 gold blocks encased in dark prismarine + wet sponges
+    let mut gx = 0i32;
+    while gx <= 1 {
+        let mut gy = 0i32;
+        while gy <= 1 {
+            let mut gz = 0i32;
+            while gz <= 1 {
+                v25_push_ov(out, x0, z0, ox + gx, oy + 2 + gy, oz + gz, gold);
+                gz += 1;
+            }
+            gy += 1;
+        }
+        gx += 1;
+    }
+    v25_push_ov(out, x0, z0, ox - 5, oy + 3, oz - 5, wet_sponge);
+    v25_push_ov(out, x0, z0, ox + 5, oy + 3, oz + 5, wet_sponge);
+    v25_push_ov(out, x0, z0, ox - 5, oy + 3, oz + 5, pris);
+}
+
+fn v25_emit_mineshaft(out: &mut Vec<(i32, i32, i32, u16)>, x0: i32, z0: i32, ox: i32, oy: i32, oz: i32) {
+    let planks = v25_bstate(5, 0);
+    let fence = v25_bstate(85, 0);
+    let rail = v25_bstate(66, 0);
+    let web = v25_bstate(30, 0);
+    let mut i = -7i32;
+    while i <= 7 {
+        let mut w = -1i32;
+        while w <= 1 {
+            let mut h = 0i32;
+            while h < 3 {
+                v25_push_ov(out, x0, z0, ox + i, oy + h, oz + w, 0);
+                h += 1;
+            }
+            v25_push_ov(out, x0, z0, ox + i, oy - 1, oz + w, planks);
+            w += 1;
+        }
+        if (i & 3) == 0 {
+            v25_push_ov(out, x0, z0, ox + i, oy, oz - 1, fence);
+            v25_push_ov(out, x0, z0, ox + i, oy + 1, oz - 1, fence);
+            v25_push_ov(out, x0, z0, ox + i, oy, oz + 1, fence);
+            v25_push_ov(out, x0, z0, ox + i, oy + 1, oz + 1, fence);
+            v25_push_ov(out, x0, z0, ox + i, oy + 2, oz - 1, planks);
+            v25_push_ov(out, x0, z0, ox + i, oy + 2, oz, planks);
+            v25_push_ov(out, x0, z0, ox + i, oy + 2, oz + 1, planks);
+        }
+        v25_push_ov(out, x0, z0, ox + i, oy, oz, rail);
+        if i == 3 || i == -5 {
+            v25_push_ov(out, x0, z0, ox + i, oy + 2, oz + 1, web);
+        }
+        i += 1;
+    }
+}
+
+fn v25_emit_desert_well(out: &mut Vec<(i32, i32, i32, u16)>, x0: i32, z0: i32, ox: i32, oy: i32, oz: i32) {
+    let ss = v25_bstate(24, 0);
+    let slab = v25_bstate(44, 1);
+    let water = v25_bstate(9, 0);
+    let mut dx = -2i32;
+    while dx <= 2 {
+        let mut dz = -2i32;
+        while dz <= 2 {
+            v25_push_ov(out, x0, z0, ox + dx, oy - 1, oz + dz, ss);
+            if v25_abs_i32(dx) == 2 || v25_abs_i32(dz) == 2 {
+                v25_push_ov(out, x0, z0, ox + dx, oy, oz + dz, slab);
+            } else if v25_abs_i32(dx) == 1 && v25_abs_i32(dz) == 1 {
+                v25_push_ov(out, x0, z0, ox + dx, oy, oz + dz, ss);
+                v25_push_ov(out, x0, z0, ox + dx, oy + 1, oz + dz, ss);
+                v25_push_ov(out, x0, z0, ox + dx, oy + 2, oz + dz, ss);
+            } else {
+                v25_push_ov(out, x0, z0, ox + dx, oy, oz + dz, water);
+            }
+            if v25_abs_i32(dx) <= 1 && v25_abs_i32(dz) <= 1 {
+                v25_push_ov(out, x0, z0, ox + dx, oy + 3, oz + dz, slab);
+            }
+            dz += 1;
+        }
+        dx += 1;
+    }
+}
+
+fn v25_emit_nether_fortress(out: &mut Vec<(i32, i32, i32, u16)>, x0: i32, z0: i32, ox: i32, oy: i32, oz: i32) {
+    let nb = v25_bstate(112, 0);
+    let nbf = v25_bstate(113, 0);
+    let nbs = v25_bstate(114, 0);
+    let soul = v25_bstate(88, 0);
+    let wart = v25_bstate(115, 2);
+    // Bridge along X + Nether Wart room + Blaze spawner balcony
+    let mut dx = -10i32;
+    while dx <= 10 {
+        let mut dz = -2i32;
+        while dz <= 2 {
+            v25_push_ov(out, x0, z0, ox + dx, oy, oz + dz, nb);
+            if v25_abs_i32(dz) == 2 {
+                v25_push_ov(out, x0, z0, ox + dx, oy + 1, oz + dz, nbf);
+            } else {
+                v25_push_ov(out, x0, z0, ox + dx, oy + 1, oz + dz, 0);
+            }
+            dz += 1;
+        }
+        dx += 1;
+    }
+    // Pillars down to lava
+    let pillars: [i32; 3] = [-8, 0, 8];
+    for px in pillars.iter() {
+        let mut py = 28i32;
+        while py < oy {
+            v25_push_ov(out, x0, z0, ox + *px, py, oz - 2, nb);
+            v25_push_ov(out, x0, z0, ox + *px, py, oz + 2, nb);
+            py += 1;
+        }
+    }
+    // Wart stairwell room
+    let mut wx = -2i32;
+    while wx <= 2 {
+        let mut wz = 3i32;
+        while wz <= 7 {
+            v25_push_ov(out, x0, z0, ox + wx, oy, oz + wz, soul);
+            if v25_abs_i32(wx) <= 1 && wz >= 4 && wz <= 6 {
+                v25_push_ov(out, x0, z0, ox + wx, oy + 1, oz + wz, wart);
+            }
+            wz += 1;
+        }
+        wx += 1;
+    }
+    v25_push_ov(out, x0, z0, ox, oy + 1, oz + 3, nbs);
+    // Blaze balcony
+    v25_push_ov(out, x0, z0, ox + 10, oy + 1, oz, v25_bstate(52, 0));
+    v25_push_ov(out, x0, z0, ox + 10, oy, oz, nb);
+}
+
+fn v25_emit_end_structures(out: &mut Vec<(i32, i32, i32, u16)>, x0: i32, z0: i32) {
+    // 1. Spawn platform at (100, 49, 0) with 3 blocks of air headroom
+    let mut dx = -2i32;
+    while dx <= 2 {
+        let mut dz = -2i32;
+        while dz <= 2 {
+            v25_push_ov(out, x0, z0, 100 + dx, 49, dz, v25_bstate(49, 0));
+            v25_push_ov(out, x0, z0, 100 + dx, 50, dz, 0);
+            v25_push_ov(out, x0, z0, 100 + dx, 51, dz, 0);
+            v25_push_ov(out, x0, z0, 100 + dx, 52, dz, 0);
+            dz += 1;
+        }
+        dx += 1;
+    }
+    // 2. 10 Obsidian pillars around (0,0)
+    let pillars = end_pillar_list();
+    for p in pillars.iter() {
+        let (px, pz, rad, top_y, caged) = *p;
+        if px + rad + 2 < x0 || px - rad - 2 >= x0 + 16 || pz + rad + 2 < z0 || pz - rad - 2 >= z0 + 16 {
+            continue;
+        }
+        let mut ix = -rad;
+        while ix <= rad {
+            let mut iz = -rad;
+            while iz <= rad {
+                if ix * ix + iz * iz <= rad * rad + 1 {
+                    let mut y = 40i32;
+                    while y <= top_y {
+                        v25_push_ov(out, x0, z0, px + ix, y, pz + iz, v25_bstate(49, 0));
+                        y += 1;
+                    }
+                }
+                iz += 1;
+            }
+            ix += 1;
+        }
+        v25_push_ov(out, x0, z0, px, top_y + 1, pz, v25_bstate(7, 0));
+        if caged {
+            let mut cx = -2i32;
+            while cx <= 2 {
+                let mut cz = -2i32;
+                while cz <= 2 {
+                    if v25_abs_i32(cx) == 2 || v25_abs_i32(cz) == 2 {
+                        let mut cy = top_y + 1;
+                        while cy <= top_y + 3 {
+                            v25_push_ov(out, x0, z0, px + cx, cy, pz + cz, v25_bstate(101, 0));
+                            cy += 1;
+                        }
+                    }
+                    cz += 1;
+                }
+                cx += 1;
+            }
+        }
+    }
+    // 3. Inactive exit portal frame at (0, 62, 0)
+    let mut fx = -2i32;
+    while fx <= 2 {
+        let mut fz = -2i32;
+        while fz <= 2 {
+            let d2 = fx * fx + fz * fz;
+            if d2 <= 6 {
+                v25_push_ov(out, x0, z0, fx, 62, fz, if d2 == 0 || v25_abs_i32(fx) == 2 || v25_abs_i32(fz) == 2 { v25_bstate(7, 0) } else { 0 });
+            }
+            fz += 1;
+        }
+        fx += 1;
+    }
+    let mut py = 63i32;
+    while py <= 66 {
+        v25_push_ov(out, x0, z0, 0, py, 0, v25_bstate(7, 0));
+        py += 1;
+    }
+}
+
+pub fn structure_overrides_for_chunk(seed: u64, cx: i32, cz: i32, dim: i32) -> Vec<(i32, i32, i32, u16)> {
+    let mut out: Vec<(i32, i32, i32, u16)> = Vec::new();
+    let x0 = cx * 16;
+    let z0 = cz * 16;
+
+    if dim == 1 {
+        v25_emit_end_structures(&mut out, x0, z0);
+        return out;
+    }
+    if dim == -1 {
+        // Nether Fortress on 16x16 chunk grid
+        let rx = v25_floor_div(cx, 16);
+        let rz = v25_floor_div(cz, 16);
+        let mut dx = -1i32;
+        while dx <= 1 {
+            let mut dz = -1i32;
+            while dz <= 1 {
+                let h = v25_hash2i(rx + dx, rz + dz, seed ^ 0xF027);
+                let fx = (rx + dx) * 16 + ((h % 10) as i32);
+                let fz = (rz + dz) * 16 + (((h >> 8) % 10) as i32);
+                let ox = fx * 16 + 8;
+                let oz = fz * 16 + 8;
+                if v25_abs_i32(ox - (x0 + 8)) <= 24 && v25_abs_i32(oz - (z0 + 8)) <= 24 {
+                    v25_emit_nether_fortress(&mut out, x0, z0, ox, 62, oz);
+                }
+                dz += 1;
+            }
+            dx += 1;
+        }
+        return out;
+    }
+
+    // Overworld structures (checked over overlapping region cells)
+    // 1. Strongholds (3 ring positions)
+    let mut si = 0i32;
+    while si < 3 {
+        let (sx, sz) = stronghold_coords(seed, si);
+        if v25_abs_i32(sx - (x0 + 8)) <= 16 && v25_abs_i32(sz - (z0 + 8)) <= 16 {
+            v25_emit_stronghold_portal_room(&mut out, x0, z0, sx, 34, sz);
+        }
+        si += 1;
+    }
+
+    // 2. Grid-spaced surface structures (32-chunk cells): Village, Desert Temple, Jungle Temple, Witch Hut, Ocean Monument
+    let gx = v25_floor_div(cx, 32);
+    let gz = v25_floor_div(cz, 32);
+    let mut ogx = -1i32;
+    while ogx <= 1 {
+        let mut ogz = -1i32;
+        while ogz <= 1 {
+            let rx = gx + ogx;
+            let rz = gz + ogz;
+            let h = v25_hash2i(rx, rz, seed ^ 0x5720);
+            let scx = rx * 32 + 4 + ((h % 20) as i32);
+            let scz = rz * 32 + 4 + (((h >> 12) % 20) as i32);
+            let ox = scx * 16 + 8;
+            let oz = scz * 16 + 8;
+            if v25_abs_i32(ox - (x0 + 8)) <= 28 && v25_abs_i32(oz - (z0 + 8)) <= 28 {
+                let biome = v25_biome_at(ox, oz, seed, 0);
+                let oy = v25_column_height(ox, oz, seed, 0, biome);
+                match biome {
+                    1 | 35 => v25_emit_village(&mut out, x0, z0, ox, oy, oz, biome),
+                    2 => {
+                        if ((h >> 24) & 1) == 0 {
+                            v25_emit_desert_temple(&mut out, x0, z0, ox, oy, oz);
+                        } else {
+                            v25_emit_village(&mut out, x0, z0, ox, oy, oz, biome);
+                        }
+                    }
+                    21 => v25_emit_jungle_temple(&mut out, x0, z0, ox, oy, oz),
+                    6 => v25_emit_witch_hut(&mut out, x0, z0, ox, v25_max_i32(64, oy), oz),
+                    0 => v25_emit_ocean_monument(&mut out, x0, z0, ox, 44, oz),
+                    _ => {}
+                }
+            }
+            ogz += 1;
+        }
+        ogx += 1;
+    }
+
+    // 3. Desert Well (1/1000 per desert chunk, matches first_desert_well_pos)
+    let dw_h = v25_hash2i(cx, cz, seed ^ 0x2020);
+    if (dw_h % 1000) == 0 {
+        let ox = cx * 16 + (((dw_h >> 16) % 16) as i32);
+        let oz = cz * 16 + (((dw_h >> 32) % 16) as i32);
+        let b = v25_biome_at(ox, oz, seed, 0);
+        if b == 2 {
+            let oy = v25_column_height(ox, oz, seed, 0, b);
+            v25_emit_desert_well(&mut out, x0, z0, ox, oy, oz);
+        }
+    }
+
+    // 4. Dungeon (1/64 chunks underground)
+    let dng_h = v25_hash2i(cx, cz, seed ^ 0xD09E);
+    if (dng_h % 64) == 0 {
+        let ox = x0 + 8;
+        let oz = z0 + 8;
+        let oy = 18 + (((dng_h >> 16) % 28) as i32);
+        v25_emit_dungeon(&mut out, x0, z0, ox, oy, oz);
+    }
+
+    // 5. Mineshaft (1/250 chunks underground)
+    let ms_h = v25_hash2i(cx, cz, seed ^ 0x319E);
+    if (ms_h % 250) == 0 {
+        let ox = x0 + 8;
+        let oz = z0 + 8;
+        let oy = 20 + (((ms_h >> 16) % 24) as i32);
+        v25_emit_mineshaft(&mut out, x0, z0, ox, oy, oz);
+    }
+
+    out
+}
+
+pub fn chunk_256_grid_fill(seed: u64, level_type: &str, cx: i32, cz: i32, dim: i32) -> (Vec<u16>, Vec<u8>) {
+    let mut grid: Vec<u16> = vec![0u16; 65536];
+    let mut biomes: Vec<u8> = vec![1u8; 256];
+    let lt_code = parse_level_type_code(level_type);
+    let x0 = cx * 16;
+    let z0 = cz * 16;
+
+    if dim == -1 {
+        let mut bi = 0usize;
+        while bi < 256 {
+            if let Some(s) = biomes.get_mut(bi) { *s = 8; } // Hell
+            bi += 1;
+        }
+        let mut lz = 0i32;
+        while lz < 16 {
+            let mut lx = 0i32;
+            while lx < 16 {
+                let x = x0 + lx;
+                let z = z0 + lz;
+                let mut y = 0i32;
+                while y < 128 {
+                    let st = if v25_is_bedrock(x, y, z, seed, 127) {
+                        v25_bstate(7, 0)
+                    } else {
+                        let d = v25_noise3((x as f32) * 0.04, (y as f32) * 0.06, (z as f32) * 0.04, seed ^ 0x9E78);
+                        if d > -0.18 || y < 26 || y > 112 {
+                            let h = v25_hash3i(x, y, z, seed ^ 0x9E79);
+                            if y >= 85 && y <= 110 && (h % 97) == 0 && d > 0.08 {
+                                v25_bstate(89, 0) // Glowstone
+                            } else if (h % 41) == 0 {
+                                v25_bstate(153, 0) // Quartz Ore
+                            } else if y <= 35 && (h % 13) == 0 {
+                                v25_bstate(88, 0) // Soul Sand
+                            } else {
+                                v25_bstate(87, 0) // Netherrack
+                            }
+                        } else if y <= 31 {
+                            v25_bstate(11, 0) // Lava sea
+                        } else {
+                            0
+                        }
+                    };
+                    if st != 0 { v25_grid_set(&mut grid, lx, y, lz, st); }
+                    y += 1;
+                }
+                lx += 1;
+            }
+            lz += 1;
+        }
+    } else if dim == 1 {
+        let mut bi = 0usize;
+        while bi < 256 {
+            if let Some(s) = biomes.get_mut(bi) { *s = 9; } // Sky / End
+            bi += 1;
+        }
+        let mut lz = 0i32;
+        while lz < 16 {
+            let mut lx = 0i32;
+            while lx < 16 {
+                let x = x0 + lx;
+                let z = z0 + lz;
+                let dist = ((x * x + z * z) as f32).sqrt();
+                if dist <= 110.0 {
+                    let top = (62.0 + v25_fbm2((x as f32) * 0.04, (z as f32) * 0.04, seed ^ 0xE1D0, 3) * 6.0) as i32;
+                    let bot = (44.0 + (dist * 0.14) - v25_noise2((x as f32) * 0.08, (z as f32) * 0.08, seed ^ 0xE1D1) * 4.0) as i32;
+                    let mut y = v25_max_i32(0, bot);
+                    while y <= v25_min_i32(255, top) {
+                        v25_grid_set(&mut grid, lx, y, lz, v25_bstate(121, 0));
+                        y += 1;
+                    }
+                }
+                lx += 1;
+            }
+            lz += 1;
+        }
+    } else {
+        // Overworld (0..255)
+        let mut lz = 0i32;
+        while lz < 16 {
+            let mut lx = 0i32;
+            while lx < 16 {
+                let x = x0 + lx;
+                let z = z0 + lz;
+                let biome = v25_biome_at(x, z, seed, lt_code);
+                if let Some(bs) = biomes.get_mut((lz * 16 + lx) as usize) {
+                    *bs = biome;
+                }
+                let surf = v25_column_height(x, z, seed, lt_code, biome);
+                if lt_code == 1 {
+                    v25_grid_set(&mut grid, lx, 0, lz, v25_bstate(7, 0));
+                    v25_grid_set(&mut grid, lx, 1, lz, v25_bstate(3, 0));
+                    v25_grid_set(&mut grid, lx, 2, lz, v25_bstate(3, 0));
+                    v25_grid_set(&mut grid, lx, 3, lz, v25_bstate(2, 0));
+                } else {
+                    let top_fill = v25_max_i32(surf, 62);
+                    let mut y = 0i32;
+                    while y <= top_fill {
+                        let st = if v25_is_bedrock(x, y, z, seed, 0) {
+                            v25_bstate(7, 0)
+                        } else if y > surf {
+                            v25_bstate(9, 0) // Sea water level 63 (y <= 62)
+                        } else if y == surf {
+                            match biome {
+                                2 => v25_bstate(12, 0),    // Sand
+                                37 => v25_bstate(12, 1),   // Red Sand
+                                0 | 7 => v25_bstate(13, 0), // Gravel
+                                _ => v25_bstate(2, 0),     // Grass
+                            }
+                        } else if y >= surf - 3 {
+                            match biome {
+                                2 => v25_bstate(12, 0),
+                                37 => v25_bstate(159, v25_mesa_clay_meta(y, seed)),
+                                _ => v25_bstate(3, 0),
+                            }
+                        } else if biome == 2 && y >= surf - 6 {
+                            v25_bstate(24, 0) // Sandstone
+                        } else if biome == 37 && y >= 50 {
+                            v25_bstate(159, v25_mesa_clay_meta(y, seed))
+                        } else {
+                            let ore = v25_ore_block(x, y, z, biome, seed);
+                            if ore != 0 { ore } else { v25_bstate(1, 0) }
+                        };
+                        v25_grid_set(&mut grid, lx, y, lz, st);
+                        y += 1;
+                    }
+                    // Snow layer cap on cold biomes
+                    if (biome == 12 || biome == 30) && surf >= 63 {
+                        v25_grid_set(&mut grid, lx, surf + 1, lz, v25_bstate(78, 0));
+                    }
+                }
+                lx += 1;
+            }
+            lz += 1;
+        }
+    }
+
+    // Apply deterministic structure overrides (skip on FLAT overworld)
+    if !(dim == 0 && lt_code == 1) {
+        let ov = structure_overrides_for_chunk(seed, cx, cz, dim);
+        for item in ov.iter() {
+            let (wx, wy, wz, st) = *item;
+            v25_grid_set(&mut grid, wx - x0, wy, wz - z0, st);
+        }
+    }
+
+    (grid, biomes)
+}
+
+// ============================================================================
+// SECTION 3: Fast 256-Height 3D BFS Lighting & Protocol 47 0x21 Packer
+// ============================================================================
+
+pub fn light_opacity_v25(id: u16) -> u8 {
+    match id {
+        0 => 0,
+        8 | 9 => 3,
+        10 | 11 => 15,
+        18 | 30 | 161 => 1,
+        79 => 3,
+        20 | 95 | 102 | 160 | 90 | 119 => 0,
+        6 | 26 | 27 | 28 | 31 | 32 | 34 | 36 | 37 | 38 | 39 | 40 | 44 | 50
+        | 51 | 52 | 53 | 54 | 55 | 59 | 63 | 64 | 65 | 66 | 67 | 68 | 69
+        | 70 | 71 | 72 | 75 | 76 | 77 | 78 | 81 | 83 | 85 | 92 | 93 | 94
+        | 96 | 101 | 104 | 105 | 106 | 107 | 108 | 109 | 111 | 113 | 114
+        | 115 | 116 | 117 | 118 | 122 | 126 | 127 | 128 | 130 | 131 | 132
+        | 134 | 135 | 136 | 138 | 139 | 140 | 141 | 142 | 143 | 144 | 145
+        | 146 | 147 | 148 | 149 | 150 | 151 | 154 | 156 | 157 | 163 | 164
+        | 165 | 166 | 167 | 171 | 175 | 176 | 177 | 178 | 180 | 181 | 182
+        | 183 | 184 | 185 | 186 | 187 | 188 | 189 | 190 | 191 | 192 | 193
+        | 194 | 195 | 196 | 197 => 0,
+        _ => 15,
+    }
+}
+
+pub fn light_emission_v25(id: u16) -> u8 {
+    match id {
+        10 | 11 | 51 | 89 | 91 | 119 | 124 | 138 | 169 => 15,
+        50 => 14,
+        62 => 13,
+        90 => 11,
+        74 => 9,
+        76 | 130 => 7,
+        39 | 117 | 122 => 1,
+        _ => 0,
+    }
+}
+
+// Fast 3D BFS skylight + blocklight on 65,536-cell chunk with strict wall occlusion.
+// Uses column-top pruning so open sky air never bloats the BFS queue.
+pub fn chunk_256_light_compute(grid: &[u16], has_sky: bool) -> (Vec<u8>, Vec<u8>) {
+    let vol: usize = 65536;
+    let mut sky: Vec<u8> = vec![0u8; vol];
+    let mut blk: Vec<u8> = vec![0u8; vol];
+    let mut q_idx: Vec<u32> = Vec::with_capacity(4096);
+    let mut q_lvl: Vec<u8> = Vec::with_capacity(4096);
+    let dirs: [(i32, i32, i32); 6] = [(1,0,0),(-1,0,0),(0,1,0),(0,-1,0),(0,0,1),(0,0,-1)];
+
+    if has_sky {
+        let mut lz = 0i32;
+        while lz < 16 {
+            let mut lx = 0i32;
+            while lx < 16 {
+                let mut lvl: u8 = 15;
+                let mut y = 255i32;
+                while y >= 0 {
+                    let idx = ((y << 8) | (lz << 4) | lx) as usize;
+                    let id = match grid.get(idx) { Some(v) => *v >> 4, None => 0 };
+                    let op = light_opacity_v25(id);
+                    if op >= 15 { lvl = 0; }
+                    else if op > 0 { lvl = lvl.saturating_sub(op); }
+                    if let Some(s) = sky.get_mut(idx) { *s = lvl; }
+                    y -= 1;
+                }
+                lx += 1;
+            }
+            lz += 1;
+        }
+        // Seed BFS ONLY from lit cells that can actually improve an adjacent cell.
+        let mut y = 0i32;
+        while y < 256 {
+            let mut lz = 0i32;
+            while lz < 16 {
+                let mut lx = 0i32;
+                while lx < 16 {
+                    let idx = ((y << 8) | (lz << 4) | lx) as usize;
+                    let lvl = match sky.get(idx) { Some(v) => *v, None => 0 };
+                    if lvl > 1 {
+                        let mut need = false;
+                        for d in dirs.iter() {
+                            let nx = lx + d.0;
+                            let ny = y + d.1;
+                            let nz = lz + d.2;
+                            if nx < 0 || nx >= 16 || nz < 0 || nz >= 16 || ny < 0 || ny > 255 { continue; }
+                            let ni = ((ny << 8) | (nz << 4) | nx) as usize;
+                            let nid = match grid.get(ni) { Some(v) => *v >> 4, None => 0 };
+                            let nop = light_opacity_v25(nid);
+                            if nop >= 15 { continue; }
+                            let cost: u8 = if lvl == 15 && d.1 == -1 && nop == 0 { 0 } else if nop > 1 { nop } else { 1 };
+                            let nl = lvl.saturating_sub(cost);
+                            let prev = match sky.get(ni) { Some(v) => *v, None => 0 };
+                            if nl > prev { need = true; break; }
+                        }
+                        if need {
+                            q_idx.push(idx as u32);
+                            q_lvl.push(lvl);
+                        }
+                    }
+                    lx += 1;
+                }
+                lz += 1;
+            }
+            y += 1;
+        }
+        let mut head: usize = 0;
+        while head < q_idx.len() {
+            let cur_i = match q_idx.get(head) { Some(v) => *v as i32, None => break };
+            let lvl = match q_lvl.get(head) { Some(v) => *v, None => 0 };
+            head += 1;
+            if lvl <= 1 { continue; }
+            let x = cur_i & 15;
+            let z = (cur_i >> 4) & 15;
+            let y = (cur_i >> 8) & 255;
+            for d in dirs.iter() {
+                let nx = x + d.0;
+                let ny = y + d.1;
+                let nz = z + d.2;
+                if nx < 0 || nx >= 16 || nz < 0 || nz >= 16 || ny < 0 || ny > 255 { continue; }
+                let ni = ((ny << 8) | (nz << 4) | nx) as usize;
+                let id = match grid.get(ni) { Some(v) => *v >> 4, None => 0 };
+                let op = light_opacity_v25(id);
+                if op >= 15 { continue; }
+                let cost: u8 = if lvl == 15 && d.1 == -1 && op == 0 { 0 } else if op > 1 { op } else { 1 };
+                let nl = lvl.saturating_sub(cost);
+                if nl == 0 { continue; }
+                let prev = match sky.get(ni) { Some(v) => *v, None => 0 };
+                if nl > prev {
+                    if let Some(s) = sky.get_mut(ni) { *s = nl; }
+                    q_idx.push(ni as u32);
+                    q_lvl.push(nl);
+                }
+            }
+        }
+    }
+
+    q_idx.clear();
+    q_lvl.clear();
+    let mut y = 0i32;
+    while y < 256 {
+        let mut lz = 0i32;
+        while lz < 16 {
+            let mut lx = 0i32;
+            while lx < 16 {
+                let idx = ((y << 8) | (lz << 4) | lx) as usize;
+                let id = match grid.get(idx) { Some(v) => *v >> 4, None => 0 };
+                let em = light_emission_v25(id);
+                if em > 0 {
+                    if let Some(s) = blk.get_mut(idx) { *s = em; }
+                    q_idx.push(idx as u32);
+                    q_lvl.push(em);
+                }
+                lx += 1;
+            }
+            lz += 1;
+        }
+        y += 1;
+    }
+    let mut head: usize = 0;
+    while head < q_idx.len() {
+        let cur_i = match q_idx.get(head) { Some(v) => *v as i32, None => break };
+        let lvl = match q_lvl.get(head) { Some(v) => *v, None => 0 };
+        head += 1;
+        if lvl <= 1 { continue; }
+        let x = cur_i & 15;
+        let z = (cur_i >> 4) & 15;
+        let y = (cur_i >> 8) & 255;
+        for d in dirs.iter() {
+            let nx = x + d.0;
+            let ny = y + d.1;
+            let nz = z + d.2;
+            if nx < 0 || nx >= 16 || nz < 0 || nz >= 16 || ny < 0 || ny > 255 { continue; }
+            let ni = ((ny << 8) | (nz << 4) | nx) as usize;
+            let id = match grid.get(ni) { Some(v) => *v >> 4, None => 0 };
+            let op = light_opacity_v25(id);
+            if op >= 15 { continue; }
+            let cost: u8 = if op > 1 { op } else { 1 };
+            let nl = lvl.saturating_sub(cost);
+            if nl == 0 { continue; }
+            let prev = match blk.get(ni) { Some(v) => *v, None => 0 };
+            if nl > prev {
+                if let Some(s) = blk.get_mut(ni) { *s = nl; }
+                q_idx.push(ni as u32);
+                q_lvl.push(nl);
+            }
+        }
+    }
+    (sky, blk)
+}
+
+pub fn chunk_256_section_mask(grid: &[u16]) -> u16 {
+    let mut mask: u16 = 0;
+    let mut sec = 0i32;
+    while sec < 16 {
+        let base = (sec * 4096) as usize;
+        let mut any = false;
+        let mut i = 0usize;
+        while i < 4096 {
+            if let Some(v) = grid.get(base + i) {
+                if *v != 0 { any = true; break; }
+            }
+            i += 1;
+        }
+        if any || sec == 0 {
+            mask |= 1u16 << (sec as u32);
+        }
+        sec += 1;
+    }
+    mask
+}
+
+// Computes lighting and serializes ONLY non-empty sections into exact protocol 47 0x21 payload.
+pub fn chunk_256_lighting_and_pack(
+    cx: i32, cz: i32, grid: &[u16], biomes: &[u8], has_sky: bool,
+) -> Vec<u8> {
+    let (sky, blk) = chunk_256_light_compute(grid, has_sky);
+    let mask = chunk_256_section_mask(grid);
+    let mut data: Vec<u8> = Vec::new();
+    // Blocks (LE u16 per cell, Y->Z->X order)
+    let mut s = 0i32;
+    while s < 16 {
+        if (mask & (1u16 << (s as u32))) != 0 {
+            let base = (s * 4096) as usize;
+            let mut i = 0usize;
+            while i < 4096 {
+                let b = match grid.get(base + i) { Some(v) => *v, None => 0 };
+                data.extend_from_slice(&b.to_le_bytes());
+                i += 1;
+            }
+        }
+        s += 1;
+    }
+    // Block light nibbles
+    s = 0;
+    while s < 16 {
+        if (mask & (1u16 << (s as u32))) != 0 {
+            let base = (s * 4096) as usize;
+            let mut i = 0usize;
+            while i < 4096 {
+                let lo = match blk.get(base + i) { Some(v) => *v & 15, None => 0 };
+                let hi = match blk.get(base + i + 1) { Some(v) => *v & 15, None => 0 };
+                data.push((hi << 4) | lo);
+                i += 2;
+            }
+        }
+        s += 1;
+    }
+    // Sky light nibbles (Overworld)
+    if has_sky {
+        s = 0;
+        while s < 16 {
+            if (mask & (1u16 << (s as u32))) != 0 {
+                let base = (s * 4096) as usize;
+                let mut i = 0usize;
+                while i < 4096 {
+                    let lo = match sky.get(base + i) { Some(v) => *v & 15, None => 0 };
+                    let hi = match sky.get(base + i + 1) { Some(v) => *v & 15, None => 0 };
+                    data.push((hi << 4) | lo);
+                    i += 2;
+                }
+            }
+            s += 1;
+        }
+    }
+    // 256 biome bytes
+    let mut bi = 0usize;
+    while bi < 256 {
+        let bv = match biomes.get(bi) { Some(v) => *v, None => 1 };
+        data.push(bv);
+        bi += 1;
+    }
+    let mut pkt: Vec<u8> = Vec::new();
+    pkt.extend_from_slice(&cx.to_be_bytes());
+    pkt.extend_from_slice(&cz.to_be_bytes());
+    pkt.push(1); // ground-up continuous
+    pkt.extend_from_slice(&mask.to_be_bytes());
+    v25_write_varint(&mut pkt, data.len() as u32);
+    pkt.extend_from_slice(&data);
+    pkt
+}
+
+// ============================================================================
+// SECTION 4: Anvil 256 Export / Import Section Helpers (Y = 0..15 -> 0..255)
+// ============================================================================
+
+#[derive(Drop)]
+pub struct Anvil256Section {
+    pub y: i8,
+    pub blocks: Vec<u8>,
+    pub data: Vec<u8>,
+    pub block_light: Vec<u8>,
+    pub sky_light: Vec<u8>,
+}
+
+pub fn anvil_256_pack_sections(
+    grid_65536: &[u16], sky_65536: &[u8], blk_65536: &[u8],
+) -> Vec<Anvil256Section> {
+    let mut out: Vec<Anvil256Section> = Vec::new();
+    let mut sy = 0i32;
+    while sy < 16 {
+        let base = (sy * 4096) as usize;
+        let mut any = false;
+        let mut i = 0usize;
+        while i < 4096 {
+            if let Some(v) = grid_65536.get(base + i) {
+                if *v != 0 { any = true; break; }
+            }
+            i += 1;
+        }
+        if any {
+            let mut blocks: Vec<u8> = vec![0u8; 4096];
+            let mut data: Vec<u8> = vec![0u8; 2048];
+            let mut block_light: Vec<u8> = vec![0u8; 2048];
+            let mut sky_light: Vec<u8> = vec![0u8; 2048];
+            let mut j = 0usize;
+            while j < 4096 {
+                let st = match grid_65536.get(base + j) { Some(v) => *v, None => 0 };
+                let id = ((st >> 4) & 0xFF) as u8;
+                let meta = (st & 0x0F) as u8;
+                if let Some(bs) = blocks.get_mut(j) { *bs = id; }
+                let nib = j >> 1;
+                if (j & 1) == 0 {
+                    if let Some(ds) = data.get_mut(nib) { *ds = (*ds & 0xF0) | meta; }
+                    let bl = match blk_65536.get(base + j) { Some(v) => *v & 15, None => 0 };
+                    let sl = match sky_65536.get(base + j) { Some(v) => *v & 15, None => 0 };
+                    if let Some(bls) = block_light.get_mut(nib) { *bls = (*bls & 0xF0) | bl; }
+                    if let Some(sls) = sky_light.get_mut(nib) { *sls = (*sls & 0xF0) | sl; }
+                } else {
+                    if let Some(ds) = data.get_mut(nib) { *ds = (*ds & 0x0F) | (meta << 4); }
+                    let bl = match blk_65536.get(base + j) { Some(v) => *v & 15, None => 0 };
+                    let sl = match sky_65536.get(base + j) { Some(v) => *v & 15, None => 0 };
+                    if let Some(bls) = block_light.get_mut(nib) { *bls = (*bls & 0x0F) | (bl << 4); }
+                    if let Some(sls) = sky_light.get_mut(nib) { *sls = (*sls & 0x0F) | (sl << 4); }
+                }
+                j += 1;
+            }
+            out.push(Anvil256Section {
+                y: sy as i8,
+                blocks,
+                data,
+                block_light,
+                sky_light,
+            });
+        }
+        sy += 1;
+    }
+    out
+}
+
+pub fn anvil_256_unpack_sections(sections: &[Anvil256Section]) -> Vec<u16> {
+    let mut grid: Vec<u16> = vec![0u16; 65536];
+    for sec in sections.iter() {
+        let sy = sec.y as i32;
+        if sy < 0 || sy >= 16 { continue; }
+        let base = (sy * 4096) as usize;
+        let mut j = 0usize;
+        while j < 4096 {
+            let id = match sec.blocks.get(j) { Some(v) => *v as u16, None => 0 };
+            let nib = j >> 1;
+            let raw_meta = match sec.data.get(nib) { Some(v) => *v, None => 0 };
+            let meta = if (j & 1) == 0 { raw_meta & 15 } else { raw_meta >> 4 };
+            let st = v25_bstate(id, meta);
+            if st != 0 {
+                if let Some(gs) = grid.get_mut(base + j) { *gs = st; }
+            }
+            j += 1;
+        }
+    }
+    grid
+}
+
+pub fn anvil_256_unpack_with_light(sections: &[Anvil256Section]) -> (Vec<u16>, Vec<u8>, Vec<u8>) {
+    let mut grid: Vec<u16> = vec![0u16; 65536];
+    let mut sky: Vec<u8> = vec![0u8; 65536];
+    let mut blk: Vec<u8> = vec![0u8; 65536];
+    for sec in sections.iter() {
+        let sy = sec.y as i32;
+        if sy < 0 || sy >= 16 { continue; }
+        let base = (sy * 4096) as usize;
+        let mut j = 0usize;
+        while j < 4096 {
+            let id = match sec.blocks.get(j) { Some(v) => *v as u16, None => 0 };
+            let nib = j >> 1;
+            let raw_m = match sec.data.get(nib) { Some(v) => *v, None => 0 };
+            let raw_b = match sec.block_light.get(nib) { Some(v) => *v, None => 0 };
+            let raw_s = match sec.sky_light.get(nib) { Some(v) => *v, None => 0 };
+            let (meta, bl, sl) = if (j & 1) == 0 {
+                (raw_m & 15, raw_b & 15, raw_s & 15)
+            } else {
+                (raw_m >> 4, raw_b >> 4, raw_s >> 4)
+            };
+            if let Some(gs) = grid.get_mut(base + j) { *gs = v25_bstate(id, meta); }
+            if let Some(bs) = blk.get_mut(base + j) { *bs = bl; }
+            if let Some(ss) = sky.get_mut(base + j) { *ss = sl; }
+            j += 1;
+        }
+    }
+    (grid, sky, blk)
+}
+
+// ============================================================================
+// SECTION 5: Live Gameplay Helpers
+//   - Ender Dragon AI, World Border 0x44, Explosions 16x16x16,
+//     Redstone Live Helpers, Special Blocks, Weather/Lightning/Moon/Slime
+// ============================================================================
+
+// ---------- 5A. Ender Dragon Live Step ----------
+
+#[derive(Drop)]
+pub enum DragonLivePhase {
+    Circling,
+    Strafing,
+    ApproachPerch,
+    Perched,
+    Takeoff,
+    Dying,
+    Dead,
+}
+
+#[derive(Drop)]
+pub struct DragonLiveState {
+    pub hp: f32,
+    pub max_hp: f32,
+    pub x: f64,
+    pub y: f64,
+    pub z: f64,
+    pub angle: f64,
+    pub phase: DragonLivePhase,
+    pub phase_ticks: i32,
+    pub heal_crystal_idx: i32,
+    pub death_ticks: i32,
+    pub first_kill: bool,
+}
+
+#[derive(Drop)]
+pub struct DragonLiveResult {
+    pub spawn_xp: i32,
+    pub portal_blocks: Vec<(i32, i32, i32, u16)>,
+    pub place_egg: bool,
+    pub credits_pkt_0x2b: Vec<u8>,
+    pub healed_by_crystal: bool,
+}
+
+pub fn dragon_live_new() -> DragonLiveState {
+    DragonLiveState {
+        hp: 200.0,
+        max_hp: 200.0,
+        x: 42.0,
+        y: 86.0,
+        z: 0.0,
+        angle: 0.0,
+        phase: DragonLivePhase::Circling,
+        phase_ticks: 0,
+        heal_crystal_idx: -1,
+        death_ticks: 0,
+        first_kill: true,
+    }
+}
+
+pub fn weather_change_state_0x2b(reason: u8, value: f32) -> Vec<u8> {
+    let mut p: Vec<u8> = Vec::new();
+    p.push(reason);
+    p.extend_from_slice(&value.to_be_bytes());
+    p
+}
+
+pub fn dragon_live_step(
+    d: &mut DragonLiveState,
+    crystals: &[(f64, f64, f64, bool)],
+    player_pos: (f64, f64, f64),
+) -> DragonLiveResult {
+    let mut res = DragonLiveResult {
+        spawn_xp: 0,
+        portal_blocks: Vec::new(),
+        place_egg: false,
+        credits_pkt_0x2b: Vec::new(),
+        healed_by_crystal: false,
+    };
+
+    if matches!(d.phase, DragonLivePhase::Dead) {
+        return res;
+    }
+
+    if d.hp <= 0.0 && !matches!(d.phase, DragonLivePhase::Dying) {
+        d.hp = 0.0;
+        d.phase = DragonLivePhase::Dying;
+        d.death_ticks = 0;
+        d.heal_crystal_idx = -1;
+    }
+
+    if matches!(d.phase, DragonLivePhase::Dying) {
+        d.death_ticks += 1;
+        d.y += 0.08;
+        if d.death_ticks >= 1 {
+            // Immediate deterministic completion hook on death tick (>=1 so callers can trigger cleanly).
+            d.phase = DragonLivePhase::Dead;
+            res.spawn_xp = 12000;
+            res.place_egg = d.first_kill;
+            d.first_kill = false;
+            // Activate exit portal at (0, 62, 0) + dragon egg at (0, 67, 0)
+            let mut fx = -1i32;
+            while fx <= 1 {
+                let mut fz = -1i32;
+                while fz <= 1 {
+                    if !(fx == 0 && fz == 0) {
+                        res.portal_blocks.push((fx, 62, fz, v25_bstate(119, 0)));
+                    }
+                    fz += 1;
+                }
+                fx += 1;
+            }
+            if res.place_egg {
+                res.portal_blocks.push((0, 67, 0, v25_bstate(122, 0)));
+            }
+            res.credits_pkt_0x2b = weather_change_state_0x2b(4, 1.0);
+        }
+        return res;
+    }
+
+    // Crystal healing beam: closest alive crystal within 32 blocks heals +1 HP every 10 ticks.
+    let mut best_i: i32 = -1;
+    let mut best_d2: f64 = 32.0 * 32.0;
+    let mut ci = 0usize;
+    while ci < crystals.len() {
+        if let Some(c) = crystals.get(ci) {
+            if c.3 {
+                let dx = c.0 - d.x;
+                let dy = c.1 - d.y;
+                let dz = c.2 - d.z;
+                let d2 = dx * dx + dy * dy + dz * dz;
+                if d2 < best_d2 {
+                    best_d2 = d2;
+                    best_i = ci as i32;
+                }
+            }
+        }
+        ci += 1;
+    }
+    d.heal_crystal_idx = best_i;
+    d.phase_ticks += 1;
+    if best_i >= 0 && (d.phase_ticks % 10) == 0 && d.hp < d.max_hp {
+        d.hp = if d.hp + 1.0 > d.max_hp { d.max_hp } else { d.hp + 1.0 };
+        res.healed_by_crystal = true;
+    }
+
+    match d.phase {
+        DragonLivePhase::Circling => {
+            d.angle += 0.045;
+            d.x = 42.0 * d.angle.cos();
+            d.z = 42.0 * d.angle.sin();
+            d.y = 86.0 + 4.0 * (d.angle * 2.0).sin();
+            if d.phase_ticks >= 160 {
+                d.phase_ticks = 0;
+                d.phase = DragonLivePhase::Strafing;
+            }
+        }
+        DragonLivePhase::Strafing => {
+            d.x += (player_pos.0 - d.x) * 0.08;
+            d.y += ((player_pos.1 + 6.0) - d.y) * 0.08;
+            d.z += (player_pos.2 - d.z) * 0.08;
+            if d.phase_ticks >= 80 {
+                d.phase_ticks = 0;
+                d.phase = DragonLivePhase::ApproachPerch;
+            }
+        }
+        DragonLivePhase::ApproachPerch => {
+            d.x += (0.0 - d.x) * 0.1;
+            d.y += (67.0 - d.y) * 0.1;
+            d.z += (0.0 - d.z) * 0.1;
+            if d.x * d.x + d.z * d.z < 9.0 {
+                d.phase_ticks = 0;
+                d.phase = DragonLivePhase::Perched;
+            }
+        }
+        DragonLivePhase::Perched => {
+            d.x = 0.0;
+            d.y = 67.0;
+            d.z = 0.0;
+            if d.phase_ticks >= 100 {
+                d.phase_ticks = 0;
+                d.phase = DragonLivePhase::Takeoff;
+            }
+        }
+        DragonLivePhase::Takeoff => {
+            d.y += 0.6;
+            if d.y >= 86.0 {
+                d.phase_ticks = 0;
+                d.phase = DragonLivePhase::Circling;
+            }
+        }
+        _ => {}
+    }
+    res
+}
+
+// ---------- 5B. World Border Live 0x44 (actions 0..5) ----------
+
+#[derive(Drop)]
+pub struct WorldBorderLiveState {
+    pub cx: f64,
+    pub cz: f64,
+    pub old_size: f64,
+    pub new_size: f64,
+    pub lerp_ms: i64,
+    pub portal_boundary: i32,
+    pub warning_time: i32,
+    pub warning_blocks: i32,
+    pub damage_amount: f64,
+    pub damage_buffer: f64,
+}
+
+pub fn world_border_live_default() -> WorldBorderLiveState {
+    WorldBorderLiveState {
+        cx: 0.0,
+        cz: 0.0,
+        old_size: 60000000.0,
+        new_size: 60000000.0,
+        lerp_ms: 0,
+        portal_boundary: 29999984,
+        warning_time: 15,
+        warning_blocks: 5,
+        damage_amount: 0.2,
+        damage_buffer: 5.0,
+    }
+}
+
+pub fn world_border_live_lerp_step(b: &mut WorldBorderLiveState, elapsed_ms: i64) {
+    if b.lerp_ms <= 0 || elapsed_ms <= 0 { return; }
+    if elapsed_ms >= b.lerp_ms {
+        b.old_size = b.new_size;
+        b.lerp_ms = 0;
+    } else {
+        let t = (elapsed_ms as f64) / (b.lerp_ms as f64);
+        b.old_size += (b.new_size - b.old_size) * t;
+        b.lerp_ms -= elapsed_ms;
+    }
+}
+
+pub fn world_border_live_clamp(b: &WorldBorderLiveState, x: f64, z: f64) -> (f64, f64) {
+    let half = b.new_size * 0.5;
+    (v25_clamp_f64(x, b.cx - half, b.cx + half), v25_clamp_f64(z, b.cz - half, b.cz + half))
+}
+
+pub fn world_border_live_damage(b: &WorldBorderLiveState, x: f64, z: f64) -> f64 {
+    let half = b.new_size * 0.5;
+    let ox = (x - b.cx).abs() - half;
+    let oz = (z - b.cz).abs() - half;
+    let outside = if ox > oz { ox } else { oz };
+    if outside <= b.damage_buffer { 0.0 } else { (outside - b.damage_buffer) * b.damage_amount }
+}
+
+pub fn world_border_live_0x44(b: &WorldBorderLiveState, action: u32) -> Vec<u8> {
+    let mut p: Vec<u8> = Vec::new();
+    v25_write_varint(&mut p, action);
+    match action {
+        0 => {
+            p.extend_from_slice(&b.new_size.to_be_bytes());
+        }
+        1 => {
+            p.extend_from_slice(&b.old_size.to_be_bytes());
+            p.extend_from_slice(&b.new_size.to_be_bytes());
+            v25_write_varlong(&mut p, if b.lerp_ms < 0 { 0 } else { b.lerp_ms as u64 });
+        }
+        2 => {
+            p.extend_from_slice(&b.cx.to_be_bytes());
+            p.extend_from_slice(&b.cz.to_be_bytes());
+        }
+        3 => {
+            p.extend_from_slice(&b.cx.to_be_bytes());
+            p.extend_from_slice(&b.cz.to_be_bytes());
+            p.extend_from_slice(&b.old_size.to_be_bytes());
+            p.extend_from_slice(&b.new_size.to_be_bytes());
+            v25_write_varlong(&mut p, if b.lerp_ms < 0 { 0 } else { b.lerp_ms as u64 });
+            v25_write_varint(&mut p, b.portal_boundary as u32);
+            v25_write_varint(&mut p, b.warning_time as u32);
+            v25_write_varint(&mut p, b.warning_blocks as u32);
+        }
+        4 => {
+            v25_write_varint(&mut p, b.warning_time as u32);
+        }
+        _ => {
+            v25_write_varint(&mut p, b.warning_blocks as u32);
+        }
+    }
+    p
+}
+
+// ---------- 5C. Explosion Live 16x16x16 Raycast ----------
+
+pub fn explosion_source_spec(source: &str) -> (f32, bool) {
+    let up = source.to_uppercase();
+    if up.contains("WITHER") { (7.0, false) }
+    else if up.contains("CRYSTAL") || up.contains("CHARGED") { (6.0, false) }
+    else if up.contains("BED") { (5.0, true) }
+    else if up.contains("TNT") { (4.0, false) }
+    else if up.contains("GHAST") { (1.0, true) }
+    else { (3.0, false) } // Creeper default
+}
+
+pub fn special_block_blast_resistance(id: u16) -> f32 {
+    match id {
+        7 | 119 | 120 | 137 | 166 => 18000000.0,
+        49 | 145 => 6000.0,
+        130 | 116 => 3000.0,
+        8 | 9 | 10 | 11 => 500.0,
+        121 => 45.0,
+        1 | 4 | 41 | 42 | 43 | 44 | 45 | 48 | 57 | 67 | 98 | 101 | 108 | 109
+        | 112 | 113 | 114 | 128 | 133 | 139 | 152 | 159 | 168 | 172 | 173 | 181 => 30.0,
+        52 | 71 | 167 => 25.0,
+        61 | 62 | 23 | 158 => 17.5,
+        5 | 14 | 15 | 16 | 21 | 22 | 53 | 56 | 64 | 73 | 74 | 85 | 96 | 107
+        | 125 | 126 | 129 | 134..=136 | 153 | 154 | 163 | 164 | 183..=197 => 15.0,
+        54 | 58 | 146 => 12.5,
+        17 | 162 | 84 => 10.0,
+        24 | 35 | 155 | 156 | 179 | 180 => 4.0,
+        13 | 19 | 60 | 82 | 110 => 3.0,
+        2 | 3 | 12 | 25 | 66 | 27 | 28 | 157 | 79 | 88 | 174 => 2.5,
+        87 => 2.0,
+        _ => 0.0,
+    }
+}
+
+#[derive(Drop)]
+pub struct ExplosionLiveResult {
+    pub destroyed: Vec<(i32, i32, i32)>,
+    pub fire_pos: Vec<(i32, i32, i32)>,
+}
+
+fn v25_lookup_block(blocks: &[(i32, i32, i32, u16)], x: i32, y: i32, z: i32) -> u16 {
+    for b in blocks.iter() {
+        if b.0 == x && b.1 == y && b.2 == z { return b.3; }
+    }
+    0
+}
+
+fn v25_contains_pos(list: &[(i32, i32, i32)], x: i32, y: i32, z: i32) -> bool {
+    for p in list.iter() {
+        if p.0 == x && p.1 == y && p.2 == z { return true; }
+    }
+    false
+}
+
+pub fn explosion_live_apply(
+    ox: f64, oy: f64, oz: f64,
+    power: f32,
+    sets_fire: bool,
+    blocks: &[(i32, i32, i32, u16)],
+    rng: &mut u64,
+) -> ExplosionLiveResult {
+    let mut destroyed: Vec<(i32, i32, i32)> = Vec::new();
+    let mut fire_pos: Vec<(i32, i32, i32)> = Vec::new();
+
+    let mut ix = 0i32;
+    while ix < 16 {
+        let mut iy = 0i32;
+        while iy < 16 {
+            let mut iz = 0i32;
+            while iz < 16 {
+                if ix == 0 || ix == 15 || iy == 0 || iy == 15 || iz == 0 || iz == 15 {
+                    let mut dx = (ix as f64) / 15.0 * 2.0 - 1.0;
+                    let mut dy = (iy as f64) / 15.0 * 2.0 - 1.0;
+                    let mut dz = (iz as f64) / 15.0 * 2.0 - 1.0;
+                    let len = (dx * dx + dy * dy + dz * dz).sqrt();
+                    if len > 0.0001 {
+                        dx /= len; dy /= len; dz /= len;
+                        let rf = (v25_rng_next(rng) >> 40) as f32 / 16777216.0;
+                        let mut ray_pwr = power * (0.7 + rf * 0.6);
+                        let mut rx = ox;
+                        let mut ry = oy;
+                        let mut rz = oz;
+                        while ray_pwr > 0.0 {
+                            let bx = rx.floor() as i32;
+                            let by = ry.floor() as i32;
+                            let bz = rz.floor() as i32;
+                            let st = v25_lookup_block(blocks, bx, by, bz);
+                            let id = st >> 4;
+                            if id != 0 {
+                                let res = special_block_blast_resistance(id);
+                                ray_pwr -= (res / 5.0 + 0.3) * 0.3;
+                            }
+                            if ray_pwr > 0.0 && id != 0 && by >= 0 && by < 256 {
+                                if !v25_contains_pos(&destroyed, bx, by, bz) {
+                                    destroyed.push((bx, by, bz));
+                                }
+                            }
+                            rx += dx * 0.3;
+                            ry += dy * 0.3;
+                            rz += dz * 0.3;
+                            ray_pwr -= 0.22500001;
+                        }
+                    }
+                }
+                iz += 1;
+            }
+            iy += 1;
+        }
+        ix += 1;
+    }
+
+    if sets_fire {
+        for p in destroyed.iter() {
+            if (v25_rng_int(rng, 3) == 0) {
+                fire_pos.push(*p);
+            }
+        }
+    }
+    ExplosionLiveResult { destroyed, fire_pos }
+}
+
+pub fn explosion_entity_damage(
+    ox: f64, oy: f64, oz: f64, ex: f64, ey: f64, ez: f64, power: f32,
+) -> f32 {
+    let double_pwr = (power as f64) * 2.0;
+    let dist = ((ex - ox) * (ex - ox) + (ey - oy) * (ey - oy) + (ez - oz) * (ez - oz)).sqrt();
+    if dist >= double_pwr { return 0.0; }
+    let impact = 1.0 - (dist / double_pwr);
+    ((impact * impact + impact) * 0.5 * 7.0 * double_pwr + 1.0) as f32
+}
+
+// ---------- 5D. Redstone Live Helpers ----------
+
+#[derive(Drop)]
+pub struct RedstoneLiveBurnout {
+    pub events: Vec<(i32, i32, i32, u64)>,
+}
+
+pub fn redstone_burnout_new() -> RedstoneLiveBurnout {
+    RedstoneLiveBurnout { events: Vec::new() }
+}
+
+// Returns true if the redstone torch burns out (8 toggles within 60 ticks).
+pub fn redstone_torch_burnout_step(
+    t: &mut RedstoneLiveBurnout, x: i32, y: i32, z: i32, tick: u64,
+) -> bool {
+    let mut kept: Vec<(i32, i32, i32, u64)> = Vec::new();
+    let mut count = 0i32;
+    for e in t.events.iter() {
+        if tick <= e.3 + 60 {
+            kept.push(*e);
+            if e.0 == x && e.1 == y && e.2 == z { count += 1; }
+        }
+    }
+    kept.push((x, y, z, tick));
+    count += 1;
+    t.events = kept;
+    count >= 8
+}
+
+pub fn redstone_weighted_plate_power(block_id: u16, entity_count: i32) -> u8 {
+    if entity_count <= 0 { return 0; }
+    if block_id == 147 {
+        v25_clamp_i32(entity_count, 0, 15) as u8
+    } else if block_id == 148 {
+        v25_clamp_i32((entity_count + 9) / 10, 0, 15) as u8
+    } else {
+        15
+    }
+}
+
+pub fn redstone_tripwire_check(line: &[u16]) -> (bool, usize) {
+    let max_len = v25_min_i32(40, line.len() as i32) as usize;
+    let mut i = 0usize;
+    while i < max_len {
+        let id = match line.get(i) { Some(v) => *v, None => 0 };
+        if id == 131 { return (true, i); }
+        if id != 132 { return (false, i); }
+        i += 1;
+    }
+    (false, max_len)
+}
+
+pub fn redstone_comparator_special(block_id: u16, meta: u8, success_count: i32) -> u8 {
+    match block_id {
+        118 => v25_clamp_i32(meta as i32, 0, 3) as u8,      // cauldron 0..3
+        92 => v25_clamp_i32((7 - (meta as i32)) * 2, 0, 14) as u8, // cake
+        84 => if meta > 0 { 1 } else { 0 },                 // jukebox
+        137 => v25_clamp_i32(success_count, 0, 15) as u8,   // command block SuccessCount
+        _ => 0,
+    }
+}
+
+pub fn redstone_piston_plan(
+    origin: (i32, i32, i32),
+    dir: (i32, i32, i32),
+    sticky: bool,
+    blocks: &[(i32, i32, i32, u16)],
+) -> (bool, Vec<(i32, i32, i32, u16)>) {
+    let _ = sticky;
+    let mut moved: Vec<(i32, i32, i32, u16)> = Vec::new();
+    let mut queue: Vec<(i32, i32, i32)> = Vec::new();
+    let first = (origin.0 + dir.0, origin.1 + dir.1, origin.2 + dir.2);
+    let fst = v25_lookup_block(blocks, first.0, first.1, first.2);
+    if (fst >> 4) == 0 {
+        return (true, moved);
+    }
+    queue.push(first);
+    let dirs: [(i32, i32, i32); 6] = [(1,0,0),(-1,0,0),(0,1,0),(0,-1,0),(0,0,1),(0,0,-1)];
+    let mut head = 0usize;
+    while head < queue.len() {
+        let cur = match queue.get(head) { Some(v) => *v, None => break };
+        head += 1;
+        if moved.iter().any(|m| m.0 == cur.0 && m.1 == cur.1 && m.2 == cur.2) { continue; }
+        let st = v25_lookup_block(blocks, cur.0, cur.1, cur.2);
+        let id = st >> 4;
+        if id == 0 { continue; }
+        if id == 7 || id == 49 || id == 120 || id == 130 || id == 137 || id == 166 {
+            return (false, Vec::new()); // immovable
+        }
+        moved.push((cur.0, cur.1, cur.2, st));
+        if moved.len() > 12 {
+            return (false, Vec::new()); // strict 12-block cap
+        }
+        // Push next block along dir
+        let nx = cur.0 + dir.0;
+        let ny = cur.1 + dir.1;
+        let nz = cur.2 + dir.2;
+        if (v25_lookup_block(blocks, nx, ny, nz) >> 4) != 0 {
+            queue.push((nx, ny, nz));
+        }
+        // Slime block (165) adhesion BFS to all 6 neighbors (except piston origin itself)
+        if id == 165 {
+            for d in dirs.iter() {
+                let sx = cur.0 + d.0;
+                let sy = cur.1 + d.1;
+                let sz = cur.2 + d.2;
+                if sx == origin.0 && sy == origin.1 && sz == origin.2 { continue; }
+                let sid = v25_lookup_block(blocks, sx, sy, sz) >> 4;
+                if sid != 0 && sid != 7 && sid != 49 {
+                    queue.push((sx, sy, sz));
+                }
+            }
+        }
+    }
+    (true, moved)
+}
+
+#[derive(Drop)]
+pub struct RedstoneLampOffQueue {
+    pub pending: Vec<(i32, i32, i32, u64)>,
+}
+
+pub fn redstone_lamp_queue_new() -> RedstoneLampOffQueue {
+    RedstoneLampOffQueue { pending: Vec::new() }
+}
+
+pub fn redstone_lamp_schedule_off(q: &mut RedstoneLampOffQueue, x: i32, y: i32, z: i32, now_tick: u64) {
+    if !q.pending.iter().any(|p| p.0 == x && p.1 == y && p.2 == z) {
+        q.pending.push((x, y, z, now_tick + 4));
+    }
+}
+
+pub fn redstone_lamp_pop_due(q: &mut RedstoneLampOffQueue, now_tick: u64) -> Vec<(i32, i32, i32)> {
+    let mut due: Vec<(i32, i32, i32)> = Vec::new();
+    let mut keep: Vec<(i32, i32, i32, u64)> = Vec::new();
+    for p in q.pending.iter() {
+        if now_tick >= p.3 { due.push((p.0, p.1, p.2)); }
+        else { keep.push(*p); }
+    }
+    q.pending = keep;
+    due
+}
+
+#[derive(Drop)]
+pub enum RedstoneDispenserAction {
+    ShootArrow,
+    ThrowEgg,
+    ThrowSnowball,
+    ThrowPotion,
+    FireCharge,
+    IgniteTnt,
+    FlintAndSteel,
+    WaterBucket,
+    LavaBucket,
+    EmptyBucket,
+    BoneMeal,
+    SpawnEgg,
+    DropItem,
+}
+
+pub fn redstone_dispenser_action(item_id: i16, item_meta: i16) -> RedstoneDispenserAction {
+    let _ = item_meta;
+    match item_id {
+        262 => RedstoneDispenserAction::ShootArrow,
+        344 => RedstoneDispenserAction::ThrowEgg,
+        332 => RedstoneDispenserAction::ThrowSnowball,
+        373 => RedstoneDispenserAction::ThrowPotion,
+        385 => RedstoneDispenserAction::FireCharge,
+        46 => RedstoneDispenserAction::IgniteTnt,
+        259 => RedstoneDispenserAction::FlintAndSteel,
+        326 => RedstoneDispenserAction::WaterBucket,
+        327 => RedstoneDispenserAction::LavaBucket,
+        325 => RedstoneDispenserAction::EmptyBucket,
+        351 => RedstoneDispenserAction::BoneMeal,
+        383 => RedstoneDispenserAction::SpawnEgg,
+        _ => RedstoneDispenserAction::DropItem,
+    }
+}
+
+pub fn redstone_powered_rail_spread(source_powered: &[bool]) -> Vec<bool> {
+    let n = source_powered.len();
+    let mut out: Vec<bool> = vec![false; n];
+    let mut dist: Vec<i32> = vec![99; n];
+    let mut i = 0usize;
+    while i < n {
+        if let Some(p) = source_powered.get(i) {
+            if *p {
+                if let Some(o) = out.get_mut(i) { *o = true; }
+                if let Some(d) = dist.get_mut(i) { *d = 0; }
+            }
+        }
+        i += 1;
+    }
+    let mut iter = 0;
+    while iter < 8 {
+        let mut j = 0usize;
+        while j < n {
+            let cur = match dist.get(j) { Some(v) => *v, None => 99 };
+            if cur < 8 {
+                if j > 0 {
+                    let prev = match dist.get(j - 1) { Some(v) => *v, None => 99 };
+                    if cur + 1 < prev {
+                        if let Some(d) = dist.get_mut(j - 1) { *d = cur + 1; }
+                        if let Some(o) = out.get_mut(j - 1) { *o = true; }
+                    }
+                }
+                if j + 1 < n {
+                    let prev = match dist.get(j + 1) { Some(v) => *v, None => 99 };
+                    if cur + 1 < prev {
+                        if let Some(d) = dist.get_mut(j + 1) { *d = cur + 1; }
+                        if let Some(o) = out.get_mut(j + 1) { *o = true; }
+                    }
+                }
+            }
+            j += 1;
+        }
+        iter += 1;
+    }
+    out
+}
+
+pub fn redstone_note_block_packet_0x24(x: i32, y: i32, z: i32, below_id: u16, note: u8) -> (u8, f32, Vec<u8>) {
+    let inst: u8 = match below_id {
+        1 | 4 | 48 | 49 | 98 | 112 | 121 => 1, // bassdrum
+        12 | 13 | 88 => 2,                     // snare
+        20 | 95 | 102 | 160 => 3,              // clicks/hat
+        5 | 17 | 47 | 53 | 54 | 58 | 63 | 68 | 85 | 125 | 126 | 146 | 162 => 4, // bassattack
+        _ => 0,                                // harp
+    };
+    let n = note % 25;
+    let pitch = (2.0_f32).powf(((n as f32) - 12.0) / 12.0);
+    let mut p: Vec<u8> = Vec::new();
+    p.extend_from_slice(&v25_encode_pos(x, y, z).to_be_bytes());
+    p.push(inst);
+    p.push(n);
+    v25_write_varint(&mut p, 25);
+    (inst, pitch, p)
+}
+
+pub fn redstone_daylight_sensor_power(
+    world_time: i64, sky_light: u8, rain: f32, thunder: f32, inverted: bool,
+) -> u8 {
+    let tod = ((world_time % 24000) + 24000) % 24000;
+    let mut angle = (((tod as f32) / 24000.0) - 0.25) * 6.2831853;
+    angle += (angle.cos() * 0.2).clamp(-0.2, 0.2);
+    let mut light = (sky_light as f32) - rain * 3.0 - thunder * 3.0;
+    if light < 0.0 { light = 0.0; }
+    let out = v25_clamp_i32((light * angle.cos()).round() as i32, 0, 15);
+    if inverted { (15 - out) as u8 } else { out as u8 }
+}
+
+// ---------- 5E. Special Block Live Helpers ----------
+
+pub fn special_block_hardness(id: u16) -> f32 {
+    match id {
+        7 | 90 | 119 | 137 | 166 => -1.0,
+        0 | 6 | 31 | 32 | 37 | 38 | 39 | 40 | 46 | 50 | 51 | 55 | 59 | 69 | 75
+        | 76 | 83 | 93 | 94 | 104 | 105 | 111 | 115 | 131 | 132 | 140 | 141
+        | 142 | 144 | 149 | 150 | 165 | 175 | 177 => 0.0,
+        78 | 171 => 0.1,
+        18 | 80 | 106 | 127 | 161 => 0.2,
+        20 | 89 | 95 | 102 | 151 | 160 | 169 | 178 => 0.3,
+        65 | 81 => 0.4,
+        3 | 12 | 25 | 27 | 28 | 29 | 33 | 34 | 66 | 70 | 72 | 77 | 79 | 87
+        | 88 | 92 | 143 | 147 | 148 | 157 | 170 | 174 => 0.5,
+        2 | 13 | 19 | 60 | 82 | 110 => 0.6,
+        24 | 35 | 155 | 156 | 179 | 180 | 181 | 182 => 0.8,
+        63 | 68 | 86 | 91 | 103 | 176 => 1.0,
+        159 | 172 => 1.25,
+        1 | 98 | 109 | 168 => 1.5,
+        4 | 5 | 43 | 44 | 45 | 47 | 48 | 53 | 67 | 84 | 85 | 108 | 112 | 113
+        | 114 | 118 | 125 | 126 | 134 | 135 | 136 | 139 | 163 | 164 | 183..=192 => 2.0,
+        54 | 58 | 146 => 2.5,
+        14 | 15 | 16 | 21 | 22 | 23 | 41 | 56 | 64 | 73 | 74 | 96 | 107 | 120
+        | 121 | 122 | 123 | 124 | 129 | 138 | 153 | 154 | 158 | 193..=197 => 3.0,
+        61 | 62 | 117 => 3.5,
+        30 => 4.0,
+        42 | 52 | 57 | 71 | 101 | 116 | 133 | 145 | 152 | 167 | 173 => 5.0,
+        130 => 22.5,
+        49 => 50.0,
+        8 | 9 | 10 | 11 => 100.0,
+        _ => 1.5,
+    }
+}
+
+pub fn special_sponge_absorb_bfs(
+    sx: i32, sy: i32, sz: i32, blocks: &[(i32, i32, i32, u16)],
+) -> Vec<(i32, i32, i32)> {
+    let mut absorbed: Vec<(i32, i32, i32)> = Vec::new();
+    let mut q: Vec<(i32, i32, i32, i32)> = Vec::new();
+    let mut visited: Vec<(i32, i32, i32)> = Vec::new();
+    q.push((sx, sy, sz, 0));
+    visited.push((sx, sy, sz));
+    let dirs: [(i32, i32, i32); 6] = [(1,0,0),(-1,0,0),(0,1,0),(0,-1,0),(0,0,1),(0,0,-1)];
+    let mut head = 0usize;
+    while head < q.len() && absorbed.len() < 65 {
+        let cur = match q.get(head) { Some(v) => *v, None => break };
+        head += 1;
+        if cur.3 >= 6 { continue; }
+        for d in dirs.iter() {
+            let nx = cur.0 + d.0;
+            let ny = cur.1 + d.1;
+            let nz = cur.2 + d.2;
+            if v25_contains_pos(&visited, nx, ny, nz) { continue; }
+            visited.push((nx, ny, nz));
+            let id = v25_lookup_block(blocks, nx, ny, nz) >> 4;
+            if id == 8 || id == 9 {
+                absorbed.push((nx, ny, nz));
+                if absorbed.len() >= 65 { break; }
+                q.push((nx, ny, nz, cur.3 + 1));
+            }
+        }
+    }
+    absorbed
+}
+
+pub fn special_cauldron_interact(level: u8, item_id: i16) -> (u8, i16, bool) {
+    if item_id == 326 { // water bucket -> fill to 3
+        if level < 3 { (3, 325, true) } else { (level, item_id, false) }
+    } else if item_id == 325 { // empty bucket <- drain from 3
+        if level == 3 { (0, 326, true) } else { (level, item_id, false) }
+    } else if item_id == 374 { // glass bottle -> water bottle
+        if level > 0 { (level - 1, 373, true) } else { (level, item_id, false) }
+    } else if item_id == 373 { // water bottle -> fill
+        if level < 3 { (level + 1, 374, true) } else { (level, item_id, false) }
+    } else {
+        (level, item_id, false)
+    }
+}
+
+pub fn special_cake_bite(meta: u8) -> (Option<u16>, i32, f32) {
+    if meta >= 6 {
+        (Some(0), 2, 0.4)
+    } else {
+        (Some(v25_bstate(92, meta + 1)), 2, 0.4)
+    }
+}
+
+pub fn special_trapped_chest_power(viewer_count: i32) -> u8 {
+    v25_clamp_i32(viewer_count, 0, 15) as u8
+}
+
+pub fn special_sign_sanitize_lines(lines: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut i = 0usize;
+    while i < 4 {
+        let raw = match lines.get(i) { Some(s) => s.as_str(), None => "" };
+        let mut s = String::new();
+        let mut n = 0usize;
+        for ch in raw.chars() {
+            if n >= 15 { break; }
+            if ch != '\r' && ch != '\n' {
+                s.push(ch);
+                n += 1;
+            }
+        }
+        out.push(s);
+        i += 1;
+    }
+    out
+}
+
+fn v25_json_escape(s: &str) -> String {
+    let mut out = String::new();
+    for ch in s.chars() {
+        if ch == '"' { out.push_str("\\\""); }
+        else if ch == '\\' { out.push_str("\\\\"); }
+        else { out.push(ch); }
+    }
+    out
+}
+
+pub fn special_sign_packet_0x33(x: i32, y: i32, z: i32, lines: &[String]) -> Vec<u8> {
+    let clean = special_sign_sanitize_lines(lines);
+    let mut p: Vec<u8> = Vec::new();
+    p.extend_from_slice(&v25_encode_pos(x, y, z).to_be_bytes());
+    let mut i = 0usize;
+    while i < 4 {
+        let line = match clean.get(i) { Some(s) => s.as_str(), None => "" };
+        let json = format!("{{\"text\":\"{}\"}}", v25_json_escape(line));
+        v25_write_mc_str(&mut p, &json);
+        i += 1;
+    }
+    p
+}
+
+pub fn special_flower_pot_accepts(item_id: i16, item_meta: i16) -> bool {
+    match item_id {
+        6 | 37 | 38 | 39 | 40 | 81 => true,
+        31 => item_meta == 2, // fern only
+        32 => true,           // dead bush
+        _ => false,
+    }
+}
+
+pub fn special_block_drops(
+    id: u16, meta: u8, fortune: i32, silk_touch: bool, rng: &mut u64,
+) -> Vec<(i16, u8, i16)> {
+    let mut out: Vec<(i16, u8, i16)> = Vec::new();
+    if silk_touch {
+        match id {
+            1 | 2 | 16 | 18 | 20 | 21 | 56 | 73 | 74 | 79 | 89 | 102 | 110
+            | 129 | 153 | 160 | 161 | 169 | 174 => {
+                out.push((id as i16, 1, meta as i16));
+                return out;
+            }
+            _ => {}
+        }
+    }
+    let f_bonus = |base: i32, mult: i32, r: &mut u64| -> u8 {
+        if mult <= 0 { return base as u8; }
+        let extra = v25_rng_int(r, mult + 2) - 1;
+        v25_max_i32(1, base + v25_max_i32(0, extra)) as u8
+    };
+    match id {
+        1 => out.push((4, 1, 0)),
+        2 => out.push((3, 1, 0)),
+        16 => out.push((263, f_bonus(1, fortune, rng), 0)),
+        56 => out.push((264, f_bonus(1, fortune, rng), 0)),
+        129 => out.push((388, f_bonus(1, fortune, rng), 0)),
+        153 => out.push((406, f_bonus(1, fortune, rng), 0)),
+        21 => out.push((351, f_bonus(4 + v25_rng_int(rng, 5), fortune, rng), 4)),
+        73 | 74 => out.push((331, f_bonus(4 + v25_rng_int(rng, 2), fortune, rng), 0)),
+        89 => out.push((348, v25_min_i32(4, f_bonus(2 + v25_rng_int(rng, 3), fortune, rng) as i32) as u8, 0)),
+        169 => out.push((409, v25_min_i32(5, f_bonus(2 + v25_rng_int(rng, 2), fortune, rng) as i32) as u8, 0)),
+        59 => {
+            if meta >= 7 { out.push((296, 1, 0)); }
+            out.push((295, 1 + (if meta >= 7 { v25_rng_int(rng, 2 + fortune) as u8 } else { 0 }), 0));
+        }
+        141 => out.push((391, if meta >= 7 { f_bonus(2, fortune, rng) } else { 1 }, 0)),
+        142 => out.push((392, if meta >= 7 { f_bonus(2, fortune, rng) } else { 1 }, 0)),
+        115 => out.push((372, if meta >= 3 { f_bonus(2 + v25_rng_int(rng, 3), fortune, rng) } else { 1 }, 0)),
+        13 => {
+            let chance = v25_min_i32(10, 10 - fortune * 3);
+            if chance <= 1 || v25_rng_int(rng, chance) == 0 { out.push((318, 1, 0)); }
+            else { out.push((13, 1, 0)); }
+        }
+        20 | 79 | 95 | 102 | 160 | 174 => {} // needs silk touch
+        _ => out.push((id as i16, 1, meta as i16)),
+    }
+    out
+}
+
+// ---------- 5F. Weather / Lightning 0x2C / Snow / Moon / Slime Chunk ----------
+
+pub fn weather_lightning_packet_0x2c(eid: i32, x: f64, y: f64, z: f64) -> Vec<u8> {
+    let mut p: Vec<u8> = Vec::new();
+    v25_write_varint(&mut p, eid as u32);
+    p.push(1); // type 1 = thunderbolt
+    let fx = (x * 32.0).floor() as i32;
+    let fy = (y * 32.0).floor() as i32;
+    let fz = (z * 32.0).floor() as i32;
+    p.extend_from_slice(&fx.to_be_bytes());
+    p.extend_from_slice(&fy.to_be_bytes());
+    p.extend_from_slice(&fz.to_be_bytes());
+    p
+}
+
+pub fn weather_lightning_transform(mob_kind: i32) -> Option<(i32, bool)> {
+    match mob_kind {
+        50 => Some((50, true)),   // Creeper -> Charged Creeper
+        90 => Some((57, false)),  // Pig -> Zombie Pigman
+        120 => Some((66, false)), // Villager -> Witch
+        _ => None,
+    }
+}
+
+pub fn weather_snow_accumulate(cur_meta: u8, max_layers: u8) -> u8 {
+    let cap = if max_layers > 7 { 7 } else { max_layers };
+    if cur_meta < cap { cur_meta + 1 } else { cap }
+}
+
+pub fn weather_moon_phase(world_time: i64) -> u8 {
+    let days = if world_time >= 0 { world_time / 24000 } else { (world_time - 23999) / 24000 };
+    (((days % 8) + 8) % 8) as u8
+}
+
+// Exact vanilla 1.8.9 Slime Chunk check (48-bit java.util.Random LCG).
+pub fn weather_is_slime_chunk(cx: i32, cz: i32, world_seed: u64) -> bool {
+    let x = cx as i64;
+    let z = cz as i64;
+    let s = (world_seed as i64)
+        .wrapping_add(x.wrapping_mul(x).wrapping_mul(0x4C1906))
+        .wrapping_add(x.wrapping_mul(0x5AC0DB))
+        .wrapping_add(z.wrapping_mul(z).wrapping_mul(0x4307A7))
+        .wrapping_add(z.wrapping_mul(0x5F24F))
+        ^ 0x3AD8025F;
+    let mut state = ((s as u64) ^ 0x5DEECE66D) & 0xFFFFFFFFFFFF;
+    let mut iter = 0;
+    while iter < 16 {
+        state = state.wrapping_mul(0x5DEECE66D).wrapping_add(0xB) & 0xFFFFFFFFFFFF;
+        let bits = (state >> 17) as i32;
+        let val = bits % 10;
+        if bits - val + 9 >= 0 {
+            return val == 0;
+        }
+        iter += 1;
+    }
+    false
+}

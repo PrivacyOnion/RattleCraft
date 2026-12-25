@@ -1,0 +1,3756 @@
+// AURA-Rattle v24 Track B: 1-to-1 Minecraft 1.8.9 (Protocol 47) Gameplay Module
+// Pure standalone Rattle Foundation — zero crate:: dependencies, zero panics.
+// Every struct/enum derives Drop; zero .unwrap()/.expect()/unchecked indexing.
+
+// ============================================================================
+// SECTION 0: LOW-LEVEL SAFE BYTE / WIRE HELPERS
+// ============================================================================
+
+fn safe_u8(data: &[u8], idx: usize) -> u8 {
+    match data.get(idx) { Some(v) => *v, None => 0 }
+}
+
+fn safe_i16_be(data: &[u8], pos: usize) -> Option<i16> {
+    let b0 = match data.get(pos) { Some(v) => *v, None => return None };
+    let b1 = match data.get(pos + 1) { Some(v) => *v, None => return None };
+    Some(i16::from_be_bytes([b0, b1]))
+}
+
+fn safe_u16_be(data: &[u8], pos: usize) -> Option<u16> {
+    let b0 = match data.get(pos) { Some(v) => *v, None => return None };
+    let b1 = match data.get(pos + 1) { Some(v) => *v, None => return None };
+    Some(u16::from_be_bytes([b0, b1]))
+}
+
+fn safe_i32_be(data: &[u8], pos: usize) -> Option<i32> {
+    let b0 = match data.get(pos) { Some(v) => *v, None => return None };
+    let b1 = match data.get(pos + 1) { Some(v) => *v, None => return None };
+    let b2 = match data.get(pos + 2) { Some(v) => *v, None => return None };
+    let b3 = match data.get(pos + 3) { Some(v) => *v, None => return None };
+    Some(i32::from_be_bytes([b0, b1, b2, b3]))
+}
+
+fn slice_to_vec(data: &[u8], start: usize, end: usize) -> Vec<u8> {
+    let mut out: Vec<u8> = Vec::new();
+    let e = if end <= data.len() { end } else { data.len() };
+    let mut i = start;
+    while i < e {
+        if let Some(b) = data.get(i) { out.push(*b); }
+        i += 1;
+    }
+    out
+}
+
+fn bytes_eq_slice(a: &[u8], start: usize, b: &[u8]) -> bool {
+    if start + b.len() > a.len() { return false; }
+    let mut i = 0usize;
+    while i < b.len() {
+        if a.get(start + i) != b.get(i) { return false; }
+        i += 1;
+    }
+    true
+}
+
+fn vec_u8_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() { return false; }
+    let mut i = 0usize;
+    while i < a.len() {
+        if a.get(i) != b.get(i) { return false; }
+        i += 1;
+    }
+    true
+}
+
+fn vec_str_eq(a: &[String], b: &[String]) -> bool {
+    if a.len() != b.len() { return false; }
+    let mut i = 0usize;
+    while i < a.len() {
+        match (a.get(i), b.get(i)) {
+            (Some(sa), Some(sb)) => if sa != sb { return false; },
+            _ => return false,
+        }
+        i += 1;
+    }
+    true
+}
+
+fn write_varint_b(out: &mut Vec<u8>, mut v: u32) {
+    for _ in 0..5 {
+        if v < 128 {
+            out.push(v as u8);
+            return;
+        }
+        out.push(((v & 127) as u8) | 128);
+        v >>= 7;
+    }
+}
+
+fn write_string_b(out: &mut Vec<u8>, s: &str) {
+    let b = s.as_bytes();
+    write_varint_b(out, b.len() as u32);
+    out.extend_from_slice(b);
+}
+
+fn write_position_b(out: &mut Vec<u8>, x: i32, y: i32, z: i32) {
+    let packed: u64 = (((x as i64) & 0x3FFFFFF) << 38) as u64
+        | (((y as i64) & 0xFFF) << 26) as u64
+        | ((z as i64) & 0x3FFFFFF) as u64;
+    out.extend_from_slice(&packed.to_be_bytes());
+}
+
+pub fn rng_next(state: &mut u64) -> u64 {
+    let mut x = *state;
+    if x == 0 { x = 0x9E3779B97F4A7C15; }
+    x ^= x << 13;
+    x ^= x >> 7;
+    x ^= x << 17;
+    *state = x;
+    x
+}
+
+pub fn rng_below(state: &mut u64, n: i32) -> i32 {
+    if n <= 1 { return 0; }
+    (rng_next(state) % n as u64) as i32
+}
+
+pub fn rng_f32(state: &mut u64) -> f32 {
+    (rng_next(state) % 1000000) as f32 / 1000000.0
+}
+
+fn nbt_write_header(out: &mut Vec<u8>, tag: u8, name: &str) {
+    out.push(tag);
+    let b = name.as_bytes();
+    out.extend_from_slice(&(b.len() as u16).to_be_bytes());
+    out.extend_from_slice(b);
+}
+
+fn nbt_write_str_val(out: &mut Vec<u8>, s: &str) {
+    let b = s.as_bytes();
+    let len = if b.len() > 65535 { 65535 } else { b.len() };
+    out.extend_from_slice(&(len as u16).to_be_bytes());
+    let mut i = 0usize;
+    while i < len {
+        if let Some(ch) = b.get(i) { out.push(*ch); }
+        i += 1;
+    }
+}
+
+fn nbt_read_str_val(data: &[u8], pos: &mut usize) -> Option<String> {
+    let len = match safe_u16_be(data, *pos) { Some(v) => v as usize, None => return None };
+    *pos += 2;
+    if *pos + len > data.len() { return None; }
+    let bytes = slice_to_vec(data, *pos, *pos + len);
+    *pos += len;
+    Some(String::from_utf8_lossy(&bytes).to_string())
+}
+
+// ============================================================================
+// SECTION 1: CAT 7 — ITEMS, FOOD, BOOKS, MAPS, JUKEBOX, FULL ITEM NBT CODEC
+// ============================================================================
+
+#[derive(Drop)]
+pub struct FoodInfo {
+    pub edible: bool,
+    pub hunger: i32,
+    pub saturation_mod: f32,
+    pub eat_ticks: i32,
+    pub returns_item: i16,
+    pub wolf_food: bool,
+    pub always_edible: bool,
+    pub effect_id: u8,
+    pub effect_duration: i32,
+    pub effect_amp: u8,
+    pub effect_chance: i32, // 0..100
+}
+
+pub fn food_info_1to1(item_id: i16, meta: i16) -> FoodInfo {
+    let mk = |h: i32, sm: f32, ret: i16, wolf: bool, always: bool,
+              eid: u8, edur: i32, eamp: u8, ech: i32| -> FoodInfo {
+        FoodInfo {
+            edible: true, hunger: h, saturation_mod: sm, eat_ticks: 32,
+            returns_item: ret, wolf_food: wolf, always_edible: always,
+            effect_id: eid, effect_duration: edur, effect_amp: eamp, effect_chance: ech,
+        }
+    };
+    match item_id {
+        260 => mk(4, 0.3, -1, false, false, 0, 0, 0, 0),            // apple
+        282 => mk(6, 0.6, 281, false, false, 0, 0, 0, 0),           // mushroom stew
+        297 => mk(5, 0.6, -1, false, false, 0, 0, 0, 0),            // bread
+        319 => mk(3, 0.3, -1, true, false, 0, 0, 0, 0),             // raw porkchop
+        320 => mk(8, 0.8, -1, true, false, 0, 0, 0, 0),             // cooked porkchop
+        322 => {
+            if meta == 1 {
+                mk(4, 1.2, -1, false, true, 10, 600, 4, 100)        // enchanted golden apple
+            } else {
+                mk(4, 1.2, -1, false, true, 10, 100, 1, 100)        // golden apple
+            }
+        }
+        349 => {
+            match meta {
+                1 => mk(2, 0.1, -1, false, false, 0, 0, 0, 0),      // raw salmon
+                2 => mk(1, 0.1, -1, false, false, 0, 0, 0, 0),      // clownfish
+                3 => mk(1, 0.1, -1, false, false, 19, 1200, 3, 100),// pufferfish
+                _ => mk(2, 0.1, -1, false, false, 0, 0, 0, 0),      // raw fish
+            }
+        }
+        350 => {
+            if meta == 1 {
+                mk(6, 0.8, -1, false, false, 0, 0, 0, 0)            // cooked salmon
+            } else {
+                mk(5, 0.6, -1, false, false, 0, 0, 0, 0)            // cooked fish
+            }
+        }
+        357 => mk(2, 0.1, -1, false, false, 0, 0, 0, 0),            // cookie
+        360 => mk(2, 0.3, -1, false, false, 0, 0, 0, 0),            // melon slice
+        363 => mk(3, 0.3, -1, true, false, 0, 0, 0, 0),             // raw beef
+        364 => mk(8, 0.8, -1, true, false, 0, 0, 0, 0),             // steak
+        365 => mk(2, 0.3, -1, true, false, 17, 600, 0, 30),         // raw chicken
+        366 => mk(6, 0.6, -1, true, false, 0, 0, 0, 0),             // cooked chicken
+        367 => mk(4, 0.1, -1, true, false, 17, 600, 0, 80),         // rotten flesh
+        375 => mk(2, 0.8, -1, false, false, 19, 80, 0, 100),        // spider eye
+        391 => mk(3, 0.6, -1, false, false, 0, 0, 0, 0),            // carrot
+        392 => mk(1, 0.3, -1, false, false, 0, 0, 0, 0),            // potato
+        393 => mk(5, 0.6, -1, false, false, 0, 0, 0, 0),            // baked potato
+        394 => mk(2, 0.3, -1, false, false, 19, 80, 0, 60),         // poisonous potato
+        396 => mk(6, 1.2, -1, false, false, 0, 0, 0, 0),            // golden carrot
+        400 => mk(8, 0.3, -1, false, false, 0, 0, 0, 0),            // pumpkin pie
+        411 => mk(3, 0.3, -1, true, false, 0, 0, 0, 0),             // raw rabbit
+        412 => mk(5, 0.6, -1, true, false, 0, 0, 0, 0),             // cooked rabbit
+        413 => mk(10, 0.6, 281, false, false, 0, 0, 0, 0),          // rabbit stew
+        423 => mk(2, 0.3, -1, true, false, 0, 0, 0, 0),             // raw mutton
+        424 => mk(6, 0.8, -1, true, false, 0, 0, 0, 0),             // cooked mutton
+        _ => FoodInfo {
+            edible: false, hunger: 0, saturation_mod: 0.0, eat_ticks: 0,
+            returns_item: -1, wolf_food: false, always_edible: false,
+            effect_id: 0, effect_duration: 0, effect_amp: 0, effect_chance: 0,
+        },
+    }
+}
+
+pub fn food_saturation_gain(info: &FoodInfo) -> f32 {
+    if !info.edible { return 0.0; }
+    // Vanilla: min(hunger * saturation_mod * 2.0, new_food)
+    info.hunger as f32 * info.saturation_mod * 2.0
+}
+
+// Returns extra effects (beyond food_info.effect_*) for multi-effect foods.
+pub fn food_extra_effects_1to1(item_id: i16, meta: i16) -> Vec<(u8, i32, u8)> {
+    if item_id == 322 && meta == 1 {
+        // Enchanted golden apple: Regen V 30s (primary), Resistance 5m, Fire Res 5m, Absorption 2m
+        vec![(11, 6000, 0), (12, 6000, 0), (22, 2400, 0)]
+    } else if item_id == 322 && meta == 0 {
+        // Golden apple: Regen II 5s (primary), Absorption 2m
+        vec![(22, 2400, 0)]
+    } else if item_id == 349 && meta == 3 {
+        // Pufferfish: Poison IV 60s (primary), Hunger III 15s, Nausea II 15s
+        vec![(17, 300, 2), (9, 300, 1)]
+    } else {
+        Vec::new()
+    }
+}
+
+pub fn item_max_durability_1to1(id: i16) -> i32 {
+    match id {
+        268 | 269 | 270 | 271 | 290 => 59,   // wood tools
+        298 => 55, 299 => 80, 300 => 75, 301 => 65, // leather armor
+        302 => 165, 303 => 240, 304 => 225, 305 => 195, // chain armor
+        272 | 273 | 274 | 275 | 291 => 131,  // stone tools
+        256 | 257 | 258 | 267 | 292 => 250,  // iron tools
+        306 => 165, 307 => 240, 308 => 225, 309 => 195, // iron armor
+        283 | 284 | 285 | 286 | 294 => 32,   // gold tools
+        314 => 77, 315 => 112, 316 => 105, 317 => 91,   // gold armor
+        276 | 277 | 278 | 279 | 293 => 1561, // diamond tools
+        310 => 363, 311 => 528, 312 => 495, 313 => 429, // diamond armor
+        261 => 384, // bow
+        259 => 64,  // flint & steel
+        346 => 64,  // fishing rod
+        359 => 238, // shears
+        398 => 25,  // carrot on a stick
+        _ => 0,
+    }
+}
+
+pub fn max_stack_size_1to1(id: i16) -> u8 {
+    if id <= 0 { return 0; }
+    if item_max_durability_1to1(id) > 0 { return 1; }
+    if is_record(id) { return 1; }
+    match id {
+        // 16-stack items
+        332 | 344 | 368 | 323 | 345 | 347 | 386 | 387 | 395 | 425 | 325 => 16,
+        // 1-stack non-durable items
+        282 | 326 | 327 | 333 | 335 | 342 | 343 | 354 | 355 | 373 | 403
+        | 407 | 408 | 413 | 416 | 417 | 418 | 419 | 328 | 329 | 324 | 330
+        | 427 | 428 | 429 | 430 | 431 => 1,
+        _ => 64,
+    }
+}
+
+// Returns Some((new_item_id, placed_block_id, placed_block_meta))
+pub fn bucket_result(bucket_id: i16, target_block_id: u16, target_meta: u16) -> Option<(i16, u16, u16)> {
+    match bucket_id {
+        325 => {
+            // Empty bucket picks up source water (8/9 meta 0) or lava (10/11 meta 0)
+            if (target_block_id == 8 || target_block_id == 9) && target_meta == 0 {
+                Some((326, 0, 0))
+            } else if (target_block_id == 10 || target_block_id == 11) && target_meta == 0 {
+                Some((327, 0, 0))
+            } else {
+                None
+            }
+        }
+        326 => Some((325, 8, 0)),  // water bucket -> empty, places flowing water
+        327 => Some((325, 10, 0)), // lava bucket -> empty, places flowing lava
+        335 => None,               // milk bucket cannot place block (drinkable only)
+        _ => None,
+    }
+}
+
+pub fn is_record(id: i16) -> bool {
+    id >= 2256 && id <= 2267
+}
+
+pub fn record_name(id: i16) -> String {
+    let n = match id {
+        2256 => "13", 2257 => "cat", 2258 => "blocks", 2259 => "chirp",
+        2260 => "far", 2261 => "mall", 2262 => "mellohi", 2263 => "stal",
+        2264 => "strad", 2265 => "ward", 2266 => "11", 2267 => "wait",
+        _ => "",
+    };
+    n.to_string()
+}
+
+// Packet 0x28 Effect 1005: play record (record_id = 0 stops music)
+pub fn jukebox_record_effect_payload(x: i32, y: i32, z: i32, record_id: i16) -> Vec<u8> {
+    let mut p: Vec<u8> = Vec::new();
+    p.extend_from_slice(&1005i32.to_be_bytes());
+    write_position_b(&mut p, x, y, z);
+    p.extend_from_slice(&(record_id as i32).to_be_bytes());
+    p.push(0); // disable relative volume
+    p
+}
+
+// --- Full Item NBT Codec ---
+#[derive(Drop)]
+pub struct NbtEnch {
+    pub id: i16,
+    pub lvl: i16,
+}
+
+#[derive(Drop)]
+pub struct BannerPattern {
+    pub pattern: String, // e.g. "bs", "cr", "moj"
+    pub color: i32,      // 0..15 dye color
+}
+
+#[derive(Drop)]
+pub struct FireworkExplosion {
+    pub flicker: bool,
+    pub trail: bool,
+    pub shape: i8,       // 0 small ball, 1 large ball, 2 star, 3 creeper, 4 burst
+    pub colors: Vec<i32>,
+    pub fade_colors: Vec<i32>,
+}
+
+#[derive(Drop)]
+pub struct ItemNbt {
+    pub has_any: bool,
+    pub display_name: String,
+    pub display_lore: Vec<String>,
+    pub display_color: i32, // -1 if absent, else 0..0xFFFFFF
+    pub ench: Vec<NbtEnch>,
+    pub stored_ench: Vec<NbtEnch>,
+    pub repair_cost: i32,   // 0 if absent
+    pub has_repair_cost: bool,
+    pub unbreakable: bool,
+    pub can_destroy: Vec<String>,
+    pub can_place_on: Vec<String>,
+    pub hide_flags: i32,    // bitmask
+    pub book_title: String,
+    pub book_author: String,
+    pub book_pages: Vec<String>,
+    pub book_generation: i32, // 0 original, 1 copy, 2 copy of copy, 3 tattered
+    pub has_book_meta: bool,
+    pub banner_base: i32,   // -1 if absent
+    pub banner_patterns: Vec<BannerPattern>,
+    pub firework_flight: i8, // 0 if absent (1..3 valid)
+    pub firework_explosions: Vec<FireworkExplosion>,
+    pub extra_raw: Vec<u8>, // preserved unknown top-level tags
+}
+
+pub fn item_nbt_empty() -> ItemNbt {
+    ItemNbt {
+        has_any: false,
+        display_name: String::new(),
+        display_lore: Vec::new(),
+        display_color: -1,
+        ench: Vec::new(),
+        stored_ench: Vec::new(),
+        repair_cost: 0,
+        has_repair_cost: false,
+        unbreakable: false,
+        can_destroy: Vec::new(),
+        can_place_on: Vec::new(),
+        hide_flags: 0,
+        book_title: String::new(),
+        book_author: String::new(),
+        book_pages: Vec::new(),
+        book_generation: 0,
+        has_book_meta: false,
+        banner_base: -1,
+        banner_patterns: Vec::new(),
+        firework_flight: 0,
+        firework_explosions: Vec::new(),
+        extra_raw: Vec::new(),
+    }
+}
+
+pub fn item_nbt_is_empty(n: &ItemNbt) -> bool {
+    n.display_name.is_empty()
+        && n.display_lore.is_empty()
+        && n.display_color < 0
+        && n.ench.is_empty()
+        && n.stored_ench.is_empty()
+        && !n.has_repair_cost
+        && !n.unbreakable
+        && n.can_destroy.is_empty()
+        && n.can_place_on.is_empty()
+        && n.hide_flags == 0
+        && !n.has_book_meta
+        && n.book_pages.is_empty()
+        && n.banner_base < 0
+        && n.banner_patterns.is_empty()
+        && n.firework_flight == 0
+        && n.firework_explosions.is_empty()
+        && n.extra_raw.is_empty()
+}
+
+pub fn item_nbt_clone(n: &ItemNbt) -> ItemNbt {
+    let mut ench: Vec<NbtEnch> = Vec::new();
+    for e in n.ench.iter() { ench.push(NbtEnch { id: e.id, lvl: e.lvl }); }
+    let mut stored: Vec<NbtEnch> = Vec::new();
+    for e in n.stored_ench.iter() { stored.push(NbtEnch { id: e.id, lvl: e.lvl }); }
+    let mut pats: Vec<BannerPattern> = Vec::new();
+    for p in n.banner_patterns.iter() {
+        pats.push(BannerPattern { pattern: p.pattern.clone(), color: p.color });
+    }
+    let mut exps: Vec<FireworkExplosion> = Vec::new();
+    for ex in n.firework_explosions.iter() {
+        exps.push(FireworkExplosion {
+            flicker: ex.flicker, trail: ex.trail, shape: ex.shape,
+            colors: ex.colors.clone(), fade_colors: ex.fade_colors.clone(),
+        });
+    }
+    ItemNbt {
+        has_any: n.has_any,
+        display_name: n.display_name.clone(),
+        display_lore: n.display_lore.clone(),
+        display_color: n.display_color,
+        ench, stored_ench: stored,
+        repair_cost: n.repair_cost,
+        has_repair_cost: n.has_repair_cost,
+        unbreakable: n.unbreakable,
+        can_destroy: n.can_destroy.clone(),
+        can_place_on: n.can_place_on.clone(),
+        hide_flags: n.hide_flags,
+        book_title: n.book_title.clone(),
+        book_author: n.book_author.clone(),
+        book_pages: n.book_pages.clone(),
+        book_generation: n.book_generation,
+        has_book_meta: n.has_book_meta,
+        banner_base: n.banner_base,
+        banner_patterns: pats,
+        firework_flight: n.firework_flight,
+        firework_explosions: exps,
+        extra_raw: n.extra_raw.clone(),
+    }
+}
+
+fn ench_vec_eq(a: &[NbtEnch], b: &[NbtEnch]) -> bool {
+    if a.len() != b.len() { return false; }
+    let mut i = 0usize;
+    while i < a.len() {
+        match (a.get(i), b.get(i)) {
+            (Some(ea), Some(eb)) => if ea.id != eb.id || ea.lvl != eb.lvl { return false; },
+            _ => return false,
+        }
+        i += 1;
+    }
+    true
+}
+
+fn pats_eq(a: &[BannerPattern], b: &[BannerPattern]) -> bool {
+    if a.len() != b.len() { return false; }
+    let mut i = 0usize;
+    while i < a.len() {
+        match (a.get(i), b.get(i)) {
+            (Some(pa), Some(pb)) => {
+                if pa.color != pb.color || pa.pattern != pb.pattern { return false; }
+            }
+            _ => return false,
+        }
+        i += 1;
+    }
+    true
+}
+
+fn i32_vec_eq(a: &[i32], b: &[i32]) -> bool {
+    if a.len() != b.len() { return false; }
+    let mut i = 0usize;
+    while i < a.len() {
+        if a.get(i) != b.get(i) { return false; }
+        i += 1;
+    }
+    true
+}
+
+fn exps_eq(a: &[FireworkExplosion], b: &[FireworkExplosion]) -> bool {
+    if a.len() != b.len() { return false; }
+    let mut i = 0usize;
+    while i < a.len() {
+        match (a.get(i), b.get(i)) {
+            (Some(ea), Some(eb)) => {
+                if ea.flicker != eb.flicker || ea.trail != eb.trail || ea.shape != eb.shape {
+                    return false;
+                }
+                if !i32_vec_eq(&ea.colors, &eb.colors) || !i32_vec_eq(&ea.fade_colors, &eb.fade_colors) {
+                    return false;
+                }
+            }
+            _ => return false,
+        }
+        i += 1;
+    }
+    true
+}
+
+pub fn nbt_equal(a: &ItemNbt, b: &ItemNbt) -> bool {
+    let ea = item_nbt_is_empty(a);
+    let eb = item_nbt_is_empty(b);
+    if ea && eb { return true; }
+    if ea != eb { return false; }
+    a.display_name == b.display_name
+        && vec_str_eq(&a.display_lore, &b.display_lore)
+        && a.display_color == b.display_color
+        && ench_vec_eq(&a.ench, &b.ench)
+        && ench_vec_eq(&a.stored_ench, &b.stored_ench)
+        && a.has_repair_cost == b.has_repair_cost
+        && a.repair_cost == b.repair_cost
+        && a.unbreakable == b.unbreakable
+        && vec_str_eq(&a.can_destroy, &b.can_destroy)
+        && vec_str_eq(&a.can_place_on, &b.can_place_on)
+        && a.hide_flags == b.hide_flags
+        && a.has_book_meta == b.has_book_meta
+        && a.book_title == b.book_title
+        && a.book_author == b.book_author
+        && a.book_generation == b.book_generation
+        && vec_str_eq(&a.book_pages, &b.book_pages)
+        && a.banner_base == b.banner_base
+        && pats_eq(&a.banner_patterns, &b.banner_patterns)
+        && a.firework_flight == b.firework_flight
+        && exps_eq(&a.firework_explosions, &b.firework_explosions)
+        && vec_u8_eq(&a.extra_raw, &b.extra_raw)
+}
+
+fn write_ench_list(out: &mut Vec<u8>, tag_name: &str, list: &[NbtEnch]) {
+    nbt_write_header(out, 9, tag_name);
+    out.push(10);
+    out.extend_from_slice(&(list.len() as i32).to_be_bytes());
+    for e in list.iter() {
+        nbt_write_header(out, 2, "id");
+        out.extend_from_slice(&e.id.to_be_bytes());
+        nbt_write_header(out, 2, "lvl");
+        out.extend_from_slice(&e.lvl.to_be_bytes());
+        out.push(0);
+    }
+}
+
+fn write_str_list(out: &mut Vec<u8>, tag_name: &str, list: &[String]) {
+    nbt_write_header(out, 9, tag_name);
+    out.push(8);
+    out.extend_from_slice(&(list.len() as i32).to_be_bytes());
+    for s in list.iter() {
+        nbt_write_str_val(out, s);
+    }
+}
+
+fn write_int_array(out: &mut Vec<u8>, tag_name: &str, vals: &[i32]) {
+    nbt_write_header(out, 11, tag_name);
+    out.extend_from_slice(&(vals.len() as i32).to_be_bytes());
+    for v in vals.iter() {
+        out.extend_from_slice(&v.to_be_bytes());
+    }
+}
+
+fn write_fw_explosion_body(out: &mut Vec<u8>, ex: &FireworkExplosion) {
+    nbt_write_header(out, 1, "Flicker");
+    out.push(if ex.flicker { 1 } else { 0 });
+    nbt_write_header(out, 1, "Trail");
+    out.push(if ex.trail { 1 } else { 0 });
+    nbt_write_header(out, 1, "Type");
+    out.push(ex.shape as u8);
+    if !ex.colors.is_empty() {
+        write_int_array(out, "Colors", &ex.colors);
+    }
+    if !ex.fade_colors.is_empty() {
+        write_int_array(out, "FadeColors", &ex.fade_colors);
+    }
+    out.push(0);
+}
+
+pub fn item_nbt_encode(n: &ItemNbt) -> Vec<u8> {
+    if item_nbt_is_empty(n) { return Vec::new(); }
+    let mut out: Vec<u8> = vec![10, 0, 0];
+    // display compound
+    if !n.display_name.is_empty() || !n.display_lore.is_empty() || n.display_color >= 0 {
+        nbt_write_header(&mut out, 10, "display");
+        if !n.display_name.is_empty() {
+            nbt_write_header(&mut out, 8, "Name");
+            nbt_write_str_val(&mut out, &n.display_name);
+        }
+        if !n.display_lore.is_empty() {
+            write_str_list(&mut out, "Lore", &n.display_lore);
+        }
+        if n.display_color >= 0 {
+            nbt_write_header(&mut out, 3, "color");
+            out.extend_from_slice(&n.display_color.to_be_bytes());
+        }
+        out.push(0);
+    }
+    if !n.ench.is_empty() { write_ench_list(&mut out, "ench", &n.ench); }
+    if !n.stored_ench.is_empty() { write_ench_list(&mut out, "StoredEnchantments", &n.stored_ench); }
+    if n.has_repair_cost {
+        nbt_write_header(&mut out, 3, "RepairCost");
+        out.extend_from_slice(&n.repair_cost.to_be_bytes());
+    }
+    if n.unbreakable {
+        nbt_write_header(&mut out, 1, "Unbreakable");
+        out.push(1);
+    }
+    if !n.can_destroy.is_empty() { write_str_list(&mut out, "CanDestroy", &n.can_destroy); }
+    if !n.can_place_on.is_empty() { write_str_list(&mut out, "CanPlaceOn", &n.can_place_on); }
+    if n.hide_flags != 0 {
+        nbt_write_header(&mut out, 3, "HideFlags");
+        out.extend_from_slice(&n.hide_flags.to_be_bytes());
+    }
+    if n.has_book_meta || !n.book_title.is_empty() {
+        nbt_write_header(&mut out, 8, "title");
+        nbt_write_str_val(&mut out, &n.book_title);
+    }
+    if n.has_book_meta || !n.book_author.is_empty() {
+        nbt_write_header(&mut out, 8, "author");
+        nbt_write_str_val(&mut out, &n.book_author);
+    }
+    if n.has_book_meta && n.book_generation > 0 {
+        nbt_write_header(&mut out, 3, "generation");
+        out.extend_from_slice(&n.book_generation.to_be_bytes());
+    }
+    if !n.book_pages.is_empty() {
+        write_str_list(&mut out, "pages", &n.book_pages);
+    }
+    if n.banner_base >= 0 || !n.banner_patterns.is_empty() {
+        nbt_write_header(&mut out, 10, "BlockEntityTag");
+        if n.banner_base >= 0 {
+            nbt_write_header(&mut out, 3, "Base");
+            out.extend_from_slice(&n.banner_base.to_be_bytes());
+        }
+        if !n.banner_patterns.is_empty() {
+            nbt_write_header(&mut out, 9, "Patterns");
+            out.push(10);
+            out.extend_from_slice(&(n.banner_patterns.len() as i32).to_be_bytes());
+            for p in n.banner_patterns.iter() {
+                nbt_write_header(&mut out, 8, "Pattern");
+                nbt_write_str_val(&mut out, &p.pattern);
+                nbt_write_header(&mut out, 3, "Color");
+                out.extend_from_slice(&p.color.to_be_bytes());
+                out.push(0);
+            }
+        }
+        out.push(0);
+    }
+    if n.firework_flight > 0 {
+        nbt_write_header(&mut out, 10, "Fireworks");
+        nbt_write_header(&mut out, 1, "Flight");
+        out.push(n.firework_flight as u8);
+        if !n.firework_explosions.is_empty() {
+            nbt_write_header(&mut out, 9, "Explosions");
+            out.push(10);
+            out.extend_from_slice(&(n.firework_explosions.len() as i32).to_be_bytes());
+            for ex in n.firework_explosions.iter() {
+                write_fw_explosion_body(&mut out, ex);
+            }
+        }
+        out.push(0);
+    } else if !n.firework_explosions.is_empty() {
+        if let Some(ex) = n.firework_explosions.get(0) {
+            nbt_write_header(&mut out, 10, "Explosion");
+            write_fw_explosion_body(&mut out, ex);
+        }
+    }
+    if !n.extra_raw.is_empty() {
+        out.extend_from_slice(&n.extra_raw);
+    }
+    out.push(0);
+    if out.len() == 4 { Vec::new() } else { out }
+}
+
+pub fn item_nbt_skip(data: &[u8], pos: &mut usize, tag: u8, depth: i32) -> bool {
+    if depth > 32 { return false; }
+    match tag {
+        1 => { if *pos + 1 > data.len() { return false; } *pos += 1; }
+        2 => { if *pos + 2 > data.len() { return false; } *pos += 2; }
+        3 | 5 => { if *pos + 4 > data.len() { return false; } *pos += 4; }
+        4 | 6 => { if *pos + 8 > data.len() { return false; } *pos += 8; }
+        7 => {
+            let n = match safe_i32_be(data, *pos) { Some(v) => v, None => return false };
+            *pos += 4;
+            if n < 0 || *pos + (n as usize) > data.len() { return false; }
+            *pos += n as usize;
+        }
+        8 => {
+            let n = match safe_u16_be(data, *pos) { Some(v) => v as usize, None => return false };
+            *pos += 2;
+            if *pos + n > data.len() { return false; }
+            *pos += n;
+        }
+        9 => {
+            let elem = match data.get(*pos) { Some(v) => *v, None => return false };
+            let n = match safe_i32_be(data, *pos + 1) { Some(v) => v, None => return false };
+            *pos += 5;
+            if n < 0 || n > 100000 || (n > 0 && (elem == 0 || elem > 12)) { return false; }
+            for _ in 0..n {
+                if !item_nbt_skip(data, pos, elem, depth + 1) { return false; }
+            }
+        }
+        10 => {
+            loop {
+                let t = match data.get(*pos) { Some(v) => *v, None => return false };
+                *pos += 1;
+                if t == 0 { break; }
+                if t > 12 { return false; }
+                let n = match safe_u16_be(data, *pos) { Some(v) => v as usize, None => return false };
+                *pos += 2;
+                if *pos + n > data.len() { return false; }
+                *pos += n;
+                if !item_nbt_skip(data, pos, t, depth + 1) { return false; }
+            }
+        }
+        11 => {
+            let n = match safe_i32_be(data, *pos) { Some(v) => v, None => return false };
+            *pos += 4;
+            if n < 0 || n > 100000 { return false; }
+            let bytes = (n as usize).saturating_mul(4);
+            if *pos + bytes > data.len() { return false; }
+            *pos += bytes;
+        }
+        _ => return false,
+    }
+    true
+}
+
+fn read_ench_list(data: &[u8], pos: &mut usize) -> Option<Vec<NbtEnch>> {
+    let elem = match data.get(*pos) { Some(v) => *v, None => return None };
+    let n = match safe_i32_be(data, *pos + 1) { Some(v) => v, None => return None };
+    *pos += 5;
+    if n < 0 || n > 256 || (n > 0 && elem != 10) { return None; }
+    let mut out: Vec<NbtEnch> = Vec::new();
+    for _ in 0..n {
+        let mut eid: i16 = 0;
+        let mut elvl: i16 = 0;
+        loop {
+            let t = match data.get(*pos) { Some(v) => *v, None => return None };
+            *pos += 1;
+            if t == 0 { break; }
+            let k = match nbt_read_str_val(data, pos) { Some(s) => s, None => return None };
+            if t == 2 && k == "id" {
+                eid = match safe_i16_be(data, *pos) { Some(v) => v, None => return None };
+                *pos += 2;
+            } else if t == 2 && k == "lvl" {
+                elvl = match safe_i16_be(data, *pos) { Some(v) => v, None => return None };
+                *pos += 2;
+            } else {
+                if !item_nbt_skip(data, pos, t, 3) { return None; }
+            }
+        }
+        out.push(NbtEnch { id: eid, lvl: elvl });
+    }
+    Some(out)
+}
+
+fn read_str_list(data: &[u8], pos: &mut usize) -> Option<Vec<String>> {
+    let elem = match data.get(*pos) { Some(v) => *v, None => return None };
+    let n = match safe_i32_be(data, *pos + 1) { Some(v) => v, None => return None };
+    *pos += 5;
+    if n < 0 || n > 1024 || (n > 0 && elem != 8) { return None; }
+    let mut out: Vec<String> = Vec::new();
+    for _ in 0..n {
+        match nbt_read_str_val(data, pos) {
+            Some(s) => out.push(s),
+            None => return None,
+        }
+    }
+    Some(out)
+}
+
+fn read_int_array(data: &[u8], pos: &mut usize) -> Option<Vec<i32>> {
+    let n = match safe_i32_be(data, *pos) { Some(v) => v, None => return None };
+    *pos += 4;
+    if n < 0 || n > 256 { return None; }
+    let mut out: Vec<i32> = Vec::new();
+    for _ in 0..n {
+        let v = match safe_i32_be(data, *pos) { Some(v) => v, None => return None };
+        *pos += 4;
+        out.push(v);
+    }
+    Some(out)
+}
+
+fn read_fw_explosion(data: &[u8], pos: &mut usize) -> Option<FireworkExplosion> {
+    let mut ex = FireworkExplosion {
+        flicker: false, trail: false, shape: 0,
+        colors: Vec::new(), fade_colors: Vec::new(),
+    };
+    loop {
+        let t = match data.get(*pos) { Some(v) => *v, None => return None };
+        *pos += 1;
+        if t == 0 { break; }
+        let k = match nbt_read_str_val(data, pos) { Some(s) => s, None => return None };
+        if t == 1 && k == "Flicker" {
+            ex.flicker = safe_u8(data, *pos) != 0; *pos += 1;
+        } else if t == 1 && k == "Trail" {
+            ex.trail = safe_u8(data, *pos) != 0; *pos += 1;
+        } else if t == 1 && k == "Type" {
+            ex.shape = safe_u8(data, *pos) as i8; *pos += 1;
+        } else if t == 11 && k == "Colors" {
+            ex.colors = match read_int_array(data, pos) { Some(v) => v, None => return None };
+        } else if t == 11 && k == "FadeColors" {
+            ex.fade_colors = match read_int_array(data, pos) { Some(v) => v, None => return None };
+        } else {
+            if !item_nbt_skip(data, pos, t, 4) { return None; }
+        }
+    }
+    Some(ex)
+}
+
+pub fn item_nbt_decode(data: &[u8]) -> Option<ItemNbt> {
+    if data.is_empty() { return Some(item_nbt_empty()); }
+    if data.len() == 1 && safe_u8(data, 0) == 0 { return Some(item_nbt_empty()); }
+    if data.len() < 4 || safe_u8(data, 0) != 10 { return None; }
+    let mut pos: usize = 1;
+    let _root_name = match nbt_read_str_val(data, &mut pos) { Some(s) => s, None => return None };
+    let mut out = item_nbt_empty();
+    loop {
+        let tag_start = pos;
+        let t = match data.get(pos) { Some(v) => *v, None => return None };
+        pos += 1;
+        if t == 0 { break; }
+        if t > 12 { return None; }
+        let k = match nbt_read_str_val(data, &mut pos) { Some(s) => s, None => return None };
+        if t == 10 && k == "display" {
+            loop {
+                let st = match data.get(pos) { Some(v) => *v, None => return None };
+                pos += 1;
+                if st == 0 { break; }
+                let sk = match nbt_read_str_val(data, &mut pos) { Some(s) => s, None => return None };
+                if st == 8 && sk == "Name" {
+                    out.display_name = match nbt_read_str_val(data, &mut pos) { Some(s) => s, None => return None };
+                } else if st == 9 && sk == "Lore" {
+                    out.display_lore = match read_str_list(data, &mut pos) { Some(v) => v, None => return None };
+                } else if st == 3 && sk == "color" {
+                    out.display_color = match safe_i32_be(data, pos) { Some(v) => v, None => return None };
+                    pos += 4;
+                } else {
+                    if !item_nbt_skip(data, &mut pos, st, 2) { return None; }
+                }
+            }
+        } else if t == 9 && k == "ench" {
+            out.ench = match read_ench_list(data, &mut pos) { Some(v) => v, None => return None };
+        } else if t == 9 && k == "StoredEnchantments" {
+            out.stored_ench = match read_ench_list(data, &mut pos) { Some(v) => v, None => return None };
+        } else if t == 3 && k == "RepairCost" {
+            out.repair_cost = match safe_i32_be(data, pos) { Some(v) => v, None => return None };
+            out.has_repair_cost = true;
+            pos += 4;
+        } else if t == 1 && k == "Unbreakable" {
+            out.unbreakable = safe_u8(data, pos) != 0;
+            pos += 1;
+        } else if t == 9 && k == "CanDestroy" {
+            out.can_destroy = match read_str_list(data, &mut pos) { Some(v) => v, None => return None };
+        } else if t == 9 && k == "CanPlaceOn" {
+            out.can_place_on = match read_str_list(data, &mut pos) { Some(v) => v, None => return None };
+        } else if t == 3 && k == "HideFlags" {
+            out.hide_flags = match safe_i32_be(data, pos) { Some(v) => v, None => return None };
+            pos += 4;
+        } else if t == 8 && k == "title" {
+            out.book_title = match nbt_read_str_val(data, &mut pos) { Some(s) => s, None => return None };
+            out.has_book_meta = true;
+        } else if t == 8 && k == "author" {
+            out.book_author = match nbt_read_str_val(data, &mut pos) { Some(s) => s, None => return None };
+            out.has_book_meta = true;
+        } else if t == 3 && k == "generation" {
+            out.book_generation = match safe_i32_be(data, pos) { Some(v) => v, None => return None };
+            out.has_book_meta = true;
+            pos += 4;
+        } else if t == 9 && k == "pages" {
+            out.book_pages = match read_str_list(data, &mut pos) { Some(v) => v, None => return None };
+        } else if t == 10 && k == "BlockEntityTag" {
+            loop {
+                let st = match data.get(pos) { Some(v) => *v, None => return None };
+                pos += 1;
+                if st == 0 { break; }
+                let sk = match nbt_read_str_val(data, &mut pos) { Some(s) => s, None => return None };
+                if st == 3 && sk == "Base" {
+                    out.banner_base = match safe_i32_be(data, pos) { Some(v) => v, None => return None };
+                    pos += 4;
+                } else if st == 9 && sk == "Patterns" {
+                    let pe = safe_u8(data, pos);
+                    let pn = match safe_i32_be(data, pos + 1) { Some(v) => v, None => return None };
+                    pos += 5;
+                    if pn < 0 || pn > 64 || (pn > 0 && pe != 10) { return None; }
+                    for _ in 0..pn {
+                        let mut pname = String::new();
+                        let mut pcol: i32 = 0;
+                        loop {
+                            let pt = match data.get(pos) { Some(v) => *v, None => return None };
+                            pos += 1;
+                            if pt == 0 { break; }
+                            let pk = match nbt_read_str_val(data, &mut pos) { Some(s) => s, None => return None };
+                            if pt == 8 && pk == "Pattern" {
+                                pname = match nbt_read_str_val(data, &mut pos) { Some(s) => s, None => return None };
+                            } else if pt == 3 && pk == "Color" {
+                                pcol = match safe_i32_be(data, pos) { Some(v) => v, None => return None };
+                                pos += 4;
+                            } else {
+                                if !item_nbt_skip(data, &mut pos, pt, 4) { return None; }
+                            }
+                        }
+                        out.banner_patterns.push(BannerPattern { pattern: pname, color: pcol });
+                    }
+                } else {
+                    if !item_nbt_skip(data, &mut pos, st, 2) { return None; }
+                }
+            }
+        } else if t == 10 && k == "Fireworks" {
+            loop {
+                let st = match data.get(pos) { Some(v) => *v, None => return None };
+                pos += 1;
+                if st == 0 { break; }
+                let sk = match nbt_read_str_val(data, &mut pos) { Some(s) => s, None => return None };
+                if st == 1 && sk == "Flight" {
+                    out.firework_flight = safe_u8(data, pos) as i8;
+                    pos += 1;
+                } else if st == 9 && sk == "Explosions" {
+                    let ee = safe_u8(data, pos);
+                    let en = match safe_i32_be(data, pos + 1) { Some(v) => v, None => return None };
+                    pos += 5;
+                    if en < 0 || en > 32 || (en > 0 && ee != 10) { return None; }
+                    for _ in 0..en {
+                        match read_fw_explosion(data, &mut pos) {
+                            Some(ex) => out.firework_explosions.push(ex),
+                            None => return None,
+                        }
+                    }
+                } else {
+                    if !item_nbt_skip(data, &mut pos, st, 2) { return None; }
+                }
+            }
+        } else if t == 10 && k == "Explosion" {
+            match read_fw_explosion(data, &mut pos) {
+                Some(ex) => out.firework_explosions.push(ex),
+                None => return None,
+            }
+        } else {
+            if !item_nbt_skip(data, &mut pos, t, 1) { return None; }
+            out.extra_raw.extend_from_slice(&slice_to_vec(data, tag_start, pos));
+        }
+    }
+    out.has_any = !item_nbt_is_empty(&out);
+    Some(out)
+}
+
+pub fn item_nbt_hex(bytes: &[u8]) -> String {
+    let hex_chars: [u8; 16] = [
+        b'0', b'1', b'2', b'3', b'4', b'5', b'6', b'7',
+        b'8', b'9', b'a', b'b', b'c', b'd', b'e', b'f',
+    ];
+    let mut out: Vec<u8> = Vec::new();
+    for b in bytes.iter() {
+        let hi = (*b >> 4) as usize;
+        let lo = (*b & 15) as usize;
+        if let Some(c) = hex_chars.get(hi) { out.push(*c); }
+        if let Some(c) = hex_chars.get(lo) { out.push(*c); }
+    }
+    String::from_utf8_lossy(&out).to_string()
+}
+
+fn hex_nibble(b: u8) -> Option<u8> {
+    if b >= b'0' && b <= b'9' { Some(b - b'0') }
+    else if b >= b'a' && b <= b'f' { Some(b - b'a' + 10) }
+    else if b >= b'A' && b <= b'F' { Some(b - b'A' + 10) }
+    else { None }
+}
+
+pub fn item_nbt_unhex(text: &str) -> Vec<u8> {
+    let b = text.as_bytes();
+    if b.is_empty() || b.len() % 2 != 0 || b.len() > 524288 { return Vec::new(); }
+    let mut out: Vec<u8> = Vec::new();
+    let mut i = 0usize;
+    while i < b.len() {
+        let hi = match b.get(i) { Some(v) => hex_nibble(*v), None => return Vec::new() };
+        let lo = match b.get(i + 1) { Some(v) => hex_nibble(*v), None => return Vec::new() };
+        match (hi, lo) {
+            (Some(h), Some(l)) => out.push((h << 4) | l),
+            _ => return Vec::new(),
+        }
+        i += 2;
+    }
+    out
+}
+
+#[derive(Drop)]
+pub struct ItemSlot {
+    pub id: i16,
+    pub count: u8,
+    pub damage: i16,
+    pub nbt: Vec<u8>, // encoded binary NBT (empty = absent)
+}
+
+pub fn slot_empty() -> ItemSlot {
+    ItemSlot { id: -1, count: 0, damage: 0, nbt: Vec::new() }
+}
+
+pub fn slot_clone(s: &ItemSlot) -> ItemSlot {
+    ItemSlot { id: s.id, count: s.count, damage: s.damage, nbt: s.nbt.clone() }
+}
+
+pub fn item_nbt_raw_equal(a: &[u8], b: &[u8]) -> bool {
+    if vec_u8_eq(a, b) { return true; }
+    match (item_nbt_decode(a), item_nbt_decode(b)) {
+        (Some(na), Some(nb)) => nbt_equal(&na, &nb),
+        _ => false,
+    }
+}
+
+pub fn item_slot_stackable(a: &ItemSlot, b: &ItemSlot) -> bool {
+    a.id > 0 && a.id == b.id && a.damage == b.damage && item_nbt_raw_equal(&a.nbt, &b.nbt)
+}
+
+pub fn write_wire_slot(out: &mut Vec<u8>, s: &ItemSlot) {
+    out.extend_from_slice(&s.id.to_be_bytes());
+    if s.id != -1 {
+        out.push(s.count);
+        out.extend_from_slice(&s.damage.to_be_bytes());
+        if s.nbt.is_empty() {
+            out.push(0);
+        } else {
+            out.extend_from_slice(&s.nbt);
+        }
+    }
+}
+
+pub fn read_wire_slot(body: &[u8], pos: &mut usize) -> Option<ItemSlot> {
+    let id = match safe_i16_be(body, *pos) { Some(v) => v, None => return None };
+    *pos += 2;
+    if id == -1 { return Some(slot_empty()); }
+    let count = match body.get(*pos) { Some(v) => *v, None => return None };
+    let damage = match safe_i16_be(body, *pos + 1) { Some(v) => v, None => return None };
+    *pos += 3;
+    let first = match body.get(*pos) { Some(v) => *v, None => return None };
+    if first == 0 {
+        *pos += 1;
+        return Some(ItemSlot { id, count, damage, nbt: Vec::new() });
+    }
+    if first != 10 { return None; }
+    let start = *pos;
+    let nlen = match safe_u16_be(body, start + 1) { Some(v) => v as usize, None => return None };
+    let mut p = start + 3 + nlen;
+    if p > body.len() || p - start > 262144 { return None; }
+    if !item_nbt_skip(body, &mut p, 10, 0) { return None; }
+    if p - start > 262144 { return None; }
+    *pos = p;
+    Some(ItemSlot { id, count, damage, nbt: slice_to_vec(body, start, p) })
+}
+
+// --- Book & Quill / Written Book (MC|BEdit / MC|BSign) ---
+fn clamp_utf8_len(s: &str, max_bytes: usize) -> String {
+    let b = s.as_bytes();
+    if b.len() <= max_bytes { return s.to_string(); }
+    String::from_utf8_lossy(&slice_to_vec(b, 0, max_bytes)).to_string()
+}
+
+pub fn book_edit_nbt(pages: &[String]) -> ItemNbt {
+    let mut n = item_nbt_empty();
+    let max_p = if pages.len() > 50 { 50 } else { pages.len() };
+    let mut i = 0usize;
+    while i < max_p {
+        if let Some(p) = pages.get(i) {
+            n.book_pages.push(clamp_utf8_len(p, 256));
+        }
+        i += 1;
+    }
+    n.has_any = !n.book_pages.is_empty();
+    n
+}
+
+pub fn book_sign_nbt(title: &str, author: &str, pages: &[String]) -> ItemNbt {
+    let mut n = book_edit_nbt(pages);
+    n.book_title = clamp_utf8_len(title, 16);
+    n.book_author = clamp_utf8_len(author, 32);
+    n.book_generation = 0;
+    n.has_book_meta = true;
+    n.has_any = true;
+    n
+}
+
+// --- Map Packet 0x34 ---
+#[derive(Drop)]
+pub struct MapIcon {
+    pub direction_and_type: u8, // high nibble = type (0..15), low nibble = dir (0..15)
+    pub x: i8,
+    pub z: i8,
+}
+
+pub fn map_packet_payload(
+    map_id: i32,
+    scale: u8,
+    icons: &[MapIcon],
+    col_start: u8,
+    row_start: u8,
+    width: u8,
+    height: u8,
+    colors: &[u8],
+) -> Vec<u8> {
+    let mut p: Vec<u8> = Vec::new();
+    write_varint_b(&mut p, map_id.max(0) as u32);
+    p.push(scale.min(4));
+    write_varint_b(&mut p, icons.len() as u32);
+    for ic in icons.iter() {
+        p.push(ic.direction_and_type);
+        p.push(ic.x as u8);
+        p.push(ic.z as u8);
+    }
+    p.push(width);
+    if width > 0 {
+        p.push(height);
+        p.push(col_start);
+        p.push(row_start);
+        let expected = (width as usize) * (height as usize);
+        let actual = if colors.len() < expected { colors.len() } else { expected };
+        write_varint_b(&mut p, expected as u32);
+        let mut i = 0usize;
+        while i < actual {
+            if let Some(c) = colors.get(i) { p.push(*c); }
+            i += 1;
+        }
+        while i < expected {
+            p.push(0);
+            i += 1;
+        }
+    }
+    p
+}
+
+pub fn map_full_packet_payload(map_id: i32, scale: u8, colors_16384: &[u8]) -> Vec<u8> {
+    let icons: Vec<MapIcon> = Vec::new();
+    map_packet_payload(map_id, scale, &icons, 0, 0, 128, 128, colors_16384)
+}
+
+// ============================================================================
+// SECTION 2: CAT 8 — INVENTORY, CONTAINERS, CLICK WINDOW, DROPS, EQUIPMENT
+// ============================================================================
+
+#[derive(Drop)]
+pub struct ContainerLayout {
+    pub kind_id: i32,
+    pub window_type: String,
+    pub container_slots: usize,
+    pub total_slots: usize, // container + 36 player slots (except Player = 45)
+    pub player_start: usize,
+    pub main_start: usize,
+    pub main_end: usize,
+    pub hotbar_start: usize,
+    pub hotbar_end: usize,
+}
+
+// kind_id: 0=Player, 1=Chest, 2=Furnace, 3=Workbench, 4=Enchanting,
+// 5=Brewing, 6=Dispenser/Dropper, 7=Villager, 8=Anvil, 9=Beacon,
+// 10=EnderChest, 11=DoubleChest, 12=TrappedChest, 13=Hopper,
+// 14=HorseBasic(2), 15=HorseChest(17)
+pub fn container_layout_1to1(kind_id: i32) -> ContainerLayout {
+    let (wtype, cslots): (&str, usize) = match kind_id {
+        0 => ("minecraft:inventory", 9), // 0 out, 1..4 craft, 5..8 armor
+        1 | 10 | 12 => ("minecraft:chest", 27),
+        11 => ("minecraft:chest", 54),
+        2 => ("minecraft:furnace", 3),
+        3 => ("minecraft:crafting_table", 10),
+        4 => ("minecraft:enchanting_table", 2),
+        5 => ("minecraft:brewing_stand", 4),
+        6 => ("minecraft:dispenser", 9),
+        7 => ("minecraft:villager", 3),
+        8 => ("minecraft:anvil", 3),
+        9 => ("minecraft:beacon", 1),
+        13 => ("minecraft:hopper", 5),
+        14 => ("EntityHorse", 2),
+        15 => ("EntityHorse", 17),
+        _ => ("minecraft:chest", 27),
+    };
+    let total = if kind_id == 0 { 45 } else { cslots + 36 };
+    ContainerLayout {
+        kind_id,
+        window_type: wtype.to_string(),
+        container_slots: cslots,
+        total_slots: total,
+        player_start: cslots,
+        main_start: cslots,
+        main_end: cslots + 27,
+        hotbar_start: cslots + 27,
+        hotbar_end: cslots + 36,
+    }
+}
+
+pub fn armor_slot_for_item(item: i16) -> i32 {
+    match item {
+        298 | 302 | 306 | 310 | 314 | 86 | 397 => 5, // helmets + pumpkin + skull
+        299 | 303 | 307 | 311 | 315 => 6,
+        300 | 304 | 308 | 312 | 316 => 7,
+        301 | 305 | 309 | 313 | 317 => 8,
+        _ => -1,
+    }
+}
+
+pub fn is_output_slot(kind_id: i32, idx: usize) -> bool {
+    (kind_id == 0 && idx == 0)
+        || (kind_id == 3 && idx == 0)
+        || (kind_id == 2 && idx == 2)
+        || (kind_id == 7 && idx == 2)
+        || (kind_id == 8 && idx == 2)
+}
+
+pub fn is_fuel_item(id: i16) -> bool {
+    furnace_fuel_ticks_1to1(id) > 0
+}
+
+pub fn is_beacon_payment(id: i16) -> bool {
+    id == 265 || id == 266 || id == 264 || id == 388
+}
+
+pub fn is_brewing_bottle(id: i16) -> bool {
+    id == 373 || id == 374
+}
+
+pub fn is_horse_armor(id: i16) -> bool {
+    id == 417 || id == 418 || id == 419
+}
+
+pub fn can_place_in_slot(kind_id: i32, idx: usize, item: i16, meta: i16) -> bool {
+    if item <= 0 { return false; }
+    let layout = container_layout_1to1(kind_id);
+    if is_output_slot(kind_id, idx) { return false; }
+    if kind_id == 0 && idx >= 5 && idx <= 8 {
+        return armor_slot_for_item(item) == idx as i32;
+    }
+    if idx >= layout.container_slots { return true; }
+    match kind_id {
+        2 => if idx == 0 { true } else if idx == 1 { is_fuel_item(item) || item == 325 } else { false },
+        3 => idx >= 1 && idx <= 9,
+        4 => if idx == 0 { ench_table_enchantable(item) } else { item == 351 && meta == 4 },
+        5 => if idx < 3 { is_brewing_bottle(item) } else { true },
+        7 => idx < 2,
+        8 => idx < 2,
+        9 => is_beacon_payment(item),
+        14 | 15 => if idx == 0 { item == 329 } else if idx == 1 { is_horse_armor(item) } else { true },
+        _ => true,
+    }
+}
+
+pub fn creative_action_allowed(gamemode: i32, slot: i16, item_id: i16) -> bool {
+    if gamemode != 1 { return false; }
+    if slot < -1 || slot >= 45 { return false; }
+    item_id == -1 || (item_id >= 1 && item_id <= 2267)
+}
+
+pub fn insert_into_ranges(
+    slots: &mut Vec<ItemSlot>,
+    ranges: &[(usize, usize)],
+    item: &ItemSlot,
+) -> i32 {
+    let mut left = item.count as i32;
+    if item.id <= 0 || left <= 0 { return 0; }
+    let limit = max_stack_size_1to1(item.id) as i32;
+    if limit <= 0 { return left; }
+    // Pass 1: merge into existing identical stacks
+    for r in ranges.iter() {
+        let mut i = r.0;
+        while i < r.1 && left > 0 {
+            let can_merge = match slots.get(i) {
+                Some(cur) => item_slot_stackable(cur, item) && (cur.count as i32) < limit,
+                None => false,
+            };
+            if can_merge {
+                if let Some(cur) = slots.get_mut(i) {
+                    let add = (limit - cur.count as i32).min(left);
+                    cur.count = (cur.count as i32 + add) as u8;
+                    left -= add;
+                }
+            }
+            i += 1;
+        }
+    }
+    // Pass 2: fill empty slots
+    for r in ranges.iter() {
+        let mut i = r.0;
+        while i < r.1 && left > 0 {
+            let empty = match slots.get(i) {
+                Some(cur) => cur.id <= 0,
+                None => false,
+            };
+            if empty {
+                let add = limit.min(left);
+                if let Some(cur) = slots.get_mut(i) {
+                    *cur = ItemSlot {
+                        id: item.id,
+                        count: add as u8,
+                        damage: item.damage,
+                        nbt: item.nbt.clone(),
+                    };
+                    left -= add;
+                }
+            }
+            i += 1;
+        }
+    }
+    left
+}
+
+#[derive(Drop)]
+pub struct ClickState {
+    pub slots: Vec<ItemSlot>,
+    pub cursor: ItemSlot,
+    pub drag_button: i32, // -1 none, 0 left, 1 right, 2 middle
+    pub drag_slots: Vec<i16>,
+}
+
+#[derive(Drop)]
+pub struct ClickOutcome {
+    pub accepted: bool,
+    pub dropped: Vec<ItemSlot>,
+    pub took_output: bool,
+}
+
+fn clone_slots(slots: &[ItemSlot]) -> Vec<ItemSlot> {
+    let mut out: Vec<ItemSlot> = Vec::new();
+    for s in slots.iter() { out.push(slot_clone(s)); }
+    out
+}
+
+pub fn click_window_step(
+    kind_id: i32,
+    state: &mut ClickState,
+    slot_idx: i16,
+    button: u8,
+    mode: u8,
+    gamemode: i32,
+) -> ClickOutcome {
+    let mut outcome = ClickOutcome { accepted: true, dropped: Vec::new(), took_output: false };
+    let layout = container_layout_1to1(kind_id);
+    if mode > 6 {
+        outcome.accepted = false;
+        return outcome;
+    }
+    // Outside drop (-999)
+    if slot_idx == -999 {
+        if state.cursor.id > 0 {
+            if gamemode == 1 {
+                if button == 1 {
+                    state.cursor.count = state.cursor.count.saturating_sub(1);
+                    if state.cursor.count == 0 { state.cursor = slot_empty(); }
+                } else {
+                    state.cursor = slot_empty();
+                }
+            } else {
+                let n = if button == 1 { 1u8 } else { state.cursor.count };
+                let mut d = slot_clone(&state.cursor);
+                d.count = n;
+                outcome.dropped.push(d);
+                state.cursor.count = state.cursor.count.saturating_sub(n);
+                if state.cursor.count == 0 { state.cursor = slot_empty(); }
+            }
+        }
+        return outcome;
+    }
+
+    // Mode 5: drag
+    if mode == 5 {
+        if button == 0 || button == 4 || button == 8 {
+            state.drag_slots = Vec::new();
+            state.drag_button = (button / 4) as i32;
+            return outcome;
+        } else if button == 1 || button == 5 || button == 9 {
+            if slot_idx >= 0 && (slot_idx as usize) < state.slots.len()
+                && !state.drag_slots.contains(&slot_idx) && state.drag_slots.len() < 64
+            {
+                state.drag_slots.push(slot_idx);
+            }
+            return outcome;
+        } else if button == 2 || button == 6 || button == 10 {
+            if state.cursor.id > 0 && !state.drag_slots.is_empty() {
+                let mut targets: Vec<usize> = Vec::new();
+                for ds in state.drag_slots.iter() {
+                    let ti = *ds as usize;
+                    if *ds < 0 || ti >= state.slots.len() { continue; }
+                    if !can_place_in_slot(kind_id, ti, state.cursor.id, state.cursor.damage) { continue; }
+                    let ok = match state.slots.get(ti) {
+                        Some(s) => s.id <= 0 || item_slot_stackable(s, &state.cursor),
+                        None => false,
+                    };
+                    if ok { targets.push(ti); }
+                }
+                if !targets.is_empty() {
+                    let limit = max_stack_size_1to1(state.cursor.id) as i32;
+                    let per = if state.drag_button == 1 {
+                        1
+                    } else if state.drag_button == 2 && gamemode == 1 {
+                        limit
+                    } else {
+                        (state.cursor.count as i32) / (targets.len() as i32)
+                    };
+                    if per > 0 {
+                        let mut spent = 0i32;
+                        for ti in targets.iter() {
+                            if let Some(dst) = state.slots.get_mut(*ti) {
+                                let cur_c = if dst.id > 0 { dst.count as i32 } else { 0 };
+                                let room = (limit - cur_c).max(0);
+                                let rem = if state.drag_button == 2 && gamemode == 1 {
+                                    limit
+                                } else {
+                                    (state.cursor.count as i32 - spent).max(0)
+                                };
+                                let add = per.min(room).min(rem);
+                                if add > 0 {
+                                    *dst = ItemSlot {
+                                        id: state.cursor.id,
+                                        count: (cur_c + add) as u8,
+                                        damage: state.cursor.damage,
+                                        nbt: state.cursor.nbt.clone(),
+                                    };
+                                    spent += add;
+                                }
+                            }
+                        }
+                        if !(state.drag_button == 2 && gamemode == 1) {
+                            let left = (state.cursor.count as i32 - spent).max(0);
+                            if left == 0 { state.cursor = slot_empty(); }
+                            else { state.cursor.count = left as u8; }
+                        }
+                    }
+                }
+            }
+            state.drag_slots = Vec::new();
+            state.drag_button = -1;
+            return outcome;
+        }
+        outcome.accepted = false;
+        return outcome;
+    }
+
+    if slot_idx < 0 || (slot_idx as usize) >= state.slots.len() {
+        outcome.accepted = false;
+        return outcome;
+    }
+    let idx = slot_idx as usize;
+    let cur = match state.slots.get(idx) { Some(s) => slot_clone(s), None => slot_empty() };
+    let is_out = is_output_slot(kind_id, idx);
+
+    if mode == 0 {
+        // Left (0) / Right (1) click
+        if is_out {
+            if cur.id > 0 {
+                if state.cursor.id <= 0 {
+                    state.cursor = slot_clone(&cur);
+                    if let Some(s) = state.slots.get_mut(idx) { *s = slot_empty(); }
+                    outcome.took_output = true;
+                } else if item_slot_stackable(&state.cursor, &cur) {
+                    let limit = max_stack_size_1to1(cur.id) as i32;
+                    if state.cursor.count as i32 + cur.count as i32 <= limit {
+                        state.cursor.count = (state.cursor.count as i32 + cur.count as i32) as u8;
+                        if let Some(s) = state.slots.get_mut(idx) { *s = slot_empty(); }
+                        outcome.took_output = true;
+                    }
+                }
+            }
+            return outcome;
+        }
+        if button == 1 {
+            if state.cursor.id <= 0 && cur.id > 0 {
+                let take = (cur.count + 1) / 2;
+                let left = cur.count - take;
+                state.cursor = ItemSlot { id: cur.id, count: take, damage: cur.damage, nbt: cur.nbt.clone() };
+                if let Some(s) = state.slots.get_mut(idx) {
+                    *s = if left == 0 { slot_empty() } else { ItemSlot { id: cur.id, count: left, damage: cur.damage, nbt: cur.nbt.clone() } };
+                }
+            } else if state.cursor.id > 0 && can_place_in_slot(kind_id, idx, state.cursor.id, state.cursor.damage) {
+                let limit = max_stack_size_1to1(state.cursor.id);
+                if cur.id <= 0 {
+                    if let Some(s) = state.slots.get_mut(idx) {
+                        *s = ItemSlot { id: state.cursor.id, count: 1, damage: state.cursor.damage, nbt: state.cursor.nbt.clone() };
+                    }
+                    state.cursor.count = state.cursor.count.saturating_sub(1);
+                    if state.cursor.count == 0 { state.cursor = slot_empty(); }
+                } else if item_slot_stackable(&cur, &state.cursor) && cur.count < limit {
+                    if let Some(s) = state.slots.get_mut(idx) { s.count += 1; }
+                    state.cursor.count = state.cursor.count.saturating_sub(1);
+                    if state.cursor.count == 0 { state.cursor = slot_empty(); }
+                }
+            }
+        } else {
+            // Left click
+            if state.cursor.id <= 0 {
+                state.cursor = slot_clone(&cur);
+                if let Some(s) = state.slots.get_mut(idx) { *s = slot_empty(); }
+            } else if can_place_in_slot(kind_id, idx, state.cursor.id, state.cursor.damage) {
+                if cur.id <= 0 {
+                    if let Some(s) = state.slots.get_mut(idx) { *s = slot_clone(&state.cursor); }
+                    state.cursor = slot_empty();
+                } else if item_slot_stackable(&cur, &state.cursor) {
+                    let limit = max_stack_size_1to1(cur.id) as i32;
+                    let total = cur.count as i32 + state.cursor.count as i32;
+                    if total <= limit {
+                        if let Some(s) = state.slots.get_mut(idx) { s.count = total as u8; }
+                        state.cursor = slot_empty();
+                    } else {
+                        if let Some(s) = state.slots.get_mut(idx) { s.count = limit as u8; }
+                        state.cursor.count = (total - limit) as u8;
+                    }
+                } else {
+                    if let Some(s) = state.slots.get_mut(idx) { *s = slot_clone(&state.cursor); }
+                    state.cursor = cur;
+                }
+            }
+        }
+    } else if mode == 1 {
+        // Shift-click smart range transfer + armor equip
+        if cur.id <= 0 { return outcome; }
+        let mut ranges: Vec<(usize, usize)> = Vec::new();
+        if kind_id == 0 {
+            if idx == 0 {
+                ranges.push((layout.hotbar_start, layout.hotbar_end));
+                ranges.push((layout.main_start, layout.main_end));
+            } else if idx >= 5 && idx <= 8 {
+                ranges.push((layout.main_start, layout.main_end));
+                ranges.push((layout.hotbar_start, layout.hotbar_end));
+            } else {
+                let arm = armor_slot_for_item(cur.id);
+                if arm >= 5 && arm <= 8 {
+                    let arm_empty = match state.slots.get(arm as usize) {
+                        Some(s) => s.id <= 0, None => false,
+                    };
+                    if arm_empty {
+                        if let Some(dst) = state.slots.get_mut(arm as usize) { *dst = slot_clone(&cur); }
+                        if let Some(src) = state.slots.get_mut(idx) { *src = slot_empty(); }
+                        return outcome;
+                    }
+                }
+                if idx >= layout.hotbar_start {
+                    ranges.push((layout.main_start, layout.main_end));
+                } else {
+                    ranges.push((layout.hotbar_start, layout.hotbar_end));
+                }
+            }
+        } else if idx < layout.container_slots {
+            // Container -> player (hotbar first reversed feel or main+hotbar)
+            ranges.push((layout.main_start, layout.main_end));
+            ranges.push((layout.hotbar_start, layout.hotbar_end));
+        } else {
+            // Player -> container (smart slot routing)
+            if kind_id == 2 {
+                if is_fuel_item(cur.id) { ranges.push((1, 2)); }
+                else { ranges.push((0, 1)); }
+            } else if kind_id == 3 {
+                ranges.push((1, 10));
+            } else if kind_id == 4 {
+                if cur.id == 351 && cur.damage == 4 { ranges.push((1, 2)); }
+                else { ranges.push((0, 1)); }
+            } else if kind_id == 5 {
+                if is_brewing_bottle(cur.id) { ranges.push((0, 3)); }
+                else { ranges.push((3, 4)); }
+            } else if kind_id == 7 || kind_id == 8 {
+                ranges.push((0, 2));
+            } else {
+                ranges.push((0, layout.container_slots));
+            }
+        }
+        let left = insert_into_ranges(&mut state.slots, &ranges, &cur);
+        if left < cur.count as i32 && is_out { outcome.took_output = true; }
+        if let Some(src) = state.slots.get_mut(idx) {
+            if left == 0 { *src = slot_empty(); }
+            else { src.count = left as u8; }
+        }
+    } else if mode == 2 {
+        // Hotbar number keys 0..8 swap
+        if button < 9 && !is_out {
+            let hb = layout.hotbar_start + button as usize;
+            if hb != idx && hb < state.slots.len() {
+                let hb_slot = match state.slots.get(hb) { Some(s) => slot_clone(s), None => slot_empty() };
+                let ok1 = cur.id <= 0 || can_place_in_slot(kind_id, hb, cur.id, cur.damage);
+                let ok2 = hb_slot.id <= 0 || can_place_in_slot(kind_id, idx, hb_slot.id, hb_slot.damage);
+                if ok1 && ok2 {
+                    if let Some(s) = state.slots.get_mut(idx) { *s = hb_slot; }
+                    if let Some(s) = state.slots.get_mut(hb) { *s = cur; }
+                }
+            }
+        }
+    } else if mode == 3 {
+        // Middle-click creative clone
+        if gamemode == 1 && cur.id > 0 {
+            let mut cloned = slot_clone(&cur);
+            cloned.count = max_stack_size_1to1(cur.id);
+            state.cursor = cloned;
+        }
+    } else if mode == 4 {
+        // Drop 1 (btn 0) / Ctrl+Q full stack (btn 1)
+        if cur.id > 0 && !is_out {
+            let n = if button == 1 { cur.count } else { 1u8 };
+            let mut d = slot_clone(&cur);
+            d.count = n;
+            outcome.dropped.push(d);
+            if let Some(s) = state.slots.get_mut(idx) {
+                s.count = s.count.saturating_sub(n);
+                if s.count == 0 { *s = slot_empty(); }
+            }
+        }
+    } else if mode == 6 {
+        // Double-click gather up to max stack
+        if state.cursor.id <= 0 && cur.id > 0 && !is_out {
+            state.cursor = slot_clone(&cur);
+            if let Some(s) = state.slots.get_mut(idx) { *s = slot_empty(); }
+        }
+        if state.cursor.id > 0 {
+            let limit = max_stack_size_1to1(state.cursor.id) as i32;
+            let mut i = 0usize;
+            while i < state.slots.len() && (state.cursor.count as i32) < limit {
+                if is_output_slot(kind_id, i) { i += 1; continue; }
+                let match_ok = match state.slots.get(i) {
+                    Some(s) => item_slot_stackable(s, &state.cursor),
+                    None => false,
+                };
+                if match_ok {
+                    if let Some(s) = state.slots.get_mut(i) {
+                        let take = (limit - state.cursor.count as i32).min(s.count as i32);
+                        state.cursor.count = (state.cursor.count as i32 + take) as u8;
+                        s.count = (s.count as i32 - take) as u8;
+                        if s.count == 0 { *s = slot_empty(); }
+                    }
+                }
+                i += 1;
+            }
+        }
+    }
+    outcome
+}
+
+pub fn confirm_transaction_payload(window: u8, action: i16, accepted: bool) -> Vec<u8> {
+    let mut p: Vec<u8> = Vec::new();
+    p.push(window);
+    p.extend_from_slice(&action.to_be_bytes());
+    p.push(if accepted { 1 } else { 0 });
+    p
+}
+
+pub fn item_pickup_delay(is_throw: bool) -> i32 {
+    if is_throw { 40 } else { 10 }
+}
+
+pub fn item_despawn_ticks() -> i32 {
+    6000
+}
+
+pub fn item_merge_check(a: &ItemSlot, b: &ItemSlot, dist_sq: f64) -> bool {
+    if dist_sq > 0.25 { return false; } // radius 0.5
+    if !item_slot_stackable(a, b) { return false; }
+    let limit = max_stack_size_1to1(a.id) as i32;
+    (a.count as i32 + b.count as i32) <= limit
+}
+
+// Packet 0x0D Collect Item
+pub fn collect_item_payload(collected_eid: i32, collector_eid: i32) -> Vec<u8> {
+    let mut p: Vec<u8> = Vec::new();
+    write_varint_b(&mut p, collected_eid as u32);
+    write_varint_b(&mut p, collector_eid as u32);
+    p
+}
+
+// Returns (dropped_items, kept_items)
+pub fn death_drop_filter(inv: &[ItemSlot], keep_inventory: bool) -> (Vec<ItemSlot>, Vec<ItemSlot>) {
+    if keep_inventory {
+        return (Vec::new(), clone_slots(inv));
+    }
+    let mut drops: Vec<ItemSlot> = Vec::new();
+    for s in inv.iter() {
+        if s.id > 0 && s.count > 0 { drops.push(slot_clone(s)); }
+    }
+    (drops, Vec::new())
+}
+
+// Packet 0x04 Entity Equipment (slot 0=held, 1=boots, 2=legs, 3=chest, 4=helmet)
+pub fn entity_equipment_payload(eid: i32, slot_0_to_4: i16, item: &ItemSlot) -> Vec<u8> {
+    let mut p: Vec<u8> = Vec::new();
+    write_varint_b(&mut p, eid as u32);
+    p.extend_from_slice(&slot_0_to_4.clamp(0, 4).to_be_bytes());
+    write_wire_slot(&mut p, item);
+    p
+}
+
+// ============================================================================
+// SECTION 3: CAT 9 — DYNAMIC CRAFTING RECIPES (1.8.9)
+// ============================================================================
+
+#[derive(Drop)]
+pub struct DynamicCraftResult {
+    pub kind: i32, // 1=repair, 2=leather_dye, 3=banner_pattern, 4=banner_clone, 5=book_clone, 6=map_clone, 7=map_zoom, 8=fw_star, 9=fw_star_fade, 10=fw_rocket
+    pub output: ItemSlot,
+    pub returns: Vec<(usize, ItemSlot)>, // container return items by grid index
+}
+
+fn is_leather_armor(id: i16) -> bool {
+    id >= 298 && id <= 301
+}
+
+// Exact vanilla 1.8.9 dye RGB colors indexed by dye damage 0..15 (0=black/ink sac..15=white/bone meal)
+pub fn dye_rgb_1to1(dye_meta: i16) -> (i32, i32, i32) {
+    match dye_meta & 15 {
+        0 => (25, 25, 25),       // black
+        1 => (153, 51, 51),      // red
+        2 => (102, 127, 51),     // green
+        3 => (102, 76, 51),      // brown
+        4 => (51, 76, 178),      // blue
+        5 => (127, 63, 178),     // purple
+        6 => (76, 127, 153),     // cyan
+        7 => (153, 153, 153),    // silver / light gray
+        8 => (76, 76, 76),       // gray
+        9 => (242, 127, 165),    // pink
+        10 => (127, 204, 25),    // lime
+        11 => (229, 229, 51),    // yellow
+        12 => (102, 153, 216),   // light blue
+        13 => (178, 76, 216),    // magenta
+        14 => (216, 127, 51),    // orange
+        _ => (255, 255, 255),    // white
+    }
+}
+
+pub fn dye_rgb_packed(dye_meta: i16) -> i32 {
+    let (r, g, b) = dye_rgb_1to1(dye_meta);
+    (r << 16) | (g << 8) | b
+}
+
+// Vanilla ItemArmor.setColor / RecipesArmorDyes weighted average
+fn blend_leather_color(existing_color: i32, dyes: &[i16]) -> i32 {
+    let mut sum_r = 0i32;
+    let mut sum_g = 0i32;
+    let mut sum_b = 0i32;
+    let mut max_sum = 0i32;
+    let mut count = 0i32;
+    if existing_color >= 0 {
+        let r = (existing_color >> 16) & 255;
+        let g = (existing_color >> 8) & 255;
+        let b = existing_color & 255;
+        max_sum += r.max(g).max(b);
+        sum_r += r; sum_g += g; sum_b += b;
+        count += 1;
+    }
+    for d in dyes.iter() {
+        let (r, g, b) = dye_rgb_1to1(*d);
+        max_sum += r.max(g).max(b);
+        sum_r += r; sum_g += g; sum_b += b;
+        count += 1;
+    }
+    if count == 0 { return 0xA06540; }
+    let mut avg_r = sum_r / count;
+    let mut avg_g = sum_g / count;
+    let mut avg_b = sum_b / count;
+    let avg_max = max_sum as f32 / count as f32;
+    let cur_max = avg_r.max(avg_g).max(avg_b).max(1) as f32;
+    avg_r = ((avg_r as f32) * avg_max / cur_max) as i32;
+    avg_g = ((avg_g as f32) * avg_max / cur_max) as i32;
+    avg_b = ((avg_b as f32) * avg_max / cur_max) as i32;
+    ((avg_r.clamp(0, 255)) << 16) | ((avg_g.clamp(0, 255)) << 8) | avg_b.clamp(0, 255)
+}
+
+pub fn craft_return_item(id: i16) -> Option<ItemSlot> {
+    match id {
+        326 | 327 | 335 => Some(ItemSlot { id: 325, count: 1, damage: 0, nbt: Vec::new() }),
+        282 | 413 => Some(ItemSlot { id: 281, count: 1, damage: 0, nbt: Vec::new() }),
+        _ => None,
+    }
+}
+
+pub fn collect_craft_returns(grid: &[ItemSlot]) -> Vec<(usize, ItemSlot)> {
+    let mut out: Vec<(usize, ItemSlot)> = Vec::new();
+    let mut i = 0usize;
+    while i < grid.len() {
+        if let Some(s) = grid.get(i) {
+            if s.id > 0 {
+                if let Some(ret) = craft_return_item(s.id) {
+                    out.push((i, ret));
+                }
+            }
+        }
+        i += 1;
+    }
+    out
+}
+
+pub fn banner_cauldron_wash(banner: &ItemSlot) -> Option<ItemSlot> {
+    if banner.id != 425 { return None; }
+    let mut n = match item_nbt_decode(&banner.nbt) {
+        Some(v) => v,
+        None => return None,
+    };
+    if n.banner_patterns.is_empty() { return None; }
+    n.banner_patterns.pop();
+    n.has_any = !item_nbt_is_empty(&n);
+    Some(ItemSlot { id: 425, count: 1, damage: banner.damage, nbt: item_nbt_encode(&n) })
+}
+
+// Match all 38 vanilla 1.8.9 banner patterns on a 3x3 crafting grid.
+// Returns Some((pattern_code, dye_color))
+fn banner_pattern_match(grid: &[ItemSlot], w: usize, h: usize) -> Option<(String, i32)> {
+    if w != 3 || h != 3 || grid.len() < 9 { return None; }
+    let mut banner_pos: i32 = -1;
+    let mut dye_pos: Vec<usize> = Vec::new();
+    let mut dye_color: i32 = -1;
+    let mut extra_pos: i32 = -1;
+    let mut extra_id: i16 = -1;
+    let mut extra_meta: i16 = 0;
+    for i in 0..9usize {
+        let s = match grid.get(i) { Some(v) => v, None => continue };
+        if s.id <= 0 { continue; }
+        if s.id == 425 {
+            if banner_pos >= 0 { return None; }
+            banner_pos = i as i32;
+        } else if s.id == 351 {
+            if dye_color >= 0 && (s.damage & 15) as i32 != dye_color { return None; }
+            dye_color = (s.damage & 15) as i32;
+            dye_pos.push(i);
+        } else {
+            if extra_pos >= 0 { return None; }
+            extra_pos = i as i32;
+            extra_id = s.id;
+            extra_meta = s.damage;
+        }
+    }
+    if banner_pos < 0 || dye_color < 0 { return None; }
+    // Special item patterns (1 dye optional/required + 1 special item + 1 banner)
+    if extra_pos >= 0 {
+        if dye_pos.len() != 1 { return None; }
+        let code = match (extra_id, extra_meta) {
+            (106, _) => "cbo",    // vines -> bordure indented (curly border)
+            (45, _) => "bri",     // bricks -> field masoned
+            (397, 4) => "cre",    // creeper head
+            (397, 1) => "sku",    // wither skeleton skull
+            (38, 8) => "flo",     // oxeye daisy
+            (322, 1) => "moj",    // enchanted golden apple
+            _ => return None,
+        };
+        return Some((code.to_string(), dye_color));
+    }
+    // Check geometric dye-only patterns (banner can be anywhere not occupied by dyes)
+    let has = |idx: usize| -> bool { dye_pos.contains(&idx) };
+    let cnt = dye_pos.len();
+    let code = if cnt == 1 {
+        if has(4) { "mc" }        // middle circle (if single dye anywhere else -> check)
+        else { "" }
+    } else if cnt == 3 {
+        if has(6) && has(7) && has(8) { "bs" }       // bottom stripe
+        else if has(0) && has(1) && has(2) { "ts" }  // top stripe
+        else if has(0) && has(3) && has(6) { "ls" }  // left stripe
+        else if has(2) && has(5) && has(8) { "rs" }  // right stripe
+        else if has(0) && has(4) && has(8) { "drs" } // down-right stripe
+        else if has(2) && has(4) && has(6) { "dls" } // down-left stripe
+        else if has(1) && has(4) && has(7) { "cs" }  // center stripe
+        else if has(3) && has(4) && has(5) { "ms" }  // middle stripe
+        else if has(3) && has(6) && has(7) { "ld" }  // left down diagonal
+        else if has(1) && has(2) && has(5) { "rud" } // right up diagonal
+        else if has(0) && has(1) && has(3) { "lud" } // left up diagonal
+        else if has(5) && has(7) && has(8) { "rd" }  // right down diagonal
+        else if has(6) && has(4) && has(8) { "bt" }  // bottom triangle
+        else if has(0) && has(4) && has(2) { "tt" }  // top triangle
+        else if has(3) && has(7) && has(5) { "bts" } // bottom triangle sawtooth
+        else if has(1) && has(3) && has(5) { "tts" } // top triangle sawtooth
+        else { "" }
+    } else if cnt == 4 {
+        if has(1) && has(3) && has(5) && has(7) { "mr" }       // middle rhombus
+        else if has(0) && has(2) && has(3) && has(5) { "ss" }  // small vertical stripes
+        else if has(0) && has(2) && has(4) && has(7) { "gra" } // gradient top-to-bottom
+        else if has(1) && has(4) && has(6) && has(8) { "gru" } // gradient bottom-to-top
+        else { "" }
+    } else if cnt == 5 {
+        if has(0) && has(2) && has(4) && has(6) && has(8) { "cr" } // saltire / X cross
+        else if has(1) && has(3) && has(4) && has(5) && has(7) { "sc" } // straight cross
+        else if has(0) && has(3) && has(6) && has(1) && has(4) { "vh" } // vertical half
+        else if has(1) && has(4) && has(7) && has(2) && has(5) { "vhr" }
+        else if has(0) && has(1) && has(2) && has(3) && has(5) { "hh" } // horizontal half
+        else if has(3) && has(5) && has(6) && has(7) && has(8) { "hhb" }
+        else { "" }
+    } else if cnt == 6 {
+        if has(0) && has(1) && has(2) && has(3) && has(4) && has(5) { "hh" }
+        else if has(3) && has(4) && has(5) && has(6) && has(7) && has(8) { "hhb" }
+        else if has(0) && has(3) && has(6) && has(1) && has(4) && has(7) { "vh" }
+        else if has(1) && has(4) && has(7) && has(2) && has(5) && has(8) { "vhr" }
+        else if has(0) && has(1) && has(2) && has(4) && has(6) && has(8) { "gra" }
+        else if has(0) && has(2) && has(4) && has(6) && has(7) && has(8) { "gru" }
+        else { "" }
+    } else if cnt == 8 {
+        "bo" // border
+    } else {
+        ""
+    };
+    if code.is_empty() {
+        // Corners: 1 dye in corner (0=tl, 2=tr, 6=bl, 8=br)
+        if cnt == 1 {
+            let corner = if has(0) { "tl" } else if has(2) { "tr" }
+                else if has(6) { "bl" } else if has(8) { "br" } else { "" };
+            if !corner.is_empty() { return Some((corner.to_string(), dye_color)); }
+        }
+        return None;
+    }
+    Some((code.to_string(), dye_color))
+}
+
+pub fn dynamic_craft_match(grid: &[ItemSlot], w: usize, h: usize) -> Option<DynamicCraftResult> {
+    let mut non_empty: Vec<(usize, ItemSlot)> = Vec::new();
+    let mut i = 0usize;
+    while i < grid.len() && i < w * h {
+        if let Some(s) = grid.get(i) {
+            if s.id > 0 && s.count > 0 { non_empty.push((i, slot_clone(s))); }
+        }
+        i += 1;
+    }
+    if non_empty.is_empty() { return None; }
+    let returns = collect_craft_returns(grid);
+
+    // 1. Grid tool/armor/weapon repair (2 same damaged items -> +5% max durability bonus)
+    if non_empty.len() == 2 {
+        if let (Some(a), Some(b)) = (non_empty.get(0), non_empty.get(1)) {
+            let maxd = item_max_durability_1to1(a.1.id);
+            if a.1.id == b.1.id && maxd > 0 {
+                let rem_a = (maxd - a.1.damage as i32).max(0);
+                let rem_b = (maxd - b.1.damage as i32).max(0);
+                let bonus = maxd * 5 / 100;
+                let total_rem = (rem_a + rem_b + bonus).min(maxd);
+                let out_dmg = (maxd - total_rem).max(0) as i16;
+                return Some(DynamicCraftResult {
+                    kind: 1,
+                    output: ItemSlot { id: a.1.id, count: 1, damage: out_dmg, nbt: Vec::new() },
+                    returns,
+                });
+            }
+        }
+    }
+
+    // 2. Leather armor dyeing (1 leather piece + 1..8 dyes)
+    {
+        let mut armor_opt: Option<ItemSlot> = None;
+        let mut dyes: Vec<i16> = Vec::new();
+        let mut valid = true;
+        for entry in non_empty.iter() {
+            if is_leather_armor(entry.1.id) && armor_opt.is_none() {
+                armor_opt = Some(slot_clone(&entry.1));
+            } else if entry.1.id == 351 {
+                dyes.push(entry.1.damage & 15);
+            } else {
+                valid = false;
+                break;
+            }
+        }
+        if valid && !dyes.is_empty() {
+            if let Some(armor) = armor_opt {
+                let mut n = match item_nbt_decode(&armor.nbt) { Some(v) => v, None => item_nbt_empty() };
+                n.display_color = blend_leather_color(n.display_color, &dyes);
+                n.has_any = true;
+                return Some(DynamicCraftResult {
+                    kind: 2,
+                    output: ItemSlot { id: armor.id, count: 1, damage: armor.damage, nbt: item_nbt_encode(&n) },
+                    returns,
+                });
+            }
+        }
+    }
+
+    // 3. Banner cloning (1 banner with same color + 1 empty banner of same base color)
+    if non_empty.len() == 2 {
+        if let (Some(a), Some(b)) = (non_empty.get(0), non_empty.get(1)) {
+            if a.1.id == 425 && b.1.id == 425 && a.1.damage == b.1.damage {
+                let na = match item_nbt_decode(&a.1.nbt) { Some(v) => v, None => item_nbt_empty() };
+                let nb = match item_nbt_decode(&b.1.nbt) { Some(v) => v, None => item_nbt_empty() };
+                let src = if !na.banner_patterns.is_empty() && nb.banner_patterns.is_empty() {
+                    Some(&a.1)
+                } else if !nb.banner_patterns.is_empty() && na.banner_patterns.is_empty() {
+                    Some(&b.1)
+                } else { None };
+                if let Some(s) = src {
+                    return Some(DynamicCraftResult {
+                        kind: 4,
+                        output: ItemSlot { id: 425, count: 2, damage: s.damage, nbt: s.nbt.clone() },
+                        returns,
+                    });
+                }
+            }
+        }
+    }
+
+    // 4. Banner patterns (38 vanilla patterns)
+    if let Some((pat_code, pat_color)) = banner_pattern_match(grid, w, h) {
+        let mut base_banner: Option<ItemSlot> = None;
+        for entry in non_empty.iter() {
+            if entry.1.id == 425 { base_banner = Some(slot_clone(&entry.1)); }
+        }
+        if let Some(b) = base_banner {
+            let mut n = match item_nbt_decode(&b.nbt) { Some(v) => v, None => item_nbt_empty() };
+            if n.banner_patterns.len() < 6 {
+                n.banner_patterns.push(BannerPattern { pattern: pat_code, color: pat_color });
+                n.has_any = true;
+                return Some(DynamicCraftResult {
+                    kind: 3,
+                    output: ItemSlot { id: 425, count: 1, damage: b.damage, nbt: item_nbt_encode(&n) },
+                    returns,
+                });
+            }
+        }
+    }
+
+    // 5. Written book cloning (1 written book 387 + 1..8 book & quill 386)
+    {
+        let mut written: Option<ItemSlot> = None;
+        let mut quills = 0u8;
+        let mut valid = true;
+        for entry in non_empty.iter() {
+            if entry.1.id == 387 && written.is_none() { written = Some(slot_clone(&entry.1)); }
+            else if entry.1.id == 386 { quills += 1; }
+            else { valid = false; break; }
+        }
+        if valid && quills > 0 {
+            if let Some(wb) = written {
+                let mut n = match item_nbt_decode(&wb.nbt) { Some(v) => v, None => item_nbt_empty() };
+                if n.book_generation < 2 {
+                    n.book_generation += 1;
+                    n.has_book_meta = true;
+                    n.has_any = true;
+                    return Some(DynamicCraftResult {
+                        kind: 5,
+                        output: ItemSlot { id: 387, count: quills, damage: 0, nbt: item_nbt_encode(&n) },
+                        returns,
+                    });
+                }
+            }
+        }
+    }
+
+    // 6. Map cloning (1 filled map 358 + 1..8 empty map 395)
+    {
+        let mut filled: Option<ItemSlot> = None;
+        let mut empties = 0u8;
+        let mut valid = true;
+        for entry in non_empty.iter() {
+            if entry.1.id == 358 && filled.is_none() { filled = Some(slot_clone(&entry.1)); }
+            else if entry.1.id == 395 { empties += 1; }
+            else { valid = false; break; }
+        }
+        if valid && empties > 0 {
+            if let Some(fm) = filled {
+                return Some(DynamicCraftResult {
+                    kind: 6,
+                    output: ItemSlot { id: 358, count: empties + 1, damage: fm.damage, nbt: fm.nbt.clone() },
+                    returns,
+                });
+            }
+        }
+    }
+
+    // 7. Map zoom-out (1 filled map 358 in center + 8 paper 339 surrounding, scale < 4)
+    if w == 3 && h == 3 && non_empty.len() == 9 {
+        let center = match grid.get(4) { Some(s) => s, None => return None };
+        if center.id == 358 {
+            let mut all_paper = true;
+            for i in 0..9usize {
+                if i == 4 { continue; }
+                let s = match grid.get(i) { Some(v) => v, None => { all_paper = false; break; } };
+                if s.id != 339 { all_paper = false; break; }
+            }
+            if all_paper {
+                let mut n = match item_nbt_decode(&center.nbt) { Some(v) => v, None => item_nbt_empty() };
+                // Use repair_cost field as lightweight scale metadata marker when extra_raw lacks map_scale
+                let cur_scale = if n.display_color >= 0 && n.display_color <= 4 { n.display_color } else { 0 };
+                if cur_scale < 4 {
+                    n.display_color = cur_scale + 1;
+                    n.has_any = true;
+                    return Some(DynamicCraftResult {
+                        kind: 7,
+                        output: ItemSlot { id: 358, count: 1, damage: center.damage, nbt: item_nbt_encode(&n) },
+                        returns,
+                    });
+                }
+            }
+        }
+    }
+
+    // 8. Firework star (1 gunpowder 289 + 1..8 dyes + optional modifiers)
+    {
+        let mut gp = 0i32;
+        let mut dyes: Vec<i32> = Vec::new();
+        let mut shape: i8 = 0;
+        let mut has_shape = false;
+        let mut flicker = false;
+        let mut trail = false;
+        let mut valid = true;
+        for entry in non_empty.iter() {
+            match entry.1.id {
+                289 => gp += 1,
+                351 => dyes.push(dye_rgb_packed(entry.1.damage)),
+                348 => { if flicker { valid = false; } flicker = true; } // glowstone dust
+                264 => { if trail { valid = false; } trail = true; }     // diamond
+                385 => { if has_shape { valid = false; } shape = 1; has_shape = true; } // fire charge
+                371 => { if has_shape { valid = false; } shape = 2; has_shape = true; } // gold nugget
+                397 => { if has_shape { valid = false; } shape = 3; has_shape = true; } // head
+                288 => { if has_shape { valid = false; } shape = 4; has_shape = true; } // feather
+                _ => valid = false,
+            }
+        }
+        if valid && gp == 1 && !dyes.is_empty() {
+            let mut n = item_nbt_empty();
+            n.firework_explosions.push(FireworkExplosion {
+                flicker, trail, shape, colors: dyes, fade_colors: Vec::new(),
+            });
+            n.has_any = true;
+            return Some(DynamicCraftResult {
+                kind: 8,
+                output: ItemSlot { id: 402, count: 1, damage: 0, nbt: item_nbt_encode(&n) },
+                returns,
+            });
+        }
+    }
+
+    // 9. Firework star fade re-dye (1 star 402 + 1..8 dyes)
+    {
+        let mut star: Option<ItemSlot> = None;
+        let mut fades: Vec<i32> = Vec::new();
+        let mut valid = true;
+        for entry in non_empty.iter() {
+            if entry.1.id == 402 && star.is_none() { star = Some(slot_clone(&entry.1)); }
+            else if entry.1.id == 351 { fades.push(dye_rgb_packed(entry.1.damage)); }
+            else { valid = false; break; }
+        }
+        if valid && !fades.is_empty() {
+            if let Some(st) = star {
+                let mut n = match item_nbt_decode(&st.nbt) { Some(v) => v, None => item_nbt_empty() };
+                if let Some(ex) = n.firework_explosions.get_mut(0) {
+                    ex.fade_colors = fades;
+                    n.has_any = true;
+                    return Some(DynamicCraftResult {
+                        kind: 9,
+                        output: ItemSlot { id: 402, count: 1, damage: 0, nbt: item_nbt_encode(&n) },
+                        returns,
+                    });
+                }
+            }
+        }
+    }
+
+    // 10. Firework rocket (1 paper 339 + 1..3 gunpowder 289 + 0..7 firework stars 402)
+    {
+        let mut paper = 0i32;
+        let mut gp = 0i32;
+        let mut exps: Vec<FireworkExplosion> = Vec::new();
+        let mut valid = true;
+        for entry in non_empty.iter() {
+            if entry.1.id == 339 { paper += 1; }
+            else if entry.1.id == 289 { gp += 1; }
+            else if entry.1.id == 402 {
+                if let Some(sn) = item_nbt_decode(&entry.1.nbt) {
+                    if let Some(ex) = sn.firework_explosions.get(0) {
+                        exps.push(FireworkExplosion {
+                            flicker: ex.flicker, trail: ex.trail, shape: ex.shape,
+                            colors: ex.colors.clone(), fade_colors: ex.fade_colors.clone(),
+                        });
+                    }
+                }
+            } else { valid = false; break; }
+        }
+        if valid && paper == 1 && gp >= 1 && gp <= 3 && exps.len() <= 7 {
+            let mut n = item_nbt_empty();
+            n.firework_flight = gp as i8;
+            n.firework_explosions = exps;
+            n.has_any = true;
+            return Some(DynamicCraftResult {
+                kind: 10,
+                output: ItemSlot { id: 401, count: 3, damage: 0, nbt: item_nbt_encode(&n) },
+                returns,
+            });
+        }
+    }
+
+    None
+}
+
+pub fn craft_max_shift_count(grid: &[ItemSlot], recipe_out_id: i16, recipe_out_count: u8) -> i32 {
+    if recipe_out_id <= 0 || recipe_out_count == 0 { return 0; }
+    let mut min_ing: i32 = 64;
+    let mut any = false;
+    for s in grid.iter() {
+        if s.id > 0 && s.count > 0 {
+            any = true;
+            if (s.count as i32) < min_ing { min_ing = s.count as i32; }
+        }
+    }
+    if !any { return 0; }
+    let stack_max = max_stack_size_1to1(recipe_out_id) as i32;
+    let max_by_out = (stack_max / (recipe_out_count as i32)).max(1);
+    min_ing.min(max_by_out)
+}
+
+// ============================================================================
+// SECTION 4: CAT 10 — FURNACE (1.8.9)
+// ============================================================================
+
+#[derive(Drop)]
+pub struct SmeltResult {
+    pub out_id: i16,
+    pub out_meta: i16,
+    pub xp: f32,
+}
+
+pub fn furnace_recipe_1to1(id: i16, meta: i16) -> Option<SmeltResult> {
+    let r = |out_id: i16, out_meta: i16, xp: f32| -> Option<SmeltResult> {
+        Some(SmeltResult { out_id, out_meta, xp })
+    };
+    match id {
+        15 => r(265, 0, 0.7),   // iron ore -> iron ingot
+        14 => r(266, 0, 1.0),   // gold ore -> gold ingot
+        56 => r(264, 0, 1.0),   // diamond ore -> diamond
+        21 => r(351, 4, 0.2),   // lapis ore -> lapis lazuli
+        73 => r(331, 0, 0.7),   // redstone ore -> redstone
+        129 => r(388, 0, 1.0),  // emerald ore -> emerald
+        16 => r(263, 0, 0.1),   // coal ore -> coal
+        153 => r(406, 0, 0.2),  // nether quartz ore -> quartz
+        4 => r(1, 0, 0.1),      // cobblestone -> stone
+        12 => r(20, 0, 0.1),    // sand / red sand -> glass
+        17 | 162 => r(263, 1, 0.15), // logs -> charcoal
+        319 => r(320, 0, 0.35), // raw porkchop -> cooked
+        363 => r(364, 0, 0.35), // raw beef -> steak
+        365 => r(366, 0, 0.35), // raw chicken -> cooked
+        349 => r(350, if meta == 1 { 1 } else { 0 }, 0.35), // fish/salmon
+        411 => r(412, 0, 0.35), // raw rabbit -> cooked
+        423 => r(424, 0, 0.35), // raw mutton -> cooked
+        392 => r(393, 0, 0.35), // potato -> baked potato
+        337 => r(336, 0, 0.3),  // clay ball -> brick
+        82 => r(172, 0, 0.35),  // clay block -> hardened clay
+        87 => r(405, 0, 0.1),   // netherrack -> nether brick
+        81 => r(351, 2, 0.2),   // cactus -> cactus green
+        98 if meta == 0 => r(98, 2, 0.1), // stone brick -> cracked stone brick
+        19 if meta == 1 => r(19, 0, 0.15), // wet sponge -> dry sponge
+        _ => None,
+    }
+}
+
+pub fn furnace_fuel_ticks_1to1(id: i16) -> i32 {
+    match id {
+        280 | 6 | 31 | 32 | 171 | 281 => 100, // stick, sapling, tallgrass, deadbush, carpet, bowl
+        5 | 17 | 162 | 47 | 53 | 54 | 58 | 63 | 67 | 68 | 85 | 96 | 107 | 125
+        | 126 | 134 | 135 | 136 | 146 | 151 | 158 | 163 | 164 | 183 | 184 | 185
+        | 186 | 187 | 188 | 189 | 190 | 191 | 192 | 25 | 84 | 425 => 300,
+        268 | 269 | 270 | 271 | 290 => 200,   // wooden tools
+        263 => 1600,                          // coal / charcoal
+        369 => 2400,                          // blaze rod
+        173 => 16000,                         // coal block
+        327 => 20000,                         // lava bucket
+        _ => 0,
+    }
+}
+
+#[derive(Drop)]
+pub struct FurnaceStepOut {
+    pub burn_left: i32,
+    pub max_burn: i32,
+    pub cook_progress: i32,
+    pub xp_accum: f32,
+    pub lit: bool,
+    pub completed: bool,
+}
+
+pub fn furnace_step(
+    slots: &mut Vec<ItemSlot>,
+    mut burn_left: i32,
+    mut max_burn: i32,
+    mut cook_progress: i32,
+    mut xp_accum: f32,
+) -> FurnaceStepOut {
+    let mut completed = false;
+    let input = match slots.get(0) { Some(s) => slot_clone(s), None => slot_empty() };
+    let fuel = match slots.get(1) { Some(s) => slot_clone(s), None => slot_empty() };
+    let output = match slots.get(2) { Some(s) => slot_clone(s), None => slot_empty() };
+    let recipe_opt = if input.id > 0 && input.count > 0 { furnace_recipe_1to1(input.id, input.damage) } else { None };
+    let can_smelt = match &recipe_opt {
+        Some(r) => {
+            if output.id <= 0 { true }
+            else {
+                let lim = max_stack_size_1to1(r.out_id) as i32;
+                output.id == r.out_id && output.damage == r.out_meta && (output.count as i32) < lim
+            }
+        }
+        None => false,
+    };
+    let fticks = furnace_fuel_ticks_1to1(fuel.id);
+    if burn_left <= 0 && can_smelt && fticks > 0 && fuel.count > 0 {
+        burn_left = fticks;
+        max_burn = fticks;
+        if let Some(fs) = slots.get_mut(1) {
+            if fs.id == 327 {
+                *fs = ItemSlot { id: 325, count: 1, damage: 0, nbt: Vec::new() };
+            } else {
+                fs.count = fs.count.saturating_sub(1);
+                if fs.count == 0 { *fs = slot_empty(); }
+            }
+        }
+    }
+    if burn_left > 0 {
+        burn_left -= 1;
+        if can_smelt {
+            cook_progress += 1;
+            if cook_progress >= 200 {
+                cook_progress = 0;
+                if let Some(r) = recipe_opt {
+                    let was_wet_sponge = input.id == 19 && input.damage == 1;
+                    if let Some(ins) = slots.get_mut(0) {
+                        ins.count = ins.count.saturating_sub(1);
+                        if ins.count == 0 { *ins = slot_empty(); }
+                    }
+                    if let Some(outs) = slots.get_mut(2) {
+                        if outs.id <= 0 {
+                            *outs = ItemSlot { id: r.out_id, count: 1, damage: r.out_meta, nbt: Vec::new() };
+                        } else {
+                            outs.count = outs.count.saturating_add(1);
+                        }
+                    }
+                    // Vanilla 1.8: smelting wet sponge fills an empty bucket in the fuel slot!
+                    if was_wet_sponge {
+                        if let Some(fs) = slots.get_mut(1) {
+                            if fs.id == 325 && fs.count == 1 {
+                                *fs = ItemSlot { id: 326, count: 1, damage: 0, nbt: Vec::new() };
+                            }
+                        }
+                    }
+                    xp_accum += r.xp;
+                    completed = true;
+                }
+            }
+        } else if cook_progress > 0 {
+            cook_progress = (cook_progress - 2).max(0);
+        }
+    } else if cook_progress > 0 {
+        cook_progress = (cook_progress - 2).max(0);
+    }
+    FurnaceStepOut {
+        burn_left,
+        max_burn,
+        cook_progress,
+        xp_accum,
+        lit: burn_left > 0,
+        completed,
+    }
+}
+
+// Packet 0x31 Furnace Window Properties (0=burn_left, 1=max_burn, 2=cook_progress, 3=cook_total=200)
+pub fn furnace_window_props(burn_left: i32, max_burn: i32, cook_progress: i32) -> [(i16, i16); 4] {
+    [
+        (0, burn_left.clamp(0, 32767) as i16),
+        (1, max_burn.clamp(0, 32767) as i16),
+        (2, cook_progress.clamp(0, 200) as i16),
+        (3, 200),
+    ]
+}
+
+// side: 0=top (input), 1=side (fuel), 2=bottom (output or empty bucket)
+pub fn furnace_hopper_slot(side: i32, item_id: i16, extract: bool) -> i32 {
+    if extract {
+        if side == 2 {
+            if item_id == 325 { 1 } else { 2 }
+        } else {
+            -1
+        }
+    } else {
+        match side {
+            0 => 0,
+            1 => if furnace_fuel_ticks_1to1(item_id) > 0 || item_id == 325 { 1 } else { -1 },
+            _ => -1,
+        }
+    }
+}
+
+// Vanilla fractional furnace XP accumulator rounding
+pub fn furnace_xp_grant(xp_accum: f32, rng: &mut u64) -> (i32, f32) {
+    if xp_accum <= 0.0 { return (0, 0.0); }
+    let whole = xp_accum as i32;
+    let frac = xp_accum - (whole as f32);
+    let extra = if frac > 0.0 && rng_f32(rng) < frac { 1 } else { 0 };
+    (whole + extra, 0.0)
+}
+
+// ============================================================================
+// SECTION 5: CAT 11 — ENCHANTING (ALL 25 1.8.9 ENCHANTS) & ANVIL
+// ============================================================================
+
+#[derive(Drop)]
+pub struct EnchInfo {
+    pub id: i16,
+    pub name: String,
+    pub max_lvl: i32,
+    pub weight: i32,
+    pub item_mult: i32,
+    pub book_mult: i32,
+}
+
+// Complete 25-enchantment 1.8.9 registry (excludes 1.9+ Frost Walker & Mending)
+pub fn ench_registry_1to1(id: i16) -> Option<EnchInfo> {
+    let mk = |id: i16, name: &str, max_lvl: i32, weight: i32, im: i32, bm: i32| -> Option<EnchInfo> {
+        Some(EnchInfo { id, name: name.to_string(), max_lvl, weight, item_mult: im, book_mult: bm })
+    };
+    match id {
+        0 => mk(0, "protection", 4, 10, 1, 1),
+        1 => mk(1, "fire_protection", 4, 5, 2, 1),
+        2 => mk(2, "feather_falling", 4, 5, 2, 1),
+        3 => mk(3, "blast_protection", 4, 2, 4, 2),
+        4 => mk(4, "projectile_protection", 4, 5, 2, 1),
+        5 => mk(5, "respiration", 3, 2, 4, 2),
+        6 => mk(6, "aqua_affinity", 1, 2, 4, 2),
+        7 => mk(7, "thorns", 3, 1, 8, 4),
+        8 => mk(8, "depth_strider", 3, 2, 4, 2),
+        16 => mk(16, "sharpness", 5, 10, 1, 1),
+        17 => mk(17, "smite", 5, 5, 2, 1),
+        18 => mk(18, "bane_of_arthropods", 5, 5, 2, 1),
+        19 => mk(19, "knockback", 2, 5, 2, 1),
+        20 => mk(20, "fire_aspect", 2, 2, 4, 2),
+        21 => mk(21, "looting", 3, 2, 4, 2),
+        32 => mk(32, "efficiency", 5, 10, 1, 1),
+        33 => mk(33, "silk_touch", 1, 1, 8, 4),
+        34 => mk(34, "unbreaking", 3, 5, 2, 1),
+        35 => mk(35, "fortune", 3, 2, 4, 2),
+        48 => mk(48, "power", 5, 10, 1, 1),
+        49 => mk(49, "punch", 2, 2, 4, 2),
+        50 => mk(50, "flame", 1, 2, 4, 2),
+        51 => mk(51, "infinity", 1, 1, 8, 4),
+        61 => mk(61, "luck_of_the_sea", 3, 2, 4, 2),
+        62 => mk(62, "lure", 3, 2, 4, 2),
+        _ => None,
+    }
+}
+
+pub fn all_ench_ids_1to1() -> Vec<i16> {
+    vec![0, 1, 2, 3, 4, 5, 6, 7, 8, 16, 17, 18, 19, 20, 21, 32, 33, 34, 35, 48, 49, 50, 51, 61, 62]
+}
+
+pub fn ench_interval_1to1(id: i16, lvl: i32) -> (i32, i32) {
+    let l = lvl.clamp(1, 5);
+    match id {
+        0 => (1 + 11 * (l - 1), 12 + 11 * (l - 1)),
+        1 => (10 + 8 * (l - 1), 18 + 8 * (l - 1)),
+        2 => (5 + 6 * (l - 1), 11 + 6 * (l - 1)),
+        3 => (5 + 8 * (l - 1), 13 + 8 * (l - 1)),
+        4 => (3 + 6 * (l - 1), 9 + 6 * (l - 1)),
+        5 => (10 + 10 * (l - 1), 40 + 10 * (l - 1)),
+        6 => (1, 41),
+        7 => (10 + 20 * (l - 1), 60 + 10 * (l - 1)),
+        8 => (10 + 10 * (l - 1), 25 + 10 * (l - 1)),
+        16 => (1 + 11 * (l - 1), 21 + 11 * (l - 1)),
+        17 | 18 => (5 + 8 * (l - 1), 25 + 8 * (l - 1)),
+        19 => (5 + 20 * (l - 1), 55 + 20 * (l - 1)),
+        20 => (10 + 20 * (l - 1), 60 + 20 * (l - 1)),
+        21 | 35 | 61 | 62 => (15 + 9 * (l - 1), 65 + 9 * (l - 1)),
+        32 => (1 + 10 * (l - 1), 51 + 10 * (l - 1)),
+        33 => (15, 65),
+        34 => (5 + 8 * (l - 1), 55 + 8 * (l - 1)),
+        48 => (1 + 10 * (l - 1), 16 + 10 * (l - 1)),
+        49 => (12 + 20 * (l - 1), 32 + 20 * (l - 1)),
+        50 | 51 => (20, 50),
+        _ => (0, -1),
+    }
+}
+
+fn is_helmet(id: i16) -> bool { id == 298 || id == 302 || id == 306 || id == 310 || id == 314 }
+fn is_chest(id: i16) -> bool { id == 299 || id == 303 || id == 307 || id == 311 || id == 315 }
+fn is_legs(id: i16) -> bool { id == 300 || id == 304 || id == 308 || id == 312 || id == 316 }
+fn is_boots(id: i16) -> bool { id == 301 || id == 305 || id == 309 || id == 313 || id == 317 }
+fn is_armor(id: i16) -> bool { is_helmet(id) || is_chest(id) || is_legs(id) || is_boots(id) }
+fn is_sword(id: i16) -> bool { id == 267 || id == 268 || id == 272 || id == 276 || id == 283 }
+fn is_digger(id: i16) -> bool {
+    id == 256 || id == 257 || id == 258 || id == 269 || id == 270 || id == 271
+    || id == 273 || id == 274 || id == 275 || id == 277 || id == 278 || id == 279
+    || id == 284 || id == 285 || id == 286
+}
+fn is_hoe(id: i16) -> bool { id >= 290 && id <= 294 }
+
+pub fn ench_is_applicable(ench: i16, item: i16) -> bool {
+    if ench_registry_1to1(ench).is_none() { return false; }
+    if item == 340 || item == 403 { return true; }
+    match ench {
+        0 | 1 | 3 | 4 | 7 => is_armor(item),
+        2 | 8 => is_boots(item),
+        5 | 6 => is_helmet(item),
+        16 | 17 | 18 | 19 | 20 | 21 => is_sword(item),
+        32 => is_digger(item) || item == 359,
+        33 | 35 => is_digger(item),
+        34 => is_armor(item) || is_sword(item) || is_digger(item) || is_hoe(item)
+            || item == 261 || item == 346 || item == 359 || item == 259,
+        48 | 49 | 50 | 51 => item == 261,
+        61 | 62 => item == 346,
+        _ => false,
+    }
+}
+
+pub fn ench_table_enchantable(item: i16) -> bool {
+    item == 340 || is_armor(item) || is_sword(item) || is_digger(item) || item == 261 || item == 346
+}
+
+pub fn ench_enchantability(item: i16) -> i32 {
+    match item {
+        268 | 269 | 270 | 271 | 290 => 15,
+        272 | 273 | 274 | 275 | 291 => 5,
+        267 | 256 | 257 | 258 | 292 => 14,
+        306 | 307 | 308 | 309 => 9,
+        283 | 284 | 285 | 286 | 294 => 22,
+        314 | 315 | 316 | 317 => 25,
+        276 | 277 | 278 | 279 | 293 => 10,
+        298 | 299 | 300 | 301 => 15,
+        302 | 303 | 304 | 305 => 12,
+        _ => 1,
+    }
+}
+
+pub fn ench_conflicts(a: i16, b: i16) -> bool {
+    if a == b { return true; }
+    let dmg = |v: i16| v == 16 || v == 17 || v == 18;
+    let prot = |v: i16| v == 0 || v == 1 || v == 3 || v == 4;
+    if dmg(a) && dmg(b) { return true; }
+    if prot(a) && prot(b) { return true; }
+    if (a == 33 && (b == 35 || b == 21 || b == 61))
+        || (b == 33 && (a == 35 || a == 21 || a == 61)) { return true; }
+    false
+}
+
+pub fn ench_table_roll_1to1(item_id: i16, req_level: i32, xp_seed: u64, slot_idx: i32) -> Vec<NbtEnch> {
+    let mut out: Vec<NbtEnch> = Vec::new();
+    if !ench_table_enchantable(item_id) || req_level <= 0 { return out; }
+    let mut rng = xp_seed ^ ((slot_idx as u64 + 1) * 0x2545F4914F6CDD1D)
+        ^ ((item_id as u64) << 16) ^ (req_level as u64);
+    let e = ench_enchantability(item_id);
+    let q = e / 4;
+    let mut m = req_level + 1 + rng_below(&mut rng, q + 1) + rng_below(&mut rng, q + 1);
+    let factor = 1.0 + (rng_f32(&mut rng) + rng_f32(&mut rng) - 1.0) * 0.15;
+    m = ((m as f32 * factor) + 0.5) as i32;
+    if m < 1 { m = 1; }
+    let mut candidates: Vec<(i16, i16, i32)> = Vec::new();
+    for id in all_ench_ids_1to1().iter() {
+        if !ench_is_applicable(*id, item_id) { continue; }
+        let info = match ench_registry_1to1(*id) { Some(v) => v, None => continue };
+        let mut chosen = 0;
+        let mut lvl = 1;
+        while lvl <= info.max_lvl {
+            let (lo, hi) = ench_interval_1to1(*id, lvl);
+            if m >= lo && m <= hi { chosen = lvl; }
+            lvl += 1;
+        }
+        if chosen > 0 { candidates.push((*id, chosen as i16, info.weight)); }
+    }
+    if candidates.is_empty() { return out; }
+    let pick_idx = |rng: &mut u64, cands: &Vec<(i16, i16, i32)>| -> usize {
+        let mut total = 0i32;
+        for c in cands.iter() { total += c.2; }
+        let mut roll = rng_below(rng, total.max(1));
+        let mut i = 0usize;
+        while i < cands.len() {
+            if let Some(c) = cands.get(i) {
+                roll -= c.2;
+                if roll < 0 { return i; }
+            }
+            i += 1;
+        }
+        0
+    };
+    let first = pick_idx(&mut rng, &candidates);
+    if let Some(c) = candidates.get(first) { out.push(NbtEnch { id: c.0, lvl: c.1 }); }
+    let mut mm = m;
+    while out.len() < 6 {
+        if rng_f32(&mut rng) >= (mm as f32 + 1.0) / 50.0 { break; }
+        let mut filtered: Vec<(i16, i16, i32)> = Vec::new();
+        for c in candidates.iter() {
+            let mut clash = false;
+            for o in out.iter() {
+                if ench_conflicts(o.id, c.0) { clash = true; break; }
+            }
+            if !clash { filtered.push(*c); }
+        }
+        candidates = filtered;
+        if candidates.is_empty() { break; }
+        let idx = pick_idx(&mut rng, &candidates);
+        if let Some(c) = candidates.get(idx) { out.push(NbtEnch { id: c.0, lvl: c.1 }); }
+        mm /= 2;
+    }
+    if item_id == 340 && out.len() >= 2 {
+        let drop_i = rng_below(&mut rng, out.len() as i32) as usize;
+        if drop_i < out.len() { out.remove(drop_i); }
+    }
+    out
+}
+
+#[derive(Drop)]
+pub struct EnchOffer {
+    pub req_level: i32,
+    pub clue_id: i16,
+    pub clue_lvl: i16,
+}
+
+pub fn ench_table_offers_1to1(item_id: i16, bookshelves: i32, xp_seed: u64) -> [EnchOffer; 3] {
+    let b = bookshelves.clamp(0, 15);
+    let mut o0 = EnchOffer { req_level: 0, clue_id: -1, clue_lvl: 0 };
+    let mut o1 = EnchOffer { req_level: 0, clue_id: -1, clue_lvl: 0 };
+    let mut o2 = EnchOffer { req_level: 0, clue_id: -1, clue_lvl: 0 };
+    if !ench_table_enchantable(item_id) { return [o0, o1, o2]; }
+    let mut rng = xp_seed ^ 0x517CC1B727220A95;
+    let base = 1 + rng_below(&mut rng, 8) + b / 2 + rng_below(&mut rng, b + 1);
+    for i in 0..3i32 {
+        let req = if i == 0 { (base / 3).max(1) }
+            else if i == 1 { 2 * base / 3 + 1 }
+            else { base.max(2 * b) };
+        let roll = ench_table_roll_1to1(item_id, req, xp_seed, i);
+        let (cid, clvl) = match roll.get(0) {
+            Some(e) => (e.id, e.lvl),
+            None => (-1, 0),
+        };
+        let offer = EnchOffer { req_level: if cid < 0 { 0 } else { req }, clue_id: cid, clue_lvl: clvl };
+        if i == 0 { o0 = offer; } else if i == 1 { o1 = offer; } else { o2 = offer; }
+    }
+    [o0, o1, o2]
+}
+
+// Packet 0x31 Enchanting Table properties 0..9
+pub fn ench_table_props_1to1(offers: &[EnchOffer; 3], xp_seed: u64) -> [(i16, i16); 10] {
+    let o0 = &offers[0];
+    let o1 = &offers[1];
+    let o2 = &offers[2];
+    [
+        (0, o0.req_level as i16), (1, o1.req_level as i16), (2, o2.req_level as i16),
+        (3, (xp_seed & 0xFFFFFFF0) as i16),
+        (4, o0.clue_id), (5, o1.clue_id), (6, o2.clue_id),
+        (7, o0.clue_lvl), (8, o1.clue_lvl), (9, o2.clue_lvl),
+    ]
+}
+
+// Enchanting gameplay calculators
+pub fn ench_tool_efficiency(base_speed: f32, eff_lvl: i32) -> f32 {
+    if eff_lvl <= 0 { base_speed } else { base_speed + (eff_lvl * eff_lvl + 1) as f32 }
+}
+
+// block_kind: 0=coal/diamond/emerald/quartz ore, 1=lapis ore, 2=redstone ore, 3=crop, 4=gravel(flint)
+pub fn ench_fortune_drops(base_count: i32, fortune_lvl: i32, block_kind: i32, rng: &mut u64) -> i32 {
+    if fortune_lvl <= 0 { return base_count; }
+    match block_kind {
+        0 | 1 => {
+            let mut mult = rng_below(rng, fortune_lvl + 2) - 1;
+            if mult < 0 { mult = 0; }
+            base_count * (mult + 1)
+        }
+        2 => base_count + rng_below(rng, fortune_lvl + 1),
+        3 => base_count + rng_below(rng, fortune_lvl + 1),
+        4 => {
+            let denom = match fortune_lvl { 1 => 7, 2 => 4, _ => 1 };
+            if rng_below(rng, denom) == 0 { 1 } else { 0 }
+        }
+        _ => base_count,
+    }
+}
+
+pub fn ench_silk_touch_enabled(silk_lvl: i32) -> bool {
+    silk_lvl > 0
+}
+
+pub fn ench_unbreaking_apply_wear(
+    mut damage: i32,
+    max_dur: i32,
+    unbreaking_lvl: i32,
+    is_armor: bool,
+    rng: &mut u64,
+) -> (i32, bool) {
+    if max_dur <= 0 { return (damage, false); }
+    let apply = if unbreaking_lvl <= 0 {
+        true
+    } else if is_armor {
+        rng_f32(rng) < 0.6 + 0.4 / (unbreaking_lvl as f32 + 1.0)
+    } else {
+        rng_f32(rng) < 1.0 / (unbreaking_lvl as f32 + 1.0)
+    };
+    if apply { damage += 1; }
+    (damage, damage >= max_dur)
+}
+
+// Returns (bonus_damage, bane_slowness_iv_ticks)
+pub fn ench_weapon_bonus(sharp: i32, smite: i32, bane: i32, is_undead: bool, is_arthropod: bool, rng: &mut u64) -> (f32, i32) {
+    let mut bonus = sharp.max(0) as f32 * 1.25;
+    if is_undead { bonus += smite.max(0) as f32 * 2.5; }
+    let mut slow_ticks = 0;
+    if is_arthropod && bane > 0 {
+        bonus += bane as f32 * 2.5;
+        slow_ticks = 20 + rng_below(rng, 10 * bane + 1);
+    }
+    (bonus, slow_ticks)
+}
+
+pub fn ench_knockback_bonus(kb_lvl: i32) -> f64 { kb_lvl.max(0) as f64 * 0.5 }
+pub fn ench_fire_aspect_ticks(fa_lvl: i32) -> i32 { fa_lvl.max(0) * 80 }
+pub fn ench_looting_bonus(looting_lvl: i32, rng: &mut u64) -> i32 {
+    if looting_lvl <= 0 { 0 } else { rng_below(rng, looting_lvl + 1) }
+}
+
+// kind: 0=generic, 1=fire, 2=explosion, 3=projectile, 4=fall
+pub fn ench_epf_single(ench_id: i16, lvl: i32, kind: i32) -> i32 {
+    if lvl <= 0 { return 0; }
+    let m = match ench_id {
+        0 => 0.75,
+        1 if kind == 1 => 1.25,
+        2 if kind == 4 => 2.5,
+        3 if kind == 2 => 1.5,
+        4 if kind == 3 => 1.5,
+        _ => return 0,
+    };
+    (((6 + lvl * lvl) as f32 * m) / 3.0) as i32
+}
+
+pub fn ench_epf_reduction(total_epf: i32, rng: &mut u64) -> f32 {
+    if total_epf <= 0 { return 1.0; }
+    let capped = total_epf.min(25);
+    let roll = 0.5 + rng_f32(rng) * 0.5;
+    let eff = ((capped as f32 * roll).ceil() as i32).min(20);
+    1.0 - eff as f32 * 0.04
+}
+
+// Returns (triggered, retaliation_dmg)
+pub fn ench_thorns_retaliation(thorns_lvl: i32, rng: &mut u64) -> (bool, f32) {
+    if thorns_lvl <= 0 { return (false, 0.0); }
+    if rng_f32(rng) < 0.15 * thorns_lvl as f32 {
+        let dmg = if thorns_lvl > 10 { (thorns_lvl - 10) as f32 } else { (1 + rng_below(rng, 4)) as f32 };
+        (true, dmg)
+    } else {
+        (false, 0.0)
+    }
+}
+
+pub fn ench_respiration_air_chance(resp_lvl: i32, rng: &mut u64) -> bool {
+    if resp_lvl <= 0 { return true; }
+    rng_below(rng, resp_lvl + 1) == 0
+}
+
+pub fn ench_underwater_mining_mult(has_aqua_affinity: bool) -> f32 {
+    if has_aqua_affinity { 1.0 } else { 0.2 }
+}
+
+pub fn ench_depth_strider_mult(lvl: i32) -> f32 {
+    match lvl.clamp(0, 3) {
+        1 => 0.3333,
+        2 => 0.6667,
+        3 => 1.0,
+        _ => 0.0,
+    }
+}
+
+pub fn ench_fishing_modifiers(luck_lvl: i32, lure_lvl: i32) -> (f32, f32, f32, i32) {
+    let l = luck_lvl.clamp(0, 3) as f32;
+    let p_junk = (0.10 - 0.025 * l).max(0.0);
+    let p_treas = (0.05 + 0.02 * l).max(0.0);
+    let p_fish = (1.0 - p_junk - p_treas).max(0.0);
+    let wait_reduction = lure_lvl.clamp(0, 3) * 100;
+    (p_fish, p_treas, p_junk, wait_reduction)
+}
+
+pub fn anvil_prior_work_penalty(uses: i32) -> i32 {
+    let u = uses.clamp(0, 30);
+    if u == 0 { 0 } else { (1 << u) - 1 }
+}
+
+fn repair_material_for(item: i16) -> i16 {
+    match item {
+        268 | 269 | 270 | 271 | 290 => 5,
+        298 | 299 | 300 | 301 => 334,
+        272 | 273 | 274 | 275 | 291 => 4,
+        256 | 257 | 258 | 267 | 292 | 302 | 303 | 304 | 305 | 306 | 307 | 308 | 309 => 265,
+        283 | 284 | 285 | 286 | 294 | 314 | 315 | 316 | 317 => 266,
+        276 | 277 | 278 | 279 | 293 | 310 | 311 | 312 | 313 => 264,
+        _ => -1,
+    }
+}
+
+#[derive(Drop)]
+pub struct AnvilResult {
+    pub valid: bool,
+    pub output: ItemSlot,
+    pub level_cost: i32,
+    pub consume_right: i32,
+    pub too_expensive: bool,
+}
+
+fn get_slot_enchants(item: &ItemSlot, n: &ItemNbt) -> Vec<NbtEnch> {
+    if item.id == 403 {
+        let mut out: Vec<NbtEnch> = Vec::new();
+        for e in n.stored_ench.iter() { out.push(NbtEnch { id: e.id, lvl: e.lvl }); }
+        out
+    } else {
+        let mut out: Vec<NbtEnch> = Vec::new();
+        for e in n.ench.iter() { out.push(NbtEnch { id: e.id, lvl: e.lvl }); }
+        out
+    }
+}
+
+pub fn anvil_compute_1to1(
+    left: &ItemSlot,
+    right: &ItemSlot,
+    rename: &str,
+    is_creative: bool,
+) -> AnvilResult {
+    let invalid = || -> AnvilResult {
+        AnvilResult { valid: false, output: slot_empty(), level_cost: 0, consume_right: 0, too_expensive: false }
+    };
+    if left.id <= 0 { return invalid(); }
+    let mut ln = match item_nbt_decode(&left.nbt) { Some(v) => v, None => item_nbt_empty() };
+    let rn = if right.id > 0 {
+        match item_nbt_decode(&right.nbt) { Some(v) => v, None => item_nbt_empty() }
+    } else { item_nbt_empty() };
+
+    let rc_l = ln.repair_cost;
+    let rc_r = if right.id > 0 { rn.repair_cost } else { 0 };
+    let name_changed = (!rename.is_empty() && rename != ln.display_name)
+        || (rename.is_empty() && !ln.display_name.is_empty());
+
+    let mut out = slot_clone(left);
+    let mut enchants = get_slot_enchants(left, &ln);
+    let mut cost = rc_l + rc_r;
+    let mut consume_r = 0i32;
+    let mut did_work = false;
+
+    if right.id > 0 {
+        let maxd = item_max_durability_1to1(left.id);
+        let mat = repair_material_for(left.id);
+        if mat > 0 && right.id == mat && maxd > 0 && left.damage > 0 {
+            let per = (maxd / 4).max(1);
+            let mut dmg = left.damage as i32;
+            let mut units = 0;
+            while dmg > 0 && units < right.count as i32 {
+                dmg = (dmg - per).max(0);
+                units += 1;
+            }
+            if units == 0 { return invalid(); }
+            out.damage = dmg as i16;
+            cost += units;
+            consume_r = units;
+            did_work = true;
+        } else if right.id == 403 || (right.id == left.id && (maxd > 0 || left.id == 403)) {
+            if right.id == left.id && maxd > 0 && left.damage > 0 {
+                let rem = (maxd - left.damage as i32) + (maxd - right.damage as i32) + (maxd * 12 / 100);
+                out.damage = (maxd - rem.min(maxd)).max(0) as i16;
+                cost += 2;
+                did_work = true;
+            }
+            consume_r = 1;
+            let from_book = right.id == 403;
+            let r_enchs = get_slot_enchants(right, &rn);
+            let mut any_app = false;
+            for re in r_enchs.iter() {
+                if left.id != 403 && !ench_is_applicable(re.id, left.id) { continue; }
+                any_app = true;
+                let info = match ench_registry_1to1(re.id) { Some(v) => v, None => continue };
+                let mut clash = false;
+                for le in enchants.iter() {
+                    if le.id != re.id && ench_conflicts(le.id, re.id) { clash = true; break; }
+                }
+                if clash { cost += 1; continue; }
+                let mut existing: i32 = 0;
+                for le in enchants.iter() {
+                    if le.id == re.id { existing = le.lvl as i32; break; }
+                }
+                let final_lvl = if existing > 0 {
+                    if existing == re.lvl as i32 && existing < info.max_lvl { existing + 1 }
+                    else { existing.max(re.lvl as i32) }
+                } else {
+                    (re.lvl as i32).min(info.max_lvl)
+                };
+                let mult = if from_book { info.book_mult } else { info.item_mult };
+                cost += final_lvl * mult;
+                let mut kept: Vec<NbtEnch> = Vec::new();
+                for le in enchants.iter() {
+                    if le.id != re.id { kept.push(NbtEnch { id: le.id, lvl: le.lvl }); }
+                }
+                kept.push(NbtEnch { id: re.id, lvl: final_lvl as i16 });
+                enchants = kept;
+                did_work = true;
+            }
+            if !any_app && !did_work && !name_changed { return invalid(); }
+            if right.id == left.id && maxd == 0 && left.id != 403 { return invalid(); }
+        } else if !name_changed {
+            return invalid();
+        }
+    }
+
+    if name_changed {
+        cost += 1;
+        did_work = true;
+    }
+    if !did_work { return invalid(); }
+
+    let rename_only = right.id <= 0 && name_changed;
+    if rename_only {
+        if cost >= 40 { cost = 39; }
+        ln.has_repair_cost = rc_l > 0;
+        ln.repair_cost = rc_l;
+    } else {
+        ln.has_repair_cost = true;
+        ln.repair_cost = rc_l.max(rc_r) * 2 + 1;
+    }
+    ln.display_name = rename.to_string();
+    if out.id == 403 { ln.stored_ench = enchants; }
+    else { ln.ench = enchants; }
+    ln.has_any = !item_nbt_is_empty(&ln);
+    out.nbt = item_nbt_encode(&ln);
+
+    let final_cost = cost.max(1);
+    let too_exp = !is_creative && final_cost >= 40;
+    AnvilResult {
+        valid: true,
+        output: out,
+        level_cost: final_cost,
+        consume_right: consume_r,
+        too_expensive: too_exp,
+    }
+}
+
+// 12% wear chance per anvil use. Returns (new_damage_tier 0..2, broke).
+pub fn anvil_step_damage(damage_tier: i16, rng: &mut u64) -> (i16, bool) {
+    if rng_f32(rng) >= 0.12 { return (damage_tier, false); }
+    if damage_tier >= 2 { (2, true) } else { (damage_tier + 1, false) }
+}
+
+// ============================================================================
+// SECTION 6: CAT 12 — POTIONS (16-BIT), ALL 23 EFFECTS, BEACON
+// ============================================================================
+
+pub const POTION_TIER2_BIT: i16 = 0x20;
+pub const POTION_EXTENDED_BIT: i16 = 0x40;
+pub const POTION_DRINKABLE_BIT: i16 = 0x2000;
+pub const POTION_SPLASH_BIT: i16 = 0x4000;
+
+pub fn brew_step_1to1(potion_dmg: i16, ingredient_id: i16, ingredient_meta: i16) -> Option<i16> {
+    let splash = potion_dmg & POTION_SPLASH_BIT;
+    let ext = potion_dmg & POTION_EXTENDED_BIT;
+    let amp = potion_dmg & POTION_TIER2_BIT;
+    let code = potion_dmg & 0x0F;
+    let is_water = potion_dmg == 0;
+    let is_awkward = potion_dmg == 16;
+
+    // Nether wart -> Awkward from water
+    if ingredient_id == 372 {
+        return if is_water { Some(16) } else { None };
+    }
+    // Gunpowder converts drinkable potion to splash
+    if ingredient_id == 289 {
+        return if (potion_dmg & POTION_DRINKABLE_BIT) != 0 && splash == 0 {
+            Some((potion_dmg & !POTION_DRINKABLE_BIT) | POTION_SPLASH_BIT)
+        } else { None };
+    }
+    // Water base reagents (Awkward/Thick/Mundane/Weakness)
+    if is_water {
+        return match ingredient_id {
+            348 => Some(32),   // Thick potion (glowstone)
+            331 => Some(64),   // Extended mundane (redstone)
+            376 => Some(8200), // Weakness directly from water in 1.8.9
+            353 | 375 | 377 | 378 | 370 | 382 | 414 => Some(8192), // Mundane
+            _ => None,
+        };
+    }
+    // Awkward -> all primary potions
+    if is_awkward {
+        return match ingredient_id {
+            370 => Some(8193), // Ghast tear -> Regen I
+            353 => Some(8194), // Sugar -> Swiftness I
+            378 => Some(8195), // Magma cream -> Fire Resistance
+            375 => Some(8196), // Spider eye -> Poison I
+            382 => Some(8197), // Glistering melon -> Healing I
+            396 => Some(8198), // Golden carrot -> Night Vision
+            376 => Some(8200), // Fermented spider eye -> Weakness
+            377 => Some(8201), // Blaze powder -> Strength I
+            414 => Some(8203), // Rabbit's foot -> Leaping I
+            349 if ingredient_meta == 3 => Some(8205), // Pufferfish -> Water Breathing
+            _ => None,
+        };
+    }
+    // Redstone (extended 0x40)
+    if ingredient_id == 331 && (potion_dmg & (POTION_DRINKABLE_BIT | POTION_SPLASH_BIT)) != 0 {
+        let can_ext = code == 1 || code == 2 || code == 3 || code == 4 || code == 6
+            || code == 8 || code == 9 || code == 10 || code == 11 || code == 13 || code == 14;
+        if can_ext && ext == 0 {
+            let base = (potion_dmg & !POTION_TIER2_BIT) | POTION_EXTENDED_BIT;
+            return Some(base);
+        }
+        return None;
+    }
+    // Glowstone (tier II 0x20)
+    if ingredient_id == 348 && (potion_dmg & (POTION_DRINKABLE_BIT | POTION_SPLASH_BIT)) != 0 {
+        let can_amp = code == 1 || code == 2 || code == 4 || code == 5 || code == 9 || code == 11 || code == 12;
+        if can_amp && amp == 0 {
+            let base = (potion_dmg & !POTION_EXTENDED_BIT) | POTION_TIER2_BIT;
+            return Some(base);
+        }
+        return None;
+    }
+    // Fermented spider eye corruption
+    if ingredient_id == 376 {
+        let prefix = if splash != 0 { POTION_SPLASH_BIT } else { POTION_DRINKABLE_BIT };
+        let new_code: i16 = match code {
+            2 => 10,  // Swiftness -> Slowness
+            11 => 10, // Leaping -> Slowness
+            4 => 12,  // Poison -> Harming
+            5 => 12,  // Healing -> Harming
+            6 => 14,  // Night Vision -> Invisibility
+            9 => 8,   // Strength -> Weakness
+            _ => return None,
+        };
+        let keep_ext = if new_code == 10 || new_code == 8 || new_code == 14 { ext } else { 0 };
+        let keep_amp = if new_code == 12 { amp } else { 0 };
+        return Some(prefix | keep_ext | keep_amp | new_code);
+    }
+    None
+}
+
+#[derive(Drop)]
+pub struct PotionEffectInfo {
+    pub effect_id: u8,
+    pub duration: i32,
+    pub amp: u8,
+    pub is_splash: bool,
+}
+
+pub fn potion_decode_1to1(potion_dmg: i16) -> PotionEffectInfo {
+    let code = potion_dmg & 0x0F;
+    let is_amp = (potion_dmg & POTION_TIER2_BIT) != 0;
+    let is_ext = (potion_dmg & POTION_EXTENDED_BIT) != 0;
+    let is_splash = (potion_dmg & POTION_SPLASH_BIT) != 0;
+    let (id, base, ext, ampd): (u8, i32, i32, i32) = match code {
+        1 => (10, 900, 2400, 450),    // Regeneration
+        2 => (1, 3600, 9600, 1800),   // Speed
+        3 => (12, 3600, 9600, -1),    // Fire Resistance
+        4 => (19, 900, 2400, 432),    // Poison
+        5 => (6, 1, -1, 1),           // Instant Health
+        6 => (16, 3600, 9600, -1),    // Night Vision
+        8 => (18, 1800, 4800, -1),    // Weakness
+        9 => (5, 3600, 9600, 1800),   // Strength
+        10 => (2, 1800, 4800, -1),    // Slowness
+        11 => (8, 3600, 9600, 1800),  // Jump Boost
+        12 => (7, 1, -1, 1),          // Instant Damage
+        13 => (13, 3600, 9600, -1),   // Water Breathing
+        14 => (14, 3600, 9600, -1),   // Invisibility
+        _ => (0, 0, 0, 0),
+    };
+    if id == 0 {
+        return PotionEffectInfo { effect_id: 0, duration: 0, amp: 0, is_splash };
+    }
+    if is_amp && ampd > 0 {
+        PotionEffectInfo { effect_id: id, duration: ampd, amp: 1, is_splash }
+    } else if is_ext && ext > 0 {
+        PotionEffectInfo { effect_id: id, duration: ext, amp: 0, is_splash }
+    } else {
+        PotionEffectInfo { effect_id: id, duration: base, amp: 0, is_splash }
+    }
+}
+
+#[derive(Drop)]
+pub struct StatusEffect {
+    pub id: u8,
+    pub amp: u8,
+    pub duration: i32,
+    pub ambient: bool,
+    pub particles: bool,
+}
+
+pub fn effect_name_1to1(id: u8) -> String {
+    let s = match id {
+        1 => "speed", 2 => "slowness", 3 => "haste", 4 => "mining_fatigue",
+        5 => "strength", 6 => "instant_health", 7 => "instant_damage",
+        8 => "jump_boost", 9 => "nausea", 10 => "regeneration",
+        11 => "resistance", 12 => "fire_resistance", 13 => "water_breathing",
+        14 => "invisibility", 15 => "blindness", 16 => "night_vision",
+        17 => "hunger", 18 => "weakness", 19 => "poison", 20 => "wither",
+        21 => "health_boost", 22 => "absorption", 23 => "saturation",
+        _ => "",
+    };
+    s.to_string()
+}
+
+// Instant effect helper (inverts Healing/Harming on undead!)
+// Returns (hp_delta, food_delta, sat_delta)
+pub fn effect_apply_instant(id: u8, amp: u8, is_undead: bool) -> (f32, i32, f32) {
+    let pow = (1 << (amp.min(10) as i32)) as f32;
+    match id {
+        6 => {
+            let amt = 4.0 * pow;
+            if is_undead { (-amt, 0, 0.0) } else { (amt, 0, 0.0) }
+        }
+        7 => {
+            let amt = 6.0 * pow;
+            if is_undead { (amt, 0, 0.0) } else { (-amt, 0, 0.0) }
+        }
+        23 => {
+            let f = (amp as i32) + 1;
+            (0.0, f, (f * 2) as f32)
+        }
+        _ => (0.0, 0, 0.0),
+    }
+}
+
+#[derive(Drop)]
+pub struct EffectTickOut {
+    pub hp_delta: f32,
+    pub exhaustion_delta: f32,
+    pub poison_dmg: f32,
+    pub wither_dmg: f32,
+    pub expired_ids: Vec<u8>,
+    pub speed_mult: f32,
+    pub haste_lvl: i32,
+    pub fatigue_lvl: i32,
+    pub max_health: f32,
+}
+
+pub fn effect_tick_step(
+    effects: &mut Vec<StatusEffect>,
+    health: f32,
+    max_health: f32,
+) -> EffectTickOut {
+    let mut hp_delta = 0.0f32;
+    let mut exh = 0.0f32;
+    let mut poison = 0.0f32;
+    let mut wither = 0.0f32;
+    let mut expired: Vec<u8> = Vec::new();
+    let mut speed_m = 1.0f32;
+    let mut haste = 0i32;
+    let mut fatigue = 0i32;
+    let mut mh = 20.0f32;
+
+    let mut i = 0usize;
+    while i < effects.len() {
+        let (id, amp, dur) = match effects.get(i) {
+            Some(e) => (e.id, e.amp as i32, e.duration),
+            None => break,
+        };
+        match id {
+            1 => speed_m *= 1.0 + 0.2 * (amp + 1) as f32,
+            2 => speed_m *= (1.0 - 0.15 * (amp + 1) as f32).max(0.0),
+            3 => if amp + 1 > haste { haste = amp + 1; },
+            4 => if amp + 1 > fatigue { fatigue = amp + 1; },
+            10 => {
+                let iv = (50 >> amp.min(6)).max(1);
+                if dur % iv == 0 && health > 0.0 && health < max_health { hp_delta += 1.0; }
+            }
+            17 => exh += 0.005 * (amp + 1) as f32,
+            19 => {
+                let iv = (25 >> amp.min(6)).max(1);
+                if dur % iv == 0 && health > 1.0 { poison += 1.0; } // poison leaves 1 HP
+            }
+            20 => {
+                let iv = (40 >> amp.min(6)).max(1);
+                if dur % iv == 0 && health > 0.0 { wither += 1.0; } // wither can kill
+            }
+            21 => mh = 20.0 + 4.0 * (amp + 1) as f32,
+            _ => {}
+        }
+        if let Some(e) = effects.get_mut(i) { e.duration -= 1; }
+        let done = match effects.get(i) { Some(e) => e.duration <= 0, None => true };
+        if done {
+            expired.push(id);
+            effects.remove(i);
+        } else {
+            i += 1;
+        }
+    }
+    EffectTickOut {
+        hp_delta, exhaustion_delta: exh, poison_dmg: poison, wither_dmg: wither,
+        expired_ids: expired, speed_mult: speed_m, haste_lvl: haste,
+        fatigue_lvl: fatigue, max_health: mh,
+    }
+}
+
+pub fn milk_clear_effects(effects: &mut Vec<StatusEffect>) -> Vec<u8> {
+    let mut ids: Vec<u8> = Vec::new();
+    for e in effects.iter() { ids.push(e.id); }
+    effects.clear();
+    ids
+}
+
+pub fn golden_apple_effects_1to1(meta: i16) -> Vec<(u8, i32, u8)> {
+    if meta == 1 {
+        vec![(10, 600, 4), (11, 6000, 0), (12, 6000, 0), (22, 2400, 0)]
+    } else {
+        vec![(10, 100, 1), (22, 2400, 0)]
+    }
+}
+
+// --- Beacon Engine ---
+pub fn is_beacon_base_block(block_id: u16) -> bool {
+    block_id == 41 || block_id == 42 || block_id == 57 || block_id == 133
+}
+
+pub fn beacon_pyramid_tier(layers_ok: [bool; 4], has_sky_access: bool) -> i32 {
+    if !has_sky_access { return 0; }
+    let mut tier = 0;
+    for ok in layers_ok.iter() {
+        if *ok { tier += 1; } else { break; }
+    }
+    tier
+}
+
+pub fn beacon_validate_effects(tier: i32, primary: i32, secondary: i32) -> bool {
+    if tier <= 0 { return false; }
+    let p_ok = match primary {
+        1 | 3 => tier >= 1,   // Speed, Haste
+        11 | 8 => tier >= 2,  // Resistance, Jump Boost
+        5 => tier >= 3,       // Strength
+        _ => false,
+    };
+    if !p_ok { return false; }
+    if secondary == 0 { return true; }
+    if tier < 4 { return false; }
+    secondary == 10 || secondary == primary // Regeneration or Tier II primary
+}
+
+#[derive(Drop)]
+pub struct BeaconAura {
+    pub active: bool,
+    pub range_blocks: f64,
+    pub duration_ticks: i32,
+    pub primary_id: u8,
+    pub primary_amp: u8,
+    pub secondary_id: u8,
+    pub secondary_amp: u8,
+}
+
+pub fn beacon_effect_params(tier: i32, primary: i32, secondary: i32) -> BeaconAura {
+    if !beacon_validate_effects(tier, primary, secondary) {
+        return BeaconAura {
+            active: false, range_blocks: 0.0, duration_ticks: 0,
+            primary_id: 0, primary_amp: 0, secondary_id: 0, secondary_amp: 0,
+        };
+    }
+    let upgrade = tier >= 4 && secondary == primary;
+    let sec_id = if tier >= 4 && secondary == 10 { 10u8 } else { 0u8 };
+    BeaconAura {
+        active: true,
+        range_blocks: (10 * tier + 10) as f64,
+        duration_ticks: (9 + 2 * tier) * 20,
+        primary_id: primary as u8,
+        primary_amp: if upgrade { 1 } else { 0 },
+        secondary_id: sec_id,
+        secondary_amp: 0,
+    }
+}
+
+// ============================================================================
+// SECTION 7: CAT 18 & 19 — COMBAT, ARMOR, BOW, FISHING, SURVIVAL, XP, BED, STATS
+// ============================================================================
+
+pub fn weapon_base_dmg_1to1(item_id: i16) -> f32 {
+    match item_id {
+        268 => 5.0, // wood sword (1 base + 4)
+        272 => 6.0, // stone sword (1 + 5)
+        267 => 7.0, // iron sword (1 + 6)
+        283 => 5.0, // gold sword (1 + 4)
+        276 => 8.0, // diamond sword (1 + 7)
+        271 | 286 => 4.0, // wood/gold axe (1 + 3)
+        275 => 5.0,       // stone axe (1 + 4)
+        258 => 6.0,       // iron axe (1 + 5)
+        279 => 7.0,       // diamond axe (1 + 6)
+        270 | 285 => 3.0, // wood/gold pick
+        274 => 4.0, 257 => 5.0, 278 => 6.0,
+        269 | 284 => 2.0, // wood/gold shovel
+        273 => 3.0, 256 => 4.0, 277 => 5.0,
+        _ => 1.0,
+    }
+}
+
+pub fn armor_points_1to1(item_id: i16) -> i32 {
+    match item_id {
+        298 => 1, 299 => 3, 300 => 2, 301 => 1, // leather
+        302 => 2, 303 => 5, 304 => 4, 305 => 1, // chain
+        314 => 2, 315 => 5, 316 => 3, 317 => 1, // gold
+        306 => 2, 307 => 6, 308 => 5, 309 => 2, // iron
+        310 => 3, 311 => 8, 312 => 6, 313 => 3, // diamond
+        _ => 0,
+    }
+}
+
+pub fn armor_total_points(armor: &[ItemSlot]) -> i32 {
+    let mut sum = 0;
+    for s in armor.iter() { sum += armor_points_1to1(s.id); }
+    sum.clamp(0, 20)
+}
+
+pub fn armor_reduction_1to1(points: i32) -> f32 {
+    1.0 - (points.clamp(0, 20) as f32) * 0.04
+}
+
+pub fn armor_durability_wear(raw_dmg: f32) -> i32 {
+    if raw_dmg <= 0.0 { 0 } else { ((raw_dmg / 4.0) as i32).max(1) }
+}
+
+pub fn combat_is_crit(
+    fall_dist: f32,
+    on_ground: bool,
+    in_water: bool,
+    on_ladder: bool,
+    blinded: bool,
+    riding: bool,
+) -> bool {
+    fall_dist > 0.0 && !on_ground && !in_water && !on_ladder && !blinded && !riding
+}
+
+#[derive(Drop)]
+pub struct CombatHitResult {
+    pub applied: bool,
+    pub final_hp_dmg: f32,
+    pub absorbed_dmg: f32,
+    pub is_crit: bool,
+    pub blocked: bool,
+    pub knockback_force: f64,
+    pub armor_wear: i32,
+}
+
+pub fn combat_melee_calc(
+    base_dmg: f32,
+    ench_bonus: f32,
+    strength_lvl: i32,
+    weakness_lvl: i32,
+    is_crit: bool,
+    defender_blocking: bool,
+    armor_pts: i32,
+    epf_total: i32,
+    resistance_lvl: i32,
+    absorption: f32,
+    hurt_invul_ticks: i32,
+    attacker_sprinting: bool,
+    knockback_lvl: i32,
+    rng: &mut u64,
+) -> CombatHitResult {
+    if hurt_invul_ticks > 10 {
+        return CombatHitResult {
+            applied: false, final_hp_dmg: 0.0, absorbed_dmg: 0.0,
+            is_crit: false, blocked: false, knockback_force: 0.0, armor_wear: 0,
+        };
+    }
+    let mut dmg = base_dmg;
+    if strength_lvl > 0 { dmg *= 1.0 + 1.3 * strength_lvl as f32; }
+    if weakness_lvl > 0 { dmg = (dmg - 0.5 * weakness_lvl as f32).max(0.0); }
+    if is_crit { dmg *= 1.5; }
+    dmg += ench_bonus;
+    if defender_blocking && dmg > 0.0 {
+        dmg = (1.0 + dmg) * 0.5;
+    }
+    let wear = armor_durability_wear(dmg);
+    dmg *= armor_reduction_1to1(armor_pts);
+    dmg *= ench_epf_reduction(epf_total, rng);
+    if resistance_lvl > 0 {
+        dmg *= (1.0 - 0.2 * resistance_lvl as f32).max(0.0);
+    }
+    let absorbed = dmg.min(absorption.max(0.0));
+    let hp_dmg = (dmg - absorbed).max(0.0);
+    let mut kb = 0.4 + knockback_lvl.max(0) as f64 * 0.5;
+    if attacker_sprinting { kb += 0.5; }
+    CombatHitResult {
+        applied: true,
+        final_hp_dmg: hp_dmg,
+        absorbed_dmg: absorbed,
+        is_crit,
+        blocked: defender_blocking,
+        knockback_force: kb,
+        armor_wear: wear,
+    }
+}
+
+#[derive(Drop)]
+pub struct BowShotResult {
+    pub power: f32,
+    pub speed: f32,
+    pub is_crit: bool,
+    pub damage: f32,
+    pub punch: i32,
+    pub flame: bool,
+}
+
+pub fn bow_charge_calc(charge_ticks: i32, power_lvl: i32, punch_lvl: i32, flame_lvl: i32) -> BowShotResult {
+    let f = (charge_ticks.max(0) as f32) / 20.0;
+    let p = ((f * f + f * 2.0) / 3.0).clamp(0.1, 1.0);
+    let is_crit = p >= 1.0;
+    let speed = 3.0 * p;
+    let mut dmg = speed * 2.0;
+    if is_crit { dmg += 2.0; }
+    if power_lvl > 0 { dmg += 0.5 * (power_lvl as f32) + 0.5; }
+    BowShotResult {
+        power: p, speed, is_crit, damage: dmg,
+        punch: punch_lvl.max(0), flame: flame_lvl > 0,
+    }
+}
+
+// --- Fishing (1.8.9) ---
+pub fn fishing_wait_ticks(lure_lvl: i32, rng: &mut u64) -> i32 {
+    let base = 100 + rng_below(rng, 801);
+    (base - lure_lvl.clamp(0, 3) * 100).max(20)
+}
+
+#[derive(Drop)]
+pub struct FishingCatch {
+    pub category: i32, // 0=fish, 1=treasure, 2=junk
+    pub item: ItemSlot,
+    pub xp: i32,
+}
+
+pub fn fishing_catch_1to1(luck_lvl: i32, rng: &mut u64) -> FishingCatch {
+    let l = luck_lvl.clamp(0, 3) as f32;
+    let p_junk = (0.10 - 0.025 * l).max(0.0);
+    let p_treas = (0.05 + 0.02 * l).max(0.0);
+    let roll = rng_f32(rng);
+    let xp = 1 + rng_below(rng, 6);
+    if roll < p_junk {
+        let j = rng_below(rng, 100);
+        let item = if j < 17 { ItemSlot { id: 281, count: 1, damage: 0, nbt: Vec::new() } }
+            else if j < 34 { ItemSlot { id: 301, count: 1, damage: rng_below(rng, 58) as i16, nbt: Vec::new() } }
+            else if j < 44 { ItemSlot { id: 334, count: 1, damage: 0, nbt: Vec::new() } }
+            else if j < 54 { ItemSlot { id: 280, count: 1, damage: 0, nbt: Vec::new() } }
+            else if j < 64 { ItemSlot { id: 287, count: 1, damage: 0, nbt: Vec::new() } }
+            else if j < 74 { ItemSlot { id: 367, count: 1, damage: 0, nbt: Vec::new() } }
+            else if j < 84 { ItemSlot { id: 351, count: 10, damage: 0, nbt: Vec::new() } }
+            else if j < 92 { ItemSlot { id: 352, count: 1, damage: 0, nbt: Vec::new() } }
+            else { ItemSlot { id: 374, count: 1, damage: 0, nbt: Vec::new() } };
+        FishingCatch { category: 2, item, xp }
+    } else if roll < p_junk + p_treas {
+        let t = rng_below(rng, 6);
+        let item = match t {
+            0 => ItemSlot { id: 261, count: 1, damage: rng_below(rng, 96) as i16, nbt: Vec::new() }, // bow
+            1 => ItemSlot { id: 403, count: 1, damage: 0, nbt: Vec::new() }, // enchanted book
+            2 => ItemSlot { id: 346, count: 1, damage: rng_below(rng, 16) as i16, nbt: Vec::new() }, // fishing rod
+            3 => ItemSlot { id: 421, count: 1, damage: 0, nbt: Vec::new() }, // name tag
+            4 => ItemSlot { id: 329, count: 1, damage: 0, nbt: Vec::new() }, // saddle
+            _ => ItemSlot { id: 111, count: 1, damage: 0, nbt: Vec::new() }, // lily pad
+        };
+        FishingCatch { category: 1, item, xp }
+    } else {
+        let f = rng_below(rng, 100);
+        let meta: i16 = if f < 60 { 0 } else if f < 85 { 1 } else if f < 87 { 2 } else { 3 };
+        FishingCatch {
+            category: 0,
+            item: ItemSlot { id: 349, count: 1, damage: meta, nbt: Vec::new() },
+            xp,
+        }
+    }
+}
+
+// --- Survival: Exhaustion / Hunger / Regen / Starvation ---
+// source: 0=sprint(per m), 1=jump, 2=sprint_jump, 3=swim(per m), 4=attack, 5=hurt, 6=mine, 7=regen
+pub fn exhaustion_amount_1to1(source: i32) -> f32 {
+    match source {
+        0 => 0.1,
+        1 => 0.2,
+        2 => 0.8,
+        3 => 0.015,
+        4 => 0.3,
+        5 => 0.3,
+        6 => 0.025,
+        7 => 3.0,
+        _ => 0.0,
+    }
+}
+
+#[derive(Drop)]
+pub struct SurvivalTickOut {
+    pub food: i32,
+    pub saturation: f32,
+    pub exhaustion: f32,
+    pub health: f32,
+    pub timer: i32,
+    pub can_sprint: bool,
+}
+
+pub fn survival_food_tick(
+    mut food: i32,
+    mut saturation: f32,
+    mut exhaustion: f32,
+    mut health: f32,
+    max_health: f32,
+    mut timer: i32,
+    difficulty: i32,
+) -> SurvivalTickOut {
+    if difficulty == 0 {
+        // Peaceful: food & health regenerate
+        food = 20;
+        saturation = 5.0;
+        exhaustion = 0.0;
+    } else {
+        while exhaustion >= 4.0 {
+            exhaustion -= 4.0;
+            if saturation > 0.0 {
+                saturation = (saturation - 1.0).max(0.0);
+            } else {
+                food = (food - 1).max(0);
+            }
+        }
+    }
+    if food >= 18 && health > 0.0 && health < max_health {
+        timer += 1;
+        if timer >= 80 {
+            health = (health + 1.0).min(max_health);
+            exhaustion += 3.0;
+            timer = 0;
+        }
+    } else if food <= 0 {
+        timer += 1;
+        if timer >= 80 {
+            let floor_hp = match difficulty { 1 => 10.0, 2 => 1.0, _ => 0.0 };
+            if health > floor_hp {
+                health = (health - 1.0).max(floor_hp);
+            }
+            timer = 0;
+        }
+    } else {
+        timer = 0;
+    }
+    SurvivalTickOut {
+        food, saturation, exhaustion, health, timer,
+        can_sprint: food > 6 || difficulty == 0,
+    }
+}
+
+// --- XP & Experience Orbs (0x11) ---
+pub fn xp_to_next_level_1to1(level: i32) -> i32 {
+    let l = level.clamp(0, 10000);
+    if l <= 15 { 2 * l + 7 }
+    else if l <= 30 { 5 * l - 38 }
+    else { 9 * l - 158 }
+}
+
+pub fn xp_total_for_level_1to1(level: i32) -> i32 {
+    let l = level.clamp(0, 10000) as i64;
+    let t = if l <= 16 { l * l + 6 * l }
+        else if l <= 31 { (5 * l * l - 81 * l + 720) / 2 }
+        else { (9 * l * l - 325 * l + 4440) / 2 };
+    t.clamp(0, 2000000000) as i32
+}
+
+pub fn xp_add_points_1to1(level: &mut i32, progress: &mut f32, total: &mut i32, points: i32) {
+    if points <= 0 { return; }
+    *total = total.saturating_add(points).clamp(0, 2000000000);
+    let mut rem = points as f32 + *progress * xp_to_next_level_1to1(*level) as f32;
+    loop {
+        let need = xp_to_next_level_1to1(*level) as f32;
+        if rem < need {
+            *progress = (rem / need).clamp(0.0, 0.999999);
+            break;
+        }
+        rem -= need;
+        *level = (*level + 1).clamp(0, 10000);
+        if *level >= 10000 { *progress = 0.0; break; }
+    }
+}
+
+pub fn xp_orb_split(mut total: i32) -> Vec<i16> {
+    let sizes: [i32; 11] = [2477, 1237, 617, 307, 149, 73, 37, 17, 7, 3, 1];
+    let mut out: Vec<i16> = Vec::new();
+    while total > 0 && out.len() < 64 {
+        let mut picked = 1;
+        for s in sizes.iter() {
+            if total >= *s { picked = *s; break; }
+        }
+        out.push(picked as i16);
+        total -= picked;
+    }
+    out
+}
+
+pub fn xp_orb_spawn_payload(eid: i32, x: f64, y: f64, z: f64, value: i16) -> Vec<u8> {
+    let mut p: Vec<u8> = Vec::new();
+    write_varint_b(&mut p, eid as u32);
+    p.extend_from_slice(&((x * 32.0) as i32).to_be_bytes());
+    p.extend_from_slice(&((y * 32.0) as i32).to_be_bytes());
+    p.extend_from_slice(&((z * 32.0) as i32).to_be_bytes());
+    p.extend_from_slice(&value.to_be_bytes());
+    p
+}
+
+// --- Bed Sleep (0x0A) ---
+// Returns 0=OK, 1=not Overworld, 2=not night/thunder, 3=too far (>3), 4=monsters nearby
+pub fn bed_can_sleep(world_time: i64, is_thunder: bool, dim: i32, monster_in_box: bool, dist_sq: f64) -> i32 {
+    if dim != 0 { return 1; }
+    let tod = ((world_time % 24000) + 24000) % 24000;
+    let is_night = tod >= 12541 && tod <= 23458;
+    if !is_night && !is_thunder { return 2; }
+    if dist_sq > 9.0 { return 3; }
+    if monster_in_box { return 4; }
+    0
+}
+
+pub fn use_bed_payload(eid: i32, x: i32, y: i32, z: i32) -> Vec<u8> {
+    let mut p: Vec<u8> = Vec::new();
+    write_varint_b(&mut p, eid as u32);
+    write_position_b(&mut p, x, y, z);
+    p
+}
+
+pub fn skip_night_time(world_time: i64) -> i64 {
+    let day = (world_time / 24000) + 1;
+    day * 24000
+}
+
+// --- Game Modes: Adventure / Spectator / Hardcore ---
+pub fn adventure_can_destroy(nbt: &ItemNbt, block_name: &str) -> bool {
+    for b in nbt.can_destroy.iter() {
+        if b == block_name || b == &format!("minecraft:{}", block_name) { return true; }
+    }
+    false
+}
+
+pub fn adventure_can_place_on(nbt: &ItemNbt, block_name: &str) -> bool {
+    for b in nbt.can_place_on.iter() {
+        if b == block_name || b == &format!("minecraft:{}", block_name) { return true; }
+    }
+    false
+}
+
+// action: 0=attack, 1=break_block, 2=place_block, 3=pickup, 4=open_container_readonly, 5=teleport
+pub fn spectator_rules_1to1(action: i32) -> bool {
+    action == 4 || action == 5
+}
+
+pub fn hardcore_on_death(hardcore: bool) -> i32 {
+    if hardcore { 3 } else { 0 }
+}
+
+// --- Death Messages & Combat Event (0x42) ---
+// cause: "mob", "player", "arrow", "fall", "drown", "lava", "fire", "starve", "void", "explosion", "magic", "wither", "cactus", "anvil", "generic"
+pub fn death_message_1to1(victim: &str, killer: &str, weapon_name: &str, cause: &str) -> String {
+    match cause {
+        "player" => {
+            if weapon_name.is_empty() { format!("{} was slain by {}", victim, killer) }
+            else { format!("{} was slain by {} using {}", victim, killer, weapon_name) }
+        }
+        "mob" => format!("{} was slain by {}", victim, killer),
+        "arrow" => format!("{} was shot by {}", victim, killer),
+        "fall" => format!("{} hit the ground too hard", victim),
+        "drown" => format!("{} drowned", victim),
+        "lava" => format!("{} tried to swim in lava", victim),
+        "fire" => format!("{} went up in flames", victim),
+        "starve" => format!("{} starved to death", victim),
+        "void" => format!("{} fell out of the world", victim),
+        "explosion" => format!("{} blew up", victim),
+        "magic" => format!("{} was killed by magic", victim),
+        "wither" => format!("{} withered away", victim),
+        "cactus" => format!("{} was pricked to death", victim),
+        "anvil" => format!("{} was squashed by a falling anvil", victim),
+        _ => format!("{} died", victim),
+    }
+}
+
+// event: 0=enter_combat, 1=end_combat, 2=entity_dead
+pub fn combat_event_payload(event: u8, duration_or_pid: i32, eid: i32, msg: &str) -> Vec<u8> {
+    let mut p: Vec<u8> = Vec::new();
+    write_varint_b(&mut p, event as u32);
+    if event == 1 {
+        write_varint_b(&mut p, duration_or_pid.max(0) as u32);
+        p.extend_from_slice(&eid.to_be_bytes());
+    } else if event == 2 {
+        write_varint_b(&mut p, duration_or_pid.max(0) as u32);
+        p.extend_from_slice(&eid.to_be_bytes());
+        write_string_b(&mut p, msg);
+    }
+    p
+}
+
+// --- Achievements & Statistics (0x37) ---
+#[derive(Drop)]
+pub struct StatEntry {
+    pub name: String,
+    pub value: i32,
+}
+
+pub fn stat_inc(stats: &mut Vec<StatEntry>, name: &str, delta: i32) {
+    if delta == 0 { return; }
+    for e in stats.iter_mut() {
+        if e.name == name {
+            e.value = e.value.saturating_add(delta);
+            return;
+        }
+    }
+    stats.push(StatEntry { name: name.to_string(), value: delta });
+}
+
+pub fn stat_get(stats: &[StatEntry], name: &str) -> i32 {
+    for e in stats.iter() {
+        if e.name == name { return e.value; }
+    }
+    0
+}
+
+pub fn achievement_parent_1to1(ach_id: &str) -> String {
+    let p = match ach_id {
+        "achievement.openInventory" => "",
+        "achievement.mineWood" => "achievement.openInventory",
+        "achievement.buildWorkBench" => "achievement.mineWood",
+        "achievement.buildPickaxe" => "achievement.buildWorkBench",
+        "achievement.buildFurnace" => "achievement.buildPickaxe",
+        "achievement.acquireIron" => "achievement.buildFurnace",
+        "achievement.buildHoe" => "achievement.buildWorkBench",
+        "achievement.makeBread" => "achievement.buildHoe",
+        "achievement.bakeCake" => "achievement.buildHoe",
+        "achievement.buildBetterPickaxe" => "achievement.buildPickaxe",
+        "achievement.cookFish" => "achievement.buildFurnace",
+        "achievement.onARail" => "achievement.acquireIron",
+        "achievement.buildSword" => "achievement.buildWorkBench",
+        "achievement.killEnemy" => "achievement.buildSword",
+        "achievement.killCow" => "achievement.buildSword",
+        "achievement.flyPig" => "achievement.killCow",
+        "achievement.snipeSkeleton" => "achievement.killEnemy",
+        "achievement.diamonds" => "achievement.acquireIron",
+        "achievement.portal" => "achievement.diamonds",
+        "achievement.ghast" => "achievement.portal",
+        "achievement.blazeRod" => "achievement.portal",
+        "achievement.potion" => "achievement.blazeRod",
+        "achievement.theEnd" => "achievement.blazeRod",
+        "achievement.theEnd2" => "achievement.theEnd",
+        "achievement.enchantments" => "achievement.diamonds",
+        "achievement.overkill" => "achievement.enchantments",
+        "achievement.bookcase" => "achievement.enchantments",
+        "achievement.breedCow" => "achievement.killCow",
+        "achievement.spawnWither" => "achievement.theEnd2",
+        "achievement.killWither" => "achievement.spawnWither",
+        "achievement.fullBeacon" => "achievement.killWither",
+        "achievement.exploreAllBiomes" => "achievement.theEnd",
+        "achievement.diamondsToYou" => "achievement.diamonds",
+        "achievement.overpowered" => "achievement.buildBetterPickaxe",
+        _ => "INVALID",
+    };
+    p.to_string()
+}
+
+pub fn achievement_can_grant(earned: &[String], ach_id: &str) -> bool {
+    for e in earned.iter() { if e == ach_id { return false; } }
+    let parent = achievement_parent_1to1(ach_id);
+    if parent == "INVALID" { return false; }
+    if parent.is_empty() { return true; }
+    for e in earned.iter() { if e == &parent { return true; } }
+    false
+}
+
+pub fn statistics_packet_payload(stats: &[StatEntry]) -> Vec<u8> {
+    let mut p: Vec<u8> = Vec::new();
+    write_varint_b(&mut p, stats.len() as u32);
+    for e in stats.iter() {
+        write_string_b(&mut p, &e.name);
+        write_varint_b(&mut p, e.value.max(0) as u32);
+    }
+    p
+}
