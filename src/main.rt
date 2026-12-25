@@ -1544,20 +1544,16 @@ struct Shared {
     mob_fire: HashMap<i32, i32>,
     proj_ench: HashMap<i32, (i32, i32, i32, i32)>,
     view_distance: i32,
-    // v27 server.properties vanilla 1.8.9 complet
-    allow_flight: bool,
-    spawn_protection: i32,
-    max_build_height: i32,
+    // v27 server.properties : seules les cles cablees au runtime
+    // sont stockees (les autres sont ignorees, voir PR-SUMMARY.md).
     spawn_monsters: bool,
-    spawn_npcs: bool,
     allow_nether: bool,
-    generate_structures: bool,
     enable_command_block: bool,
-    network_compression_threshold: i32,
-    op_permission_level: i32,
-    level_name: String,
-    force_gamemode: bool,
-    player_idle_timeout: i32,
+    // Priorite config : true si la cle etait presente (et valide
+    // pour gamemode) dans server.properties ; load_state() ne doit
+    // alors pas l'ecraser avec l'etat persiste (AWL/DGM).
+    props_has_white_list: bool,
+    props_has_gamemode: bool,
     tps: v24_entities_proto::TpsTracker,
     // --- v26 live world/entities state ---
     signs: HashMap<(i32, i32, i32, i32), Vec<String>>,
@@ -6219,7 +6215,7 @@ fn load_state(world: &World) {
         } else if kind == "B" {
             if let Some(nm) = parts.get(1) { g.bans.push(nm.to_string()); }
         } else if kind == "WL" {
-            g.whitelist_on = true;
+            if !g.props_has_white_list { g.whitelist_on = true; }
         } else if kind == "PERM" {
             if let (Some(nm), Some(node)) = (parts.get(1), parts.get(2)) {
                 let v = g.perms.entry(nm.to_string()).or_insert_with(|| Vec::new());
@@ -9107,7 +9103,11 @@ fn world_tick(world: World, queue: LogQueue) {
         if counter % 20 == 0 {
             let cmds: Vec<String> = {
                 let g = world.lock();
-                g.cmdblocks.values().cloned().collect()
+                if g.enable_command_block {
+                    g.cmdblocks.values().cloned().collect()
+                } else {
+                    Vec::new()
+                }
             };
             for c in cmds.iter() {
                 if let Some(text) = c.strip_prefix("say ") {
@@ -9117,13 +9117,13 @@ fn world_tick(world: World, queue: LogQueue) {
         }
         // Temps + meteo + spawn nocturne + four + autosave
         if counter % 20 == 0 {
-            let (time, weather, dirty, player_pos) = {
+            let (time, weather, dirty, player_pos, spawn_monsters) = {
                 let g = world.lock();
                 let pos = match g.players.get(0) {
                     Some(p) => Some((p.x, p.y, p.z, p.dim)),
                     None => None,
                 };
-                (g.time, g.weather, g.dirty, pos)
+                (g.time, g.weather, g.dirty, pos, g.spawn_monsters)
             };
             let mut payload = Vec::new();
             payload.extend_from_slice(&time.to_be_bytes());
@@ -9132,7 +9132,7 @@ fn world_tick(world: World, queue: LogQueue) {
             let day_time = time % 24000;
             if day_time > 13000 && day_time < 23000 {
                 if let Some((px, py, pz, pdim)) = player_pos {
-                    if pdim == 0 && gamerule_bool(&world, "doMobSpawning", true) && hash2i(counter as i32, 7, 811) % 6 == 0 {
+                    if pdim == 0 && spawn_monsters && gamerule_bool(&world, "doMobSpawning", true) && hash2i(counter as i32, 7, 811) % 6 == 0 {
                         let kinds: [i32; 4] = [54, 51, 52, 50];
                         let kind = match kinds.get((counter % 4) as usize) { Some(v) => *v, None => 54 };
                         // v13: cap hostile vanilla 70/joueur + conditions
@@ -10188,8 +10188,8 @@ fn admin_load_line(g: &mut Shared, line: &str) -> bool {
             }
             true
         }
-        "AWL" => { g.whitelist_on = num(1) != 0; true }
-        "WL" => { g.whitelist_on = true; true }
+        "AWL" => { if !g.props_has_white_list { g.whitelist_on = num(1) != 0; } true }
+        "WL" => { if !g.props_has_white_list { g.whitelist_on = true; } true }
         "AB" | "B" => {
             if !arg(1).is_empty() && !admin_contains_ci(&g.bans, &arg(1)) {
                 g.bans.push(arg(1));
@@ -10280,7 +10280,7 @@ fn admin_load_line(g: &mut Shared, line: &str) -> bool {
             g.cmd_meta.insert(key, (num(5) != 0, String::new(), 0));
             true
         }
-        "DGM" => { g.default_gamemode = (num(1) as i32).clamp(0, 3); true }
+        "DGM" => { if !g.props_has_gamemode { g.default_gamemode = (num(1) as i32).clamp(0, 3); } true }
         "TRIG" => {
             if !arg(1).is_empty() && !arg(2).is_empty() {
                 g.trigger_enabled.insert((arg(1), arg(2)));
@@ -11396,6 +11396,11 @@ fn admin_cmdblock_execute(world: &World, dim: i32, x: i32, y: i32,
     z: i32) {
     let (command, track) = {
         let mut g = world.lock();
+        // server.properties enable-command-block (defaut vanilla
+        // false) : aucun bloc de commande ne s'execute si desactive.
+        if !g.enable_command_block {
+            return;
+        }
         if g.cmd_depth >= 8 {
             return;
         }
@@ -24047,7 +24052,10 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                     let feet2 = block_at_dim(&world, pdim, px as i32, py as i32 + 1, pz as i32);
                     let in_portal = if feet >> 4 == 90 { Some(feet & 15) } else if feet2 >> 4 == 90 { Some(feet2 & 15) } else { None };
                     if let Some(src_meta) = in_portal {
-                        if pdim != 1 && portal_cool == 0 {
+                        // server.properties allow-nether=false : le
+                        // portail du Nether est inerte (aucun voyage).
+                        let allow_nether = { let g = world.lock(); g.allow_nether };
+                        if pdim != 1 && portal_cool == 0 && allow_nether {
                             portal_charge += 1;
                             let need = if gamemode == 1 { 1 } else { V20_PORTAL_CHARGE };
                             if portal_charge >= need {
@@ -27064,6 +27072,12 @@ fn base64_encode(data: &Vec<u8>) -> String {
 // v16 server.properties : server-port, motd, max-players, level-seed,
 // online-mode (avertissement seulement, auth Mojang absente), favicon
 // server-icon.png (64 Ko max) encode base64 pour le statut.
+fn config_bool(value: &str) -> bool {
+    // Semantique vanilla (Boolean.parseBoolean) : seul "true",
+    // insensible a la casse, donne true ; tout le reste est false.
+    value.to_lowercase() == "true"
+}
+
 #[unconfined]
 fn load_server_properties(world: &World) -> Option<u16> {
     let mut port: Option<u16> = None;
@@ -27101,15 +27115,15 @@ fn load_server_properties(world: &World) -> Option<u16> {
                 }
                 "resource-pack" => { g.resource_pack_url = value.to_string(); }
                 "resource-pack-sha1" => { g.resource_pack_hash = value.to_string(); }
-                "pvp" => { g.pvp_on = value != "false"; }
-                "hardcore" => { g.hardcore = value == "true"; }
+                "pvp" => { g.pvp_on = config_bool(value); }
+                "hardcore" => { g.hardcore = config_bool(value); }
                 "view-distance" => {
                     if let Ok(vd) = value.parse::<i32>() {
                         g.view_distance = v24_world::clamp_view_distance(vd);
                     }
                 }
                 "online-mode" => {
-                    if value == "true" {
+                    if config_bool(value) {
                         eprintln!("[config] online-mode=true demande mais auth Mojang absente : serveur offline, ne pas exposer sans whitelist");
                     }
                 }
@@ -27119,57 +27133,53 @@ fn load_server_properties(world: &World) -> Option<u16> {
                         eprintln!("[config] sidecar auth-proxy configure sur {}:{} (loopback uniquement)", ap_cfg.host, ap_cfg.port);
                     }
                 }
-                // v27 server.properties vanilla 1.8.9 complet
+                // v27 server.properties : cles cablees au runtime.
+                // Cles vanilla NON implementees (ignorees, aucun champ
+                // mort) : allow-flight, spawn-protection,
+                // max-build-height, spawn-npcs, generate-structures,
+                // network-compression-threshold, op-permission-level,
+                // level-name, force-gamemode, player-idle-timeout.
+                // Voir PR-SUMMARY.md.
                 "gamemode" => {
-                    if let Ok(n) = value.parse::<i32>() {
-                        g.default_gamemode = n.clamp(0, 3);
+                    // Noms vanilla (survival/creative/adventure/
+                    // spectator) et entiers, via parse_gamemode.
+                    match parse_gamemode(&value.to_lowercase()) {
+                        Some(m) => {
+                            g.default_gamemode = m as i32;
+                            g.props_has_gamemode = true;
+                        }
+                        None => {
+                            eprintln!("[config] gamemode invalide ignore: {}", value);
+                        }
                     }
                 }
                 "difficulty" => {
-                    // vanilla 1.8.9 accepte 0-3 ou peaceful/easy/normal/hard
+                    // vanilla 1.8.9 accepte 0-3 ou peaceful/easy/normal/hard.
+                    // Valeur invalide : on preserve la difficulte courante.
                     let d = match value.to_lowercase().as_str() {
-                        "peaceful" => 0,
-                        "easy" => 1,
-                        "normal" => 2,
-                        "hard" => 3,
-                        _ => value.parse::<i32>().unwrap_or(1).clamp(0, 3),
+                        "peaceful" => Some(0),
+                        "easy" => Some(1),
+                        "normal" => Some(2),
+                        "hard" => Some(3),
+                        _ => match value.parse::<i32>() {
+                            Ok(n) => Some(n.clamp(0, 3)),
+                            Err(_) => None,
+                        },
                     };
-                    g.difficulty = d;
-                }
-                "white-list" => { g.whitelist_on = value == "true"; }
-                "allow-flight" => { g.allow_flight = value == "true"; }
-                "spawn-protection" => {
-                    if let Ok(n) = value.parse::<i32>() {
-                        g.spawn_protection = n.max(0);
+                    match d {
+                        Some(d) => { g.difficulty = d; }
+                        None => {
+                            eprintln!("[config] difficulty invalide ignoree: {}", value);
+                        }
                     }
                 }
-                "max-build-height" => {
-                    if let Ok(n) = value.parse::<i32>() {
-                        g.max_build_height = n.clamp(1, 256);
-                    }
+                "white-list" => {
+                    g.whitelist_on = config_bool(value);
+                    g.props_has_white_list = true;
                 }
-                "spawn-monsters" => { g.spawn_monsters = value != "false"; }
-                "spawn-npcs" => { g.spawn_npcs = value != "false"; }
-                "allow-nether" => { g.allow_nether = value != "false"; }
-                "generate-structures" => { g.generate_structures = value != "false"; }
-                "enable-command-block" => { g.enable_command_block = value == "true"; }
-                "network-compression-threshold" => {
-                    if let Ok(n) = value.parse::<i32>() {
-                        g.network_compression_threshold = n.clamp(-1, 1048576);
-                    }
-                }
-                "op-permission-level" => {
-                    if let Ok(n) = value.parse::<i32>() {
-                        g.op_permission_level = n.clamp(1, 4);
-                    }
-                }
-                "level-name" => { g.level_name = value.to_string(); }
-                "force-gamemode" => { g.force_gamemode = value == "true"; }
-                "player-idle-timeout" => {
-                    if let Ok(n) = value.parse::<i32>() {
-                        g.player_idle_timeout = n.max(0);
-                    }
-                }
+                "spawn-monsters" => { g.spawn_monsters = config_bool(value); }
+                "allow-nether" => { g.allow_nether = config_bool(value); }
+                "enable-command-block" => { g.enable_command_block = config_bool(value); }
                 _ => {}
             }
         }
@@ -27181,6 +27191,24 @@ fn load_server_properties(world: &World) -> Option<u16> {
         }
     }
     port
+}
+
+#[unconfined]
+fn load_whitelist_file(world: &World) {
+    // whitelist.txt (un pseudo par ligne, # = commentaire) fusionne
+    // dans la whitelist au boot, sans doublon (insensible a la casse).
+    // Ne change pas whitelist_on : seul white-list de
+    // server.properties (ou l'etat persiste a defaut) l'active.
+    if let Ok(text) = std::fs::read_to_string("whitelist.txt") {
+        let mut g = world.lock();
+        for line in text.lines() {
+            let name = line.trim();
+            if name.is_empty() || name.starts_with('#') { continue; }
+            if !admin_contains_ci(&g.whitelist, name) {
+                g.whitelist.push(name.to_string());
+            }
+        }
+    }
 }
 
 fn main() {
@@ -27257,20 +27285,12 @@ fn main() {
         banned_ips: Vec::new(), ban_ip_reasons: HashMap::new(),
         mob_fire: HashMap::new(), proj_ench: HashMap::new(),
         view_distance: 2,
-        // v27 server.properties vanilla 1.8.9 defaults
-        allow_flight: false,
-        spawn_protection: 16,
-        max_build_height: 256,
+        // v27 server.properties : defauts vanilla 1.8.9 des cles cablees
         spawn_monsters: true,
-        spawn_npcs: true,
         allow_nether: true,
-        generate_structures: true,
         enable_command_block: false,
-        network_compression_threshold: 256,
-        op_permission_level: 4,
-        level_name: "world".to_string(),
-        force_gamemode: false,
-        player_idle_timeout: 0,
+        props_has_white_list: false,
+        props_has_gamemode: false,
         tps: v24_entities_proto::tps_tracker_new(),
         signs: HashMap::new(),
         redstone_burnout: v25_world_bridge::redstone_burnout_new(),
@@ -27305,6 +27325,7 @@ fn main() {
     };
     println!("AURA-Rattle v26 ecoute sur 0.0.0.0:{} (protocole 47, offline, compression maison, seed {})", port, world_seed());
     load_state(&world);
+    load_whitelist_file(&world);
     let _ = load_plugins(&world);
     {
         let mtimes = v26_scan_plugin_mtimes("plugins");
