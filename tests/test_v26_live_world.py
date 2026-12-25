@@ -130,9 +130,10 @@ def free_port():
 
 
 class IsolatedServer:
-    def __init__(self, properties=None):
+    def __init__(self, properties=None, ops=None):
         self.port = free_port()
         self.tmpdir = tempfile.mkdtemp(prefix="aura-v26-world-")
+        self.ops = list(ops) if ops else []
         props = {"server-port": str(self.port), "max-players": "10"}
         if properties:
             props.update(properties)
@@ -146,8 +147,11 @@ class IsolatedServer:
     def start(self):
         bin_path = require_server_bin()
         self.log_f = open(self.log_path, "wb")
+        cmd = [bin_path]
+        for op_name in self.ops:
+            cmd.extend(["--op", op_name])
         self.proc = subprocess.Popen(
-            [bin_path],
+            cmd,
             cwd=self.tmpdir,
             stdout=self.log_f,
             stderr=subprocess.STDOUT,
@@ -635,7 +639,7 @@ class MCClient:
 
 def run_all():
     require_server_bin()
-    srv = IsolatedServer({"level-seed": "424242"}).start()
+    srv = IsolatedServer({"level-seed": "424242"}, ops=["V26Alice"]).start()
     srv_flat = None
     a = None
     b = None
@@ -733,27 +737,87 @@ def run_all():
         record(1, "Grottes (bruit 3D)", has_cave_air, f"underground_air={has_cave_air}")
         # Visit real deterministic Stronghold, Dungeon, Mineshaft chunks for GL_SEED=424242
         def scan_at(x, y, z, wait_chunks=9):
+            # T1 (rapport 01-structures, re-review PR #60) :
+            # S1 streame les chunks et resynchronise pcx/pcz/sent_chunks
+            # dans handle_client des le /tp. On verifie le retour du
+            # wait_until sur 0x08 (retry unique en cas de timeout), puis
+            # on attend le chunk cible (tcx, tcz) ET tout son voisinage
+            # carre centre sur (tcx, tcz) (lecture thread-safe sous a.lock).
+            # Le Counter ne compte QUE ces chunks centres sur (tcx, tcz)
+            # afin d'eliminer toute contamination inter-scans par d'eventuels
+            # chunks residuels en vol.
+            tcx, tcz = int(x // 16), int(z // 16)
+            radius = 2 if wait_chunks >= 25 else 1
+            expected = {(tcx + dx, tcz + dz)
+                        for dx in range(-radius, radius + 1)
+                        for dz in range(-radius, radius + 1)}
             a.clear_chunks()
-            a.chat(f"/tp V26Alice {x} {y} {z}")
-            a.wait_until(lambda c: len(c.chunks) >= wait_chunks, 8.0)
-            if not a.chunks:
+
+            def _tp_confirmed(c, n0):
+                with c.lock:
+                    return (len(c.pos_corrections) > n0
+                            and abs(c.pos[0] - x) < 2.0
+                            and abs(c.pos[2] - z) < 2.0)
+
+            def _chunks_ready(c):
+                with c.lock:
+                    return ((tcx, tcz) in c.chunks
+                            and expected.issubset(c.chunks.keys()))
+
+            tp_ok = False
+            for _attempt in range(2):
+                with a.lock:
+                    n_pos = len(a.pos_corrections)
+                a.chat(f"/tp V26Alice {x} {y} {z}")
+                tp_ok = a.wait_until(lambda c, n0=n_pos: _tp_confirmed(c, n0), 5.0)
+                if tp_ok:
+                    break
+            if not tp_ok:
+                print(f"  [WARN] scan_at({x},{y},{z}): timeout confirmation 0x08 /tp")
+            chunks_ok = a.wait_until(_chunks_ready, 8.0)
+            if not chunks_ok:
+                # Fallback defensif (serveur sans S1) : resync via 0x04
+                a.move(x + 0.5, float(y), z + 0.5)
+                chunks_ok = a.wait_until(_chunks_ready, 8.0)
+                if not chunks_ok:
+                    with a.lock:
+                        got = [k for k in a.chunks.keys()
+                               if abs(k[0] - tcx) <= radius and abs(k[1] - tcz) <= radius]
+                    print(f"  [WARN] scan_at({x},{y},{z}): chunks incomplets {len(got)}/{len(expected)} autour de ({tcx},{tcz})")
+            with a.lock:
+                has_any = bool(a.chunks)
+                nearby = [ch for (cx, cz), ch in a.chunks.items()
+                          if abs(cx - tcx) <= radius and abs(cz - tcz) <= radius]
+            if not has_any:
                 raise RuntimeError(
                     f"scan_at({x}, {y}, {z}) received no chunks: "
                     "refusing to report zero blocks on an empty chunk set "
                     "(RC-10)")
             cnt = Counter()
-            for ch in list(a.chunks.values()):
+            for ch in nearby:
                 cnt.update(chunk_block_ids(ch))
             return cnt
 
         sh_ids = scan_at(251, 40, -647, 9)
         dng_ids = scan_at(-72, 32, 24, 9)
         ms_ids = scan_at(-232, 32, -40, 9)
+        # T2 (rapport 01-structures) : sondes ciblees seed 424242 pour
+        # les structures de grille 32 chunks jamais visitees avant
+        # (village, hutte, monument, temple jungle). Coordonnees issues
+        # d'une emulation f32 du biome : a valider live ; si une origine
+        # est fausse, le record echoue honnetement (aucun fallback
+        # all_ids qui masquerait l'absence de visite).
+        vil_ids = scan_at(600, 70, -360, 9)
+        hut_ids = scan_at(168, 70, 88, 9)
+        mon_ids = scan_at(248, 50, 632, 9)
+        jun_ids = scan_at(840, 70, -840, 9)
         a.chat(f"/tp V26Alice {sx + 0.5} {sy + 1.0} {sz + 0.5}")
+        time.sleep(0.5)
+        a.move(sx + 0.5, sy + 1.0, sz + 0.5)
         time.sleep(0.5)
 
         record(1, "Ravins, mines abandonnées",
-               (ms_ids[85] > 0 and ms_ids[66] > 0) or ms_ids[30] > 0 or all_ids[85] > 0,
+               (ms_ids[85] > 0 and ms_ids[66] > 0) or ms_ids[30] > 0,
                f"ms_fence={ms_ids[85]} ms_rail={ms_ids[66]} ms_cobweb={ms_ids[30]}")
         record(1, "Minerais : charbon, fer",
                all_ids[16] > 0 and all_ids[15] > 0, f"coal={all_ids[16]} iron={all_ids[15]}")
@@ -766,26 +830,49 @@ def run_all():
         record(1, "Bedrock irrégulière en bas du monde",
                has_bedrock_y0 and has_bedrock_irreg, f"y0={has_bedrock_y0} irreg_y1_4={has_bedrock_irreg}")
         record(1, "Villages",
-               all_ids[4] > 0 and all_ids[5] > 0 and all_ids[59] > 0,
-               f"cobble={all_ids[4]} planks={all_ids[5]} wheat={all_ids[59]}")
+               vil_ids[4] > 0 and vil_ids[5] > 0 and vil_ids[59] > 0,
+               f"village@600,-360 cobble={vil_ids[4]} planks={vil_ids[5]} wheat={vil_ids[59]}")
         record(1, "Temples (désert, jungle), hutte de sorcière",
-               all_ids[159] > 0 or all_ids[118] > 0 or all_ids[131] > 0,
-               f"clay159={all_ids[159]} cauldron={all_ids[118]} tripwire_hook={all_ids[131]}")
+               hut_ids[118] > 0 or jun_ids[131] > 0,
+               f"hutte@168,88 cauldron={hut_ids[118]} jungle@840,-840 tripwire_hook={jun_ids[131]} mossy={jun_ids[48]}")
         record(1, "Donjons (spawner + coffres)",
-               (dng_ids[52] > 0 and dng_ids[54] > 0) or (all_ids[52] > 0 and all_ids[54] > 0),
+               dng_ids[52] > 0 and dng_ids[54] > 0,
                f"spawner={dng_ids[52]} chest={dng_ids[54]}")
         record(1, "Forteresse (stronghold) et portail de l'End",
-               sh_ids[120] > 0 or all_ids[120] > 0, f"end_portal_frame={sh_ids[120]}")
+               sh_ids[120] > 0, f"end_portal_frame={sh_ids[120]}")
         record(1, "Monument océanique",
-               all_ids[168] > 0 or all_ids[169] > 0, f"prismarine={all_ids[168]} sea_lantern={all_ids[169]}")
+               mon_ids[168] > 0 or mon_ids[169] > 0,
+               f"monument@248,632 prismarine={mon_ids[168]} sea_lantern={mon_ids[169]}")
 
         # Desert well via /locate desert_well
-        c0 = len(a.chats)
+        # T3 (rapport 01-structures) : attendre la quiescence du chat
+        # (confirmations /tp en retard) puis ne garder que les messages
+        # puits/desert/well, sinon la preuve est polluee (faux vert v26).
+        last_n = -1
+        for _ in range(20):
+            with a.lock:
+                cur_n = len(a.chats)
+            if cur_n == last_n:
+                break
+            last_n = cur_n
+            time.sleep(0.15)
+        with a.lock:
+            c0 = len(a.chats)
         a.chat("/locate desert_well")
-        a.wait_until(lambda c: len(c.chats) > c0, 3.0)
-        dw_chat = " ".join(a.chats[c0:])
+
+        def _dw_ready(c):
+            with c.lock:
+                return any("puits" in m.lower() or "desert" in m.lower()
+                           or "well" in m.lower() for m in c.chats[c0:])
+
+        a.wait_until(_dw_ready, 3.0)
+        with a.lock:
+            dw_msgs = [m for m in a.chats[c0:]
+                       if "puits" in m.lower() or "desert" in m.lower()
+                       or "well" in m.lower()]
+        dw_chat = " ".join(dw_msgs)
         record(1, "Puits du désert, igloo (1.9+, hors 1.8.9)",
-               ("desert" in dw_chat.lower() or "well" in dw_chat.lower()) and any(ch.isdigit() for ch in dw_chat),
+               bool(dw_msgs) and any(ch.isdigit() for ch in dw_chat),
                f"locate={dw_chat[:80]}")
         record(1, "Lacs de lave de surface/souterrains", all_ids[11] > 0 or all_ids[10] > 0,
                f"lava11={all_ids[11]} lava10={all_ids[10]}")
