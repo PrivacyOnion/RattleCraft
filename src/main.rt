@@ -8743,7 +8743,9 @@ fn world_tick(world: World, queue: LogQueue) {
             let mut updates: Vec<(Arc<Mutex<TcpStream>>, f32, i32)> = Vec::new();
             {
                 let mut g = world.lock();
-                let edits_c = g.edits.clone();
+                let edits_ow = g.edits.clone();
+                let edits_ne = g.edits_nether.clone();
+                let edits_end = g.edits_end.clone();
                 let mut wrng = g.world_rng;
                 for pl in g.players.iter_mut() {
                     if pl.gamemode != 0 { continue; }
@@ -8770,10 +8772,11 @@ fn world_tick(world: World, queue: LogQueue) {
                     } else {
                         pl.regen_timer = 0;
                     }
+                    let edits_dim = if pl.dim == -1 { &edits_ne } else if pl.dim == 1 { &edits_end } else { &edits_ow };
                     // v26 Noyade: v24_world::drowning_air_tick + metadata 0x1C index 1 Air
-                    let head = match edits_c.get(&(pl.x.floor() as i32, pl.y.floor() as i32 + 1, pl.z.floor() as i32)) {
+                    let head = match edits_dim.get(&(pl.x.floor() as i32, pl.y.floor() as i32 + 1, pl.z.floor() as i32)) {
                         Some(v) => *v,
-                        None => if pl.dim == 0 { generated_block(pl.x.floor() as i32, pl.y.floor() as i32 + 1, pl.z.floor() as i32) } else { 0 },
+                        None => generated_block_dim(pl.dim, pl.x.floor() as i32, pl.y.floor() as i32 + 1, pl.z.floor() as i32),
                     };
                     let helmet = match pl.armor.get(0) { Some(v) => *v, None => (-1, 0, 0, 0) };
                     let helmet_nbt = match pl.armor_nbt.get(0) { Some(v) => v.clone(), None => Vec::new() };
@@ -8794,12 +8797,14 @@ fn world_tick(world: World, queue: LogQueue) {
                         pl.health = (pl.health - drown_dmg).max(0.0);
                         updates.push((Arc::clone(&pl.tx), pl.health, pl.food));
                     }
-                    // Lave/feu: degats
-                    let feet = match edits_c.get(&(pl.x as i32, pl.y as i32, pl.z as i32)) {
+                    // Lave/feu: degats (RC-21: bloc lu dans la dimension du
+                    // joueur, coordonnees floor, Fire Resistance = effet 12)
+                    let feet = match edits_dim.get(&(pl.x.floor() as i32, pl.y.floor() as i32, pl.z.floor() as i32)) {
                         Some(v) => *v,
-                        None => if pl.dim == 0 { generated_block(pl.x as i32, pl.y as i32, pl.z as i32) } else { 0 },
+                        None => generated_block_dim(pl.dim, pl.x.floor() as i32, pl.y.floor() as i32, pl.z.floor() as i32),
                     };
-                    if (feet >> 4 == 10 || feet >> 4 == 11) && counter % 10 == 0 && pl.health > 0.0 {
+                    let fire_res = pl.effects.iter().any(|e| e.id == 12 && e.duration > 0);
+                    if (feet >> 4 == 10 || feet >> 4 == 11) && !fire_res && counter % 10 == 0 && pl.health > 0.0 {
                         pl.health = (pl.health - 4.0).max(0.0);
                         updates.push((Arc::clone(&pl.tx), pl.health, pl.food));
                     }
