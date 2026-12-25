@@ -18,6 +18,7 @@ Run from repo root or from tests/:
 import contextlib
 import io
 import os
+import shutil
 import stat
 import subprocess
 import sys
@@ -83,10 +84,21 @@ def test_resolve_and_require():
             checks.append(("prefers rattlecraft over aura_rattle",
                            sb.resolve_server_bin() == rc_bin))
 
-            # 4. Empty RATTLECRAFT_BIN is ignored
+            # 4. Empty or whitespace-only RATTLECRAFT_BIN is ignored
             os.environ["RATTLECRAFT_BIN"] = ""
             checks.append(("empty RATTLECRAFT_BIN ignored",
                            sb.resolve_server_bin() == rc_bin))
+            os.environ["RATTLECRAFT_BIN"] = "   \t  "
+            checks.append(("whitespace-only RATTLECRAFT_BIN ignored",
+                           sb.resolve_server_bin() == rc_bin))
+
+            # 4b. Relative RATTLECRAFT_BIN resolves to an absolute path
+            rel_bin = os.path.join(".", "target", "release", "aura_rattle")
+            os.environ["RATTLECRAFT_BIN"] = rel_bin
+            rel_resolved = sb.resolve_server_bin()
+            checks.append(("relative RATTLECRAFT_BIN resolves to abspath",
+                           os.path.isabs(rel_resolved)
+                           and rel_resolved == os.path.abspath(rel_bin)))
 
             # 5. Non-empty RATTLECRAFT_BIN overrides everything
             custom_bin = os.path.join(tmp, "custom", "my_server")
@@ -209,11 +221,59 @@ def test_v26_missing_binary_message():
     return checks
 
 
+def test_teleport_confirm_scenarios():
+    checks = []
+    # Run test_teleport_confirm.py in isolated temp repo copies so we never
+    # leave dummy binaries inside the real repository target/ directory.
+    scenarios = [
+        ("rattlecraft candidate", "rattlecraft", None),
+        ("aura_rattle candidate", "aura_rattle", None),
+        ("relative RATTLECRAFT_BIN", None, "./target/release/aura_rattle"),
+        ("relative custom RATTLECRAFT_BIN", None, "rel/dir/custom_srv"),
+    ]
+    for label, candidate_name, env_override in scenarios:
+        with tempfile.TemporaryDirectory(prefix="rc02-tp-") as tmp:
+            tmp_tests = os.path.join(tmp, "tests")
+            shutil.copytree(
+                TESTS_DIR,
+                tmp_tests,
+                ignore=shutil.ignore_patterns("__pycache__", "*.pyc"),
+            )
+            if candidate_name is not None:
+                _make_file(
+                    os.path.join(tmp, "target", "release", candidate_name),
+                    executable=True,
+                )
+            env = dict(os.environ)
+            env.pop("PYTHONPATH", None)
+            if env_override is None:
+                env.pop("RATTLECRAFT_BIN", None)
+            else:
+                env["RATTLECRAFT_BIN"] = env_override
+            proc = subprocess.run(
+                [sys.executable, os.path.join(tmp_tests, "test_teleport_confirm.py")],
+                cwd=tmp,
+                env=env,
+                capture_output=True,
+                text=True,
+            )
+            ok = proc.returncode == 0 and "8/8 unit checks pass" in proc.stdout
+            detail = (
+                f" (rc={proc.returncode}, out={proc.stdout.strip()!r}, err={proc.stderr.strip()!r})"
+                if not ok
+                else ""
+            )
+            checks.append((f"test_teleport_confirm.py with {label}{detail}", ok))
+
+    return checks
+
+
 def main():
     checks = []
     checks.extend(test_resolve_and_require())
     checks.extend(test_imports_from_both_cwds())
     checks.extend(test_v26_missing_binary_message())
+    checks.extend(test_teleport_confirm_scenarios())
 
     failed = 0
     for name, ok in checks:

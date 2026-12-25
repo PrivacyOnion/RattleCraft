@@ -10,14 +10,15 @@ def resolve_server_bin() -> str:
     """Return the server binary path.
 
     Priority:
-      1. ``RATTLECRAFT_BIN`` environment variable (if set and non-empty).
+      1. ``RATTLECRAFT_BIN`` environment variable (if set and non-blank),
+         normalized with ``os.path.abspath``.
       2. First existing file among ``<repo_root>/target/release/rattlecraft``
          and ``<repo_root>/target/release/aura_rattle``.
       3. Default fallback ``<repo_root>/target/release/aura_rattle``.
     """
-    override = os.environ.get("RATTLECRAFT_BIN")
+    override = os.environ.get("RATTLECRAFT_BIN", "").strip()
     if override:
-        return override
+        return os.path.abspath(override)
 
     release_dir = os.path.join(REPO_ROOT, "target", "release")
     for name in _CANDIDATE_NAMES:
