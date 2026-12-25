@@ -1,7 +1,7 @@
-# FEATURES-RATTLE — AURA-Rattle (Rattle Foundation)
+# RattleCraft — tableau des fonctionnalités
 
 > Checklist de suivi **Minecraft Java 1.8.9 (protocole 47)** pour le serveur
-> AURA-Rattle, reprenant la structure et les 329 fonctionnalités de
+> RattleCraft (nommé AURA-Rattle avant la v27), reprenant la structure et les 329 fonctionnalités de
 > `~/workspace/minecraft-custom/FEATURES.md` (serveur Rust AURA).
 > **Colonne v2 : état honnête au 24 décembre 2026**, vérifié dans
 > `src/main.rt` (~1 515 lignes), `README.md` et `test_v2.py` (17/17 faux clients).
@@ -236,6 +236,7 @@
 > login+25 chunks froid **1 615,0 ms** / chaud **9,4 ms**, stress 50 statut **17,4 ms** (0 erreur).
 > **Score strict honnête après audit RC-11 (dénominateur exact 329, zéro faux vert) : 177 ✅, 145 🟡, 7 ❌ / 329 = 75.8 %**
 > (avant RC-11 : 294 ✅, 28 🟡, 7 ❌ = 93.6 % ; périmètre 1.8.9 offline : **77.5 % sur 322** ; audit complet : `docs/audit-rc11-294-greens.md`, 59 A / 118 B / 117 C rétrogradés en 🟡 ; 5/5 plugins hors dénominateur 329, audités en annexe).
+> **v27 en cours : 178 ✅, 144 🟡, 7 ❌ / 329 = 76.0 %** (écoulement de l'eau prouvé, RC-19).
 > Les 28 🟡 restants sont ceux dont la preuve live a échoué (ex. structures éloignées, TNT mèche 80t, randomTick/neige, spawner).
 > Les 7 ❌ (4 hors 1.8.9 + 3 bloqués sans TLS natif malgré `auth-proxy=` loopback prêt) restent documentés ligne par ligne.
 
@@ -344,7 +345,7 @@ redstone, connexions, liste Tab, chunks) sans régression fonctionnelle.
 | Génération Overworld, biomes et structures | 13 | 19 | 0 | 32 | 70.3 % |
 | Nether | 9 | 6 | 0 | 15 | 80.0 % |
 | End | 4 | 3 | 0 | 7 | 78.6 % |
-| Physique et simulation des blocs | 13 | 15 | 0 | 28 | 73.2 % |
+| Physique et simulation des blocs | 14 | 14 | 0 | 28 | 75.0 % |
 | Redstone | 13 | 7 | 0 | 20 | 82.5 % |
 | Blocs | 14 | 3 | 0 | 17 | 91.2 % |
 | Items | 6 | 10 | 0 | 16 | 68.8 % |
@@ -367,8 +368,8 @@ redstone, connexions, liste Tab, chunks) sans régression fonctionnelle.
 | Sons et particules | 6 | 2 | 0 | 8 | 87.5 % |
 | Sauvegarde et persistance | 5 | 5 | 0 | 10 | 75.0 % |
 | Protocole, authentification et compression | 10 | 1 | 3 | 14 | 75.0 % |
-| **Total (sur 329 lignes vanilla)** | **177** | **145** | **7** | **329** | **75.8 %** |
-| **Périmètre 1.8.9 offline (hors 4×1.9+ et 3×auth/TLS/capes)** | **177** | **145** | **0** | **322** | **77.5 %** |
+| **Total (sur 329 lignes vanilla)** | **178** | **144** | **7** | **329** | **76.0 %** |
+| **Périmètre 1.8.9 offline (hors 4×1.9+ et 3×auth/TLS/capes)** | **178** | **144** | **0** | **322** | **77.6 %** |
 <!-- RECAP_END -->
 
 ---
@@ -448,7 +449,7 @@ redstone, connexions, liste Tab, chunks) sans régression fonctionnelle.
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
 | Casser un bloc (survie : fin de minage ; créatif : instantané) | 🟡 | 🟡 | 🟡 | Casse créative instantanée diffusée (Block Change), y 1–127 ; pas de survie, dureté, outil requis ni drop | Casse survie/créatif diffusée ; dureté, temps de minage et outil requis absents | Inchangé en v4 | 🟡 | Inchangé en v5 | 🟡 | Inchange v15 | 🟡 | v24: moteur 1:1 en v24_*.rt (307 unit PASS) ou existant live; ecart residuel non promu sans test live 1:1 | 🟡 | v25: logique complete en v24/v25_*.rt (525/525 unit PASS); non promu vert sans test live 1:1 exhaustif | ✅ | v26: prouve live (world): after=0 break_anims=[(14, 28, 110, 28, -1)] |
 | Poser un bloc contre une face | ✅ | 🟡 | 🟡 | Pose contre la face visée, diffusée ; id < 256, meta 0 sauf levier/torche (voir Blocs) | Pose contre face diffusée ; meta 0 sauf cas particuliers, orientations vanilla limitées | Inchangé en v4 | 🟡 | Inchangé en v5 | 🟡 | Inchange v15 | 🟡 | v24: moteur 1:1 en v24_*.rt (307 unit PASS) ou existant live; ecart residuel non promu sans test live 1:1 | 🟡 | v25: logique complete en v24/v25_*.rt (525/525 unit PASS); non promu vert sans test live 1:1 exhaustif | ✅ | v26: prouve live (world): blk=16 |
-| Écoulement de l'eau (niveaux 0–7, propagation, sources infinies) | ❌ | 🟡 | 🟡 | Aucune simulation : pas de boucle de tick, eau statique, créatif invulnérable | Délai 5 ticks, meta 0–7, source infinie ; algorithme de chemin (trou à ≤4) simplifié | Inchangé en v4 | 🟡 | Inchangé en v5 | 🟡 | Inchange v15 | 🟡 | v24: moteur 1:1 en v24_*.rt (307 unit PASS) ou existant live; ecart residuel non promu sans test live 1:1 | 🟡 | v25: logique complete en v24/v25_*.rt (525/525 unit PASS); non promu vert sans test live 1:1 exhaustif | 🟡 | v26: ecart live (world): adj_water=0 |
+| Écoulement de l'eau (niveaux 0–7, propagation, sources infinies) | ❌ | 🟡 | 🟡 | Aucune simulation : pas de boucle de tick, eau statique, créatif invulnérable | Délai 5 ticks, meta 0–7, source infinie ; algorithme de chemin (trou à ≤4) simplifié | Inchangé en v4 | 🟡 | Inchangé en v5 | 🟡 | Inchange v15 | 🟡 | v24: moteur 1:1 en v24_*.rt (307 unit PASS) ou existant live; ecart residuel non promu sans test live 1:1 | 🟡 | v25: logique complete en v24/v25_*.rt (525/525 unit PASS); non promu vert sans test live 1:1 exhaustif | ✅ | v27 (RC-19): `test_rc19_fluids.py` 13/13 — losange de rayon 7, un niveau par bloc, 5 ticks par bloc, plus court chemin vers un trou, source infinie, assèchement |
 | Écoulement de la lave (niveaux, lenteur Overworld/Nether) | ❌ | 🟡 | 🟡 | Aucune simulation : pas de boucle de tick, eau statique, créatif invulnérable | Délai 30 Overworld / 10 Nether, portée 3/7 ; algorithme d'écoulement simplifié | Inchangé en v4 | 🟡 | Inchangé en v5 | 🟡 | Inchange v15 | 🟡 | v24: moteur 1:1 en v24_*.rt (307 unit PASS) ou existant live; ecart residuel non promu sans test live 1:1 | 🟡 | v25: logique complete en v24/v25_*.rt (525/525 unit PASS); non promu vert sans test live 1:1 exhaustif | ✅ | v26: prouve live (world): adj_lava=10 |
 | Eau + lave → obsidienne / pierre / cobblestone | ❌ | 🟡 | 🟡 | Aucune simulation : pas de boucle de tick, eau statique, créatif invulnérable | Obsidienne/cobblestone/pierre selon contact ; conditions exactes simplifiées | Inchangé en v4 | 🟡 | Inchangé en v5 | 🟡 | Inchange v15 | 🟡 | v24: moteur 1:1 en v24_*.rt (307 unit PASS) ou existant live; ecart residuel non promu sans test live 1:1 | 🟡 | v25: logique complete en v24/v25_*.rt (525/525 unit PASS); non promu vert sans test live 1:1 exhaustif | ✅ | v26: prouve live (world): result_id=49 |
 | Courant d'eau qui pousse joueurs/mobs/objets | ❌ | ❌ | ❌ | Aucune simulation : pas de boucle de tick, eau statique, créatif invulnérable | Le courant ne pousse ni joueurs, mobs ni objets | Inchangé en v4 | ❌ | Inchangé en v5 | 🟡 | v17: poussee joueur selon meta fluide + flottabilite; mobs/objets et direction exacte non vanilla | 🟡 | v24: moteur 1:1 en v24_*.rt (307 unit PASS) ou existant live; ecart residuel non promu sans test live 1:1 | 🟡 | v25: logique complete en v24/v25_*.rt (525/525 unit PASS); non promu vert sans test live 1:1 exhaustif | 🟡 | v26: prouve live (world): pos_pushes=7; RC-11: grade C downgraded (Checks server sends 0x08 pushes (RC-23 notes vanilla client computes water currents locally)) |
