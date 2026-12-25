@@ -541,6 +541,14 @@ class Client:
             + bytes([8, 8, 8])
         self.conn.send_packet(0x08, payload)
 
+    def stand(self, seconds):
+        """Wait like the real client, which sends one Player packet (0x03)
+        per tick. The server advances eating, drinking and bow use on them."""
+        end = time.time() + seconds
+        while time.time() < end:
+            self.conn.send_packet(0x03, b"\x01")
+            time.sleep(0.05)
+
     def close_window(self, window_id):
         self.conn.send_packet(0x0D, bytes([window_id]))
 
@@ -827,6 +835,8 @@ def main():
     time.sleep(0.3)
     mark = b.snapshot()
     a.place_block((0, 0, 0), 255, 261)
+    a.stand(1.1)  # draw the bow, then let go (Player Digging, status 5)
+    a.conn.send_packet(0x07, b"\x05" + encode_position(0, 0, 0) + b"\x00")
     ok = wait_pkt(b, mark, 0x0E, 3)
     step("projectile fleche spawn objet", ok)
     # Stress statut 25

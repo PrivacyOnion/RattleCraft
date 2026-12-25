@@ -22,29 +22,25 @@ SRC = os.path.join(os.path.dirname(os.path.abspath(__file__)),
 
 
 def main():
-    with open(SRC, encoding="utf-8") as f:
-        src = f.read()
+    src = ""
+    for path in (SRC, os.path.join(os.path.dirname(SRC), "survival.rt")):
+        with open(path, encoding="utf-8") as f:
+            src += f.read()
+    vit = src[src.index("pub fn vitals_tick("):]
+    vit = vit[:vit.index("\npub fn ", 10)]
     checks = [
-        ("all three dimension edit maps are borrowed, not copied (RC-41)",
-         "let edits_ow = &gr.edits;" in src
-         and "let edits_ne = &gr.edits_nether;" in src
-         and "let edits_end = &gr.edits_end;" in src),
-        ("lookup selects the player's dimension",
-         "let edits_dim = if pl.dim == -1 { edits_ne }"
-         " else if pl.dim == 1 { edits_end } else { edits_ow };" in src),
-        ("generation fallback is dimension-aware (lava + drowning)",
-         src.count("generated_block_dim(pl.dim,") == 2),
+        ("the survival tick reads single blocks, no edit map copy (RC-41)",
+         "edits" not in vit and vit.count("block_at_dim(world, *dim,") >= 3),
+        ("lookup follows the player's dimension",
+         "p.dim" in vit and "block_at_dim(world, 0" not in vit),
         ("old Overworld-only lookup is gone",
          "edits_c" not in src
          and "if pl.dim == 0 { generated_block(pl.x" not in src),
         ("lava feet coords are floored via block_coord, not truncated",
-         "edits_dim.get(&(block_coord(pl.x), block_coord(pl.y),"
-         " block_coord(pl.z)))" in src
+         "(block_coord(*x), block_coord(*y), block_coord(*z))" in vit
          and "v.floor().clamp(-30000000.0, 30000000.0) as i32" in src),
-        ("Fire Resistance (effect 12) blocks lava damage",
-         "let fire_res = pl.effects.iter().any(|e| e.id == 12"
-         " && e.duration > 0);" in src
-         and "&& !fire_res &&" in src),
+        ("Fire Resistance (effect 12) blocks lava and fire damage",
+         "kind == HURT_FIRE && v19_effect_get(&pl.effects, 12) >= 0 { return false; }" in src),
         ("Nether generation really produces lava (11) to detect",
          "return 11 << 4; // lacs de lave" in src),
     ]

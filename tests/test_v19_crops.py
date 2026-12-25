@@ -165,7 +165,7 @@ def main():
     t.creative_set(a, 36, 335, 1); time.sleep(0.2)
     a.send_chat("/gamemode 0"); time.sleep(0.2)
     a.conn.send_packet(0x09, struct.pack(">h", 0)); time.sleep(0.2)
-    mark = a.snapshot(); a.place_block((0, 0, 0), 255, 335); time.sleep(2.2)  # 32 ticks
+    mark = a.snapshot(); a.place_block((0, 0, 0), 255, 335); a.stand(2.2)  # 32 ticks
     t.step("lait -> 0x1E vitesse (id 1)",
            1 in removed_effects(a.events_since(mark)),
            f"{removed_effects(a.events_since(mark))}")

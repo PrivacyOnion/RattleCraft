@@ -66,13 +66,14 @@ def main():
     t.creative_set(a, 38, 346, 1); time.sleep(0.2)
     a.send_chat("/gamemode 0"); time.sleep(0.3)
     a.conn.send_packet(0x09, struct.pack(">h", 0)); time.sleep(0.2)
-    mark = a.snapshot(); use_air(a, 335); time.sleep(2.2)  # drinking takes 32 ticks
+    a.send_chat("/effect AliceV17 speed 60 0"); a.send_chat("/effect AliceV17 strength 60 0"); time.sleep(0.3)
+    mark = a.snapshot(); use_air(a, 335); a.stand(2.2)  # drinking takes 32 ticks
     removes = [p for pid, p in a.events_since(mark) if pid == 0x1E]
-    t.step("lait retire les effets (0x1E x23)", len(removes) >= 20, f"{len(removes)}")
+    t.step("lait retire les effets actifs (0x1E)", len(removes) == 2, f"{len(removes)}")
 
     # Pomme doree: effets regen/absorption 0x1D
     a.conn.send_packet(0x09, struct.pack(">h", 1))
-    time.sleep(0.2); mark = a.snapshot(); use_air(a, 322); time.sleep(2.2)
+    time.sleep(0.2); mark = a.snapshot(); use_air(a, 322); a.stand(2.2)
     effs = [p for pid, p in a.events_since(mark) if pid == 0x1D]
     t.step("pomme doree effets 0x1D", len(effs) >= 2, f"{len(effs)}")
 

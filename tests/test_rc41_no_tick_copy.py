@@ -97,6 +97,8 @@ def run_static_checks():
         src = f.read()
 
     wt = extract_fn_body(src, "world_tick")
+    with open(os.path.join(os.path.dirname(MAIN_RT), "survival.rt"), encoding="utf-8") as f:
+        vitals = extract_fn_body(f.read(), "vitals_tick")
     clone_hits = re.findall(r"\bedits(?:_nether|_end)?\.clone\s*\(", wt)
     check(
         "static: zero edits*.clone() inside world_tick",
@@ -127,11 +129,10 @@ def run_static_checks():
     )
 
     check(
-        "static: Site 1 borrows edits, edits_nether, edits_end directly",
-        "let edits_ow = &gr.edits;" in wt
-        and "let edits_ne = &gr.edits_nether;" in wt
-        and "let edits_end = &gr.edits_end;" in wt
-        and "let edits_dim = if pl.dim == -1 { edits_ne } else if pl.dim == 1 { edits_end } else { edits_ow };" in wt,
+        "static: Site 1 (survival::vitals_tick) reads single blocks, never an edits map",
+        "survival::vitals_tick(" in wt
+        and "block_at_dim(world, *dim, bx, by, bz)" in vitals
+        and "edits" not in vitals,
     )
 
     check(

@@ -17,6 +17,10 @@ use std::time::Duration;
 
 mod rules;
 mod bridge;
+mod craft;
+mod machines;
+mod survival;
+mod tags;
 
 // ---------- VarInt protocole (contrat verifiable) ----------
 #[total]
@@ -1422,6 +1426,18 @@ struct PlayerInfo {
     blocking: bool,
     hurt_until_tick: u64,
     skin_parts: u8,
+    last_hurt: f32,
+    hurt_shown: bool,
+    using_item: bool,
+    // Depose par le monde, applique par le fil du joueur.
+    armor_wear: i32,
+    xp_gain: i32,
+    warped: Option<(f64, f64, f64)>,
+    // Dernier etat envoye au client et aux autres.
+    sent_health: f32,
+    sent_food: i32,
+    sent_starving: bool,
+    sent_flags: i32,
 }
 
 // v23: snapshot persistant complet d'un joueur hors ligne. Les
@@ -1588,6 +1604,7 @@ struct Shared {
     furnace_state: HashMap<(i32, i32, i32, i32), (i32, i32, i32, i32)>,
     brewing: HashMap<(i32, i32, i32, i32), Vec<(i16, u8, i16, i32)>>,
     brew_timer: HashMap<(i32, i32, i32, i32), i32>,
+    beacons: HashMap<(i32, i32, i32, i32), (i32, i32)>,
     projectiles: Vec<(i32, i32, f64, f64, f64, f64, f64, f64, i32, i32, i32)>,
     time: i64,
     weather: i32,
@@ -1664,7 +1681,10 @@ struct Shared {
     banned_ips: Vec<String>,
     ban_ip_reasons: HashMap<String, String>,
     mob_fire: HashMap<i32, i32>,
-    proj_ench: HashMap<i32, (i32, i32, i32, i32)>,
+    shots: HashMap<i32, survival::Shot>,
+    stuck_arrows: Vec<survival::Stuck>,
+    orbs: Vec<survival::Orb>,
+    mob_frac: HashMap<i32, f32>,
     view_distance: i32,
     // v27 server.properties : seules les cles cablees au runtime
     // sont stockees (les autres sont ignorees, voir PR-SUMMARY.md).
@@ -2499,6 +2519,8 @@ fn slot_bytes(out: &mut Vec<u8>, slot: (i16, u8, i16, i32)) {
             out.extend_from_slice(&ench_lvl.to_be_bytes());
             out.push(0); // fin compound element
             out.push(0); // fin compound racine
+        } else if slot.3 < 0 {
+            out.extend_from_slice(&tags::blob(slot.3));
         } else {
             out.push(0); // NBT absent
         }
@@ -2525,13 +2547,6 @@ fn food_saturation(item: i16) -> f32 {
 fn fuel_ticks(item: i16) -> i32 {
     rules::gameplay::furnace_fuel_ticks_1to1(item)
 }
-fn smelt_xp(item: i16) -> f32 {
-    match rules::gameplay::furnace_recipe_1to1(item, 0) {
-        Some(r) => r.xp,
-        None => 0.0,
-    }
-}
-
 fn window_items_payload(inv: &Vec<(i16, u8, i16, i32)>) -> Vec<u8> {
     let mut payload = Vec::new();
     payload.push(0); // fenetre inventaire
@@ -3509,6 +3524,17 @@ fn ent_env_bits(dim: i32, x: f32, y: f32, z: f32,
 // Joueur de reference d'une dimension : survie d'abord, sinon creatif,
 // sinon factice au spawn de la dim (alive=false : errance sans aggro,
 // despawn vanilla seulement a >128 du factice).
+fn ent_near_player(players: &Vec<(f64, f64, f64, i32, i32, i32)>, dim: i32, x: f64, z: f64)
+    -> (f64, f64, f64, bool, bool, i32)
+{
+    let mut best: Option<(f64, (f64, f64, f64, bool, bool, i32))> = None;
+    for p in players.iter() {
+        if p.3 != dim || p.4 != 0 { continue; }
+        let d = (p.0 - x) * (p.0 - x) + (p.2 - z) * (p.2 - z);
+        if best.map(|b| d < b.0).unwrap_or(true) { best = Some((d, (p.0, p.1, p.2, true, false, p.5))); }
+    }
+    match best { Some(b) => b.1, None => ent_ref_player(players, dim) }
+}
 fn ent_ref_player(players: &Vec<(f64, f64, f64, i32, i32, i32)>, dim: i32)
     -> (f64, f64, f64, bool, bool, i32)
 {
@@ -3810,6 +3836,10 @@ fn ent_tick_dim_locked(g: &mut Shared, dim: i32,
         .filter(|p| p.3 == dim && p.4 != 3)
         .map(|p| (p.0 as f32, p.1 as f32, p.2 as f32))
         .collect();
+    let targets: Vec<(f32, f32, f32)> = players.iter()
+        .filter(|p| p.3 == dim && p.4 == 0)
+        .map(|p| (p.0 as f32, p.1 as f32, p.2 as f32))
+        .collect();
     let (evs, new_next) = {
         let store = ent_store_mut(g, dim);
         for (eid, env) in envs.iter() {
@@ -3818,7 +3848,7 @@ fn ent_tick_dim_locked(g: &mut Shared, dim: i32,
         }
         store.next_eid = next_eid;
         store.tick(px as f32, py as f32, pz as f32, alive, creative,
-                   difficulty, ground_y, light, world_time, &dim_players);
+                   difficulty, ground_y, light, world_time, &dim_players, &targets);
         let evs = store.take_events();
         (evs, store.next_eid)
     };
@@ -4101,71 +4131,26 @@ fn ent_apply_events(world: &World, events: Vec<(i32, i32, i32, i32, i32)>) {
                     };
                     for e in evs.iter() { queue.push(*e); }
                 } else {
-                    let hurt = {
-                        let mut g = world.lock();
-                        let players: Vec<(f64, f64, f64, i32, i32, i32)> =
-                            g.players.iter()
-                                .map(|p| (p.x, p.y, p.z, p.dim, p.gamemode, p.eid))
-                                .collect();
-                        let (_px, _py, _pz, alive, creative, peid) =
-                            ent_ref_player(&players, dim);
-                        let mut out: Option<(Arc<Mutex<TcpStream>>, f32, i32, i32)> = None;
-                        if alive && !creative {
-                            for p in g.players.iter_mut() {
-                                if p.eid == peid {
-                                    let reduced = a as f32 * ench_damage_multiplier(&p.armor, &p.armor_nbt, 0, p.eid as u64 ^ 0xA11CE);
-                                    p.health = (p.health - reduced).max(0.0);
-                                    out = Some((Arc::clone(&p.tx), p.health, p.food, peid));
-                                }
-                            }
-                        }
-                        out
-                    };
-                    if let Some((tx, health, food, peid)) = hurt {
-                        let _ = send_packet(&tx, true, 0x06,
-                                            &health_payload(health, food));
-                        if b > 0 {
-                            // Effet melee : poison araignee des cavernes
-                            // (id 19) ou wither squelette (id 20), duree b.
-                            let effect_id: u8 = if kind == 59 { 19 } else { 20 };
-                            let mut payload = Vec::new();
-                            write_varint(&mut payload, peid as u32);
-                            payload.push(effect_id);
-                            payload.push(0);
-                            write_varint(&mut payload, b as u32);
-                            payload.push(0);
-                            let _ = send_packet(&tx, true, 0x1D, &payload);
-                        }
-                    }
+                    // Poison (araignee des cavernes) ou wither (squelette).
+                    let effect_id: u8 = if kind == 59 { 19 } else { 20 };
+                    let _ = survival::mob_melee(world, eid, dim, (mx, my, mz), a as f32,
+                                                if b > 0 { Some((effect_id, b)) } else { None });
                 }
             }
             2 => {
                 // Tir : b projectile w19 -> kind objet main.
                 if b == 6 {
                     // Beam gardien : degats directs joueur ref + particules.
-                    let hurt = {
+                    {
                         let mut g = world.lock();
-                        let players: Vec<(f64, f64, f64, i32, i32, i32)> =
-                            g.players.iter()
-                                .map(|p| (p.x, p.y, p.z, p.dim, p.gamemode, p.eid))
-                                .collect();
-                        let (_px, _py, _pz, alive, creative, peid) =
-                            ent_ref_player(&players, dim);
-                        let mut out: Option<(Arc<Mutex<TcpStream>>, f32, i32)> = None;
-                        if alive && !creative {
+                        let tick = g.tick;
+                        if let Some(target) = survival::nearest_target(&g, dim, mx, my, mz, 16.0) {
                             for p in g.players.iter_mut() {
-                                if p.eid == peid {
-                                    let reduced = a as f32 * ench_damage_multiplier(&p.armor, &p.armor_nbt, 0, p.eid as u64 ^ 0xA11CE);
-                                    p.health = (p.health - reduced).max(0.0);
-                                    out = Some((Arc::clone(&p.tx), p.health, p.food));
+                                if p.eid == target {
+                                    let _ = survival::player_hurt(p, a as f32, survival::HURT_MELEE, true, tick);
                                 }
                             }
                         }
-                        out
-                    };
-                    if let Some((tx, health, food)) = hurt {
-                        let _ = send_packet(&tx, true, 0x06,
-                                            &health_payload(health, food));
                     }
                     broadcast_dim(world, dim, -1, 0x2A,
                                   &particle_payload(11, mx, my + 1.0, mz, 12));
@@ -4176,7 +4161,7 @@ fn ent_apply_events(world: &World, events: Vec<(i32, i32, i32, i32, i32)>) {
                             g.players.iter()
                                 .map(|p| (p.x, p.y, p.z, p.dim, p.gamemode, p.eid))
                                 .collect();
-                        ent_ref_player(&players, dim)
+                        ent_near_player(&players, dim, mx, mz)
                     };
                     let (tx2, ty2, tz2, alive, _creative, _peid) = target;
                     if alive {
@@ -4254,16 +4239,7 @@ fn ent_apply_events(world: &World, events: Vec<(i32, i32, i32, i32, i32)>) {
                 }
             }
             8 => {
-                // Orbe XP 0x11 montant vanilla (ramassage non gere,
-                // ecart ; le credit niveau kill existant est conserve).
-                let orb_eid = {
-                    let mut g = world.lock();
-                    let id = g.next_eid;
-                    g.next_eid = g.next_eid.wrapping_add(1);
-                    id
-                };
-                broadcast_dim(world, dim, -1, 0x11,
-                              &ent_xp_orb_payload(orb_eid, mx, my + 0.5, mz, a));
+                survival::xp_orbs(world, dim, mx, my + 0.5, mz, a);
             }
             9 => {
                 broadcast_dim(world, dim, -1, 0x2A,
@@ -4483,26 +4459,6 @@ fn mech_place_meta(item: i16, yaw: f32) -> u16 {
 }
 // Verrou hopper w20 : meta bit8, puissance forte/faible adjacente,
 // quasi-connectivite (bloc au-dessus alimente).
-fn mech_hopper_locked(world: &World, dim: i32, x: i32, y: i32, z: i32, state: u16) -> bool {
-    if state & 8 != 0 { return true; }
-    let dirs: [(i32, i32, i32); 6] = [(1,0,0),(-1,0,0),(0,1,0),(0,-1,0),(0,0,1),(0,0,-1)];
-    for base_y in [y, y + 1].iter() {
-        for d in dirs.iter() {
-            let n = block_at_dim(world, dim, x + d.0, base_y + d.1, z + d.2);
-            let nid = n >> 4;
-            let nmeta = n & 15;
-            if nid == 152 || nid == 76 || nid == 94
-                || (nid == 150 && nmeta & 8 == 0)
-                || ((nid == 69 || nid == 70 || nid == 72 || nid == 77 || nid == 143) && nmeta & 8 != 0)
-                || (nid == 55 && nmeta > 0)
-                || ((nid == 151 || nid == 178) && nmeta > 0)
-                || (nid == 28 && nmeta & 8 != 0) {
-                return true;
-            }
-        }
-    }
-    false
-}
 // mode: 0 notify centre, 1 evenement kind, 2 explosion (kind=puissance*10),
 // 3 bouton presse, 4 note clic droit, 5 amorcer TNT (meche 80)
 fn mech_bridge(world: &World, dim: i32, cx: i32, cy: i32, cz: i32, mode: i32, kind: u8) {
@@ -4654,7 +4610,7 @@ fn mech_bridge(world: &World, dim: i32, cx: i32, cy: i32, cz: i32, mode: i32, ki
         // rails alimentes 27/157 : bit8 selon puissance MechSim finale
         for ly in 0..h { for lz in 0..d { for lx in 0..w {
             let id = sim.mech_id(lx, ly, lz);
-            if id == 27 || id == 157 {
+            if id == 27 || id == 157 || id == 154 {
                 let state = sim.mech_get(lx, ly, lz);
                 let powered = sim.mech_powered_at(lx, ly, lz) > 0;
                 let want = (state & !8) | (if powered { 8 } else { 0 });
@@ -4869,6 +4825,7 @@ fn mech_bridge(world: &World, dim: i32, cx: i32, cy: i32, cz: i32, mode: i32, ki
             let hurt: Vec<(Arc<Mutex<TcpStream>>, f32, i32)> = {
                 let mut g = world.lock();
                 let mut v: Vec<(Arc<Mutex<TcpStream>>, f32, i32)> = Vec::new();
+                let tick = g.tick;
                 for p in g.players.iter_mut() {
                     if p.dim == dim && p.gamemode == 0 {
                         let dx = p.x - (x as f64 + 0.5);
@@ -4876,10 +4833,8 @@ fn mech_bridge(world: &World, dim: i32, cx: i32, cy: i32, cz: i32, mode: i32, ki
                         let dz = p.z - (z as f64 + 0.5);
                         let dist = (dx * dx + dy * dy + dz * dz).sqrt() as f32;
                         let dmg = mech_explosion_damage(power, dist, 1.0) as f32
-                            * ench_damage_multiplier(&p.armor,
-                                &p.armor_nbt, 2, p.eid as u64 ^ 0xB001);
-                        if dmg > 0.0 {
-                            p.health = (p.health - dmg).max(0.0);
+;
+                        if survival::player_hurt(p, dmg, survival::HURT_BLAST, false, tick) {
                             v.push((Arc::clone(&p.tx), p.health, p.food));
                         }
                     }
@@ -5058,15 +5013,14 @@ fn explode_with_power(world: &World, dim: i32, cx: i32, cy: i32, cz: i32, power:
     let hurt: Vec<(Arc<Mutex<TcpStream>>, f32, i32)> = {
         let mut g = world.lock();
         let mut out = Vec::new();
+        let tick = g.tick;
         for p in g.players.iter_mut() {
             if p.dim == dim && p.gamemode == 0 {
                 let raw = bridge::world::explosion_entity_damage(
                     cx as f64 + 0.5, cy as f64 + 0.5, cz as f64 + 0.5,
                     p.x, p.y, p.z, power,
                 );
-                if raw > 0.0 {
-                    let dmg = raw * ench_damage_multiplier(&p.armor, &p.armor_nbt, 2, p.eid as u64 ^ 0xB001);
-                    p.health = (p.health - dmg).max(0.0);
+                if survival::player_hurt(p, raw, survival::HURT_BLAST, false, tick) {
                     out.push((Arc::clone(&p.tx), p.health, p.food));
                 }
             }
@@ -5114,928 +5068,6 @@ fn physics_step(world: &World, dim: i32, x: i32, y: i32, z: i32) {
 }
 
 // ---------- v3: craft / four ----------
-fn smelt_result(item: i16) -> i16 {
-    match rules::gameplay::furnace_recipe_1to1(item, 0) {
-        Some(r) => r.out_id,
-        None => -1,
-    }
-}
-// Four vanilla: cuisson 200 ticks, combustible selon fuel_ticks, recul si plus de feu.
-fn furnace_tick(world: &World) {
-    let keys: Vec<(i32, i32, i32, i32)> = { let g = world.lock(); g.furnaces.keys().map(|k| *k).collect() };
-    for key in keys.iter() {
-        let mut lit_block: i32 = -1;
-        {
-            let mut g = world.lock();
-            let state = g.furnace_state.entry(*key).or_insert((0, 0, 0, 0));
-            let mut burn = state.0; let mut cook = state.1; let mut burn_total = state.2; let mut xp_milli = state.3;
-            if let Some(slots) = g.furnaces.get_mut(key) {
-                let input = match slots.get(0) { Some(v) => *v, None => (-1, 0, 0, 0) };
-                let fuel = match slots.get(1) { Some(v) => *v, None => (-1, 0, 0, 0) };
-                let output = match slots.get(2) { Some(v) => *v, None => (-1, 0, 0, 0) };
-                let smelted = smelt_result(input.0);
-                let can = smelted > 0 && input.1 > 0 && (output.0 == -1 || (output.0 == smelted && output.1 < 64));
-                if burn == 0 && can && fuel_ticks(fuel.0) > 0 && fuel.1 > 0 {
-                    burn = fuel_ticks(fuel.0);
-                    burn_total = burn;
-                    if let Some(f) = slots.get_mut(1) {
-                        if fuel.0 == 327 { *f = (325, 1, 0, 0); }
-                        else { f.1 = f.1.wrapping_sub(1); if f.1 == 0 { *f = (-1, 0, 0, 0); } }
-                    }
-                }
-                if burn > 0 {
-                    burn -= 1;
-                    if can {
-                        cook += 1;
-                        if cook >= 200 {
-                            cook = 0;
-                            if input.0 == 19 && input.2 == 1 {
-                                if let Some(f) = slots.get_mut(1) {
-                                    if f.0 == 325 && f.1 == 1 {
-                                        *f = (326, 1, 0, 0);
-                                    }
-                                }
-                            }
-                            if let Some(i) = slots.get_mut(0) { i.1 = i.1.wrapping_sub(1); if i.1 == 0 { *i = (-1, 0, 0, 0); } }
-                            if let Some(o) = slots.get_mut(2) { *o = (smelted, output.1.wrapping_add(1), 0, 0); }
-                            xp_milli += (smelt_xp(input.0) * 1000.0) as i32;
-                        }
-                    } else if cook > 0 { cook = (cook - 2).max(0); }
-                } else if cook > 0 { cook = (cook - 2).max(0); }
-                lit_block = if burn > 0 { 62 } else { 61 };
-            }
-            if let Some(state) = g.furnace_state.get_mut(key) { *state = (burn, cook, burn_total, xp_milli); }
-            g.dirty = true; g.dirty_seq = g.dirty_seq.wrapping_add(1);
-        }
-        let cur = block_at_dim(world, key.3, key.0, key.1, key.2);
-        if lit_block > 0 && (cur >> 4 == 61 || cur >> 4 == 62) && (cur >> 4) != lit_block as u16 {
-            set_block_dim(world, key.3, key.0, key.1, key.2, (lit_block as u16) << 4 | (cur & 15));
-        }
-    }
-}
-// Alambic 1.8.9: 400 ticks (20 s), table complete 14 lignees rules::gameplay.
-fn brew_result(potion_damage: i16, ingredient: i16) -> i16 {
-    match rules::gameplay::brew_step_1to1(potion_damage, ingredient, 0) {
-        Some(dmg) => dmg,
-        None => -1,
-    }
-}
-fn brewing_tick(world: &World) {
-    let keys: Vec<(i32, i32, i32, i32)> = { let g = world.lock(); g.brewing.keys().map(|k| *k).collect() };
-    for key in keys.iter() {
-        let mut done = false;
-        {
-            let mut g = world.lock();
-            let timer = match g.brew_timer.get(key) { Some(v) => *v, None => 0 };
-            let can = match g.brewing.get(key) {
-                Some(slots) => {
-                    let ing = match slots.get(3) { Some(v) => *v, None => (-1, 0, 0, 0) };
-                    let mut any = false;
-                    for i in 0..3usize {
-                        if let Some(b) = slots.get(i) {
-                            if b.0 == 373 && brew_result(b.2, ing.0) >= 0 { any = true; }
-                        }
-                    }
-                    ing.1 > 0 && any
-                }
-                None => false,
-            };
-            if can {
-                if timer >= 400 {
-                    if let Some(slots) = g.brewing.get_mut(key) {
-                        let ing = match slots.get(3) { Some(v) => *v, None => (-1, 0, 0, 0) };
-                        for i in 0..3usize {
-                            let b = match slots.get(i) { Some(v) => *v, None => (-1, 0, 0, 0) };
-                            if b.0 == 373 {
-                                let r = brew_result(b.2, ing.0);
-                                if r >= 0 { if let Some(s) = slots.get_mut(i) { *s = (373, 1, r, 0); } }
-                            }
-                        }
-                        if let Some(s) = slots.get_mut(3) { s.1 = s.1.wrapping_sub(1); if s.1 == 0 { *s = (-1, 0, 0, 0); } }
-                    }
-                    g.brew_timer.insert(*key, 0);
-                    done = true;
-                } else {
-                    g.brew_timer.insert(*key, timer + 1);
-                }
-            } else if timer != 0 {
-                g.brew_timer.insert(*key, 0);
-            }
-        }
-        if done {
-            broadcast_dim(world, key.3, -1, 0x29, &sound_payload("random.fizz", key.0 as f64, key.1 as f64, key.2 as f64, 0.6, 100));
-        }
-    }
-}
-
-fn grid_id(grid: &Vec<(i16, u8, i16, i32)>, x: usize, y: usize) -> i16 {
-    match grid.get(y * 3 + x) { Some(v) => v.0, None => -1 }
-}
-fn match_shaped(grid: &Vec<(i16, u8, i16, i32)>, pat: &Vec<Vec<i16>>) -> bool {
-    // Normalise la boite englobante de la grille et du motif (miroir horizontal accepte)
-    let mut minx = 3usize; let mut miny = 3usize; let mut maxx = 0usize; let mut maxy = 0usize;
-    let mut any = false;
-    for y in 0..3usize { for x in 0..3usize {
-        if grid_id(grid, x, y) > 0 { any = true; if x < minx { minx = x; } if y < miny { miny = y; } if x > maxx { maxx = x; } if y > maxy { maxy = y; } }
-    } }
-    if !any { return false; }
-    let ph = pat.len();
-    let pw = match pat.get(0) { Some(r) => r.len(), None => 0 };
-    if pw == 0 || ph == 0 { return false; }
-    if maxx - minx + 1 != pw || maxy - miny + 1 != ph { return false; }
-    for mirror in 0..2 {
-        let mut ok = true;
-        for y in 0..ph { for x in 0..pw {
-            let want = match pat.get(y) { Some(r) => match r.get(if mirror == 0 { x } else { pw - 1 - x }) { Some(v) => *v, None => -1 }, None => -1 };
-            let got = grid_id(grid, minx + x, miny + y);
-            let matches = if want == -2 { got == 5 || got == 17 || got == 162 }
-                else if want == -3 { got == 17 || got == 162 }
-                else if want <= 0 { got <= 0 } else { got == want };
-            if !matches { ok = false; }
-        } }
-        if ok { return true; }
-    }
-    false
-}
-// ===== v8: recettes familles meta =====
-fn grid_cell_key(grid: &Vec<(i16, u8, i16, i32)>, x: usize, y: usize) -> i32 {
-    match grid.get(y * 3 + x) {
-        Some(slot) if slot.0 > 0 => (slot.0 as i32) * 16 + (slot.2 & 15) as i32,
-        _ => -1,
-    }
-}
-
-fn cell_matches(want: i32, got: i32) -> bool {
-    if want == -2 {
-        got / 16 == 5 // planches, toute essence
-    } else if want == -3 {
-        got / 16 == 17 || got / 16 == 162 // buches
-    } else if want == -4 {
-        got / 16 == 35 // laine, toute couleur
-    } else if want < 0 {
-        got < 0
-    } else {
-        got == want
-    }
-}
-
-// Meme normalisation que match_shaped() v4 (boite englobante + miroir),
-// mais comparaison id+meta.
-fn match_shaped_meta(grid: &Vec<(i16, u8, i16, i32)>, pat: &Vec<Vec<i32>>) -> bool {
-    let mut minx = 3usize;
-    let mut miny = 3usize;
-    let mut maxx = 0usize;
-    let mut maxy = 0usize;
-    let mut any = false;
-    for y in 0..3usize {
-        for x in 0..3usize {
-            if grid_cell_key(grid, x, y) >= 0 {
-                any = true;
-                if x < minx { minx = x; }
-                if y < miny { miny = y; }
-                if x > maxx { maxx = x; }
-                if y > maxy { maxy = y; }
-            }
-        }
-    }
-    if !any {
-        return false;
-    }
-    let ph = pat.len();
-    let pw = match pat.get(0) { Some(r) => r.len(), None => 0 };
-    if pw == 0 || ph == 0 || maxx - minx + 1 != pw || maxy - miny + 1 != ph {
-        return false;
-    }
-    for mirror in 0..2 {
-        let mut ok = true;
-        for y in 0..ph {
-            for x in 0..pw {
-                let want = match pat.get(y) {
-                    Some(r) => match r.get(if mirror == 0 { x } else { pw - 1 - x }) {
-                        Some(v) => *v,
-                        None => -1,
-                    },
-                    None => -1,
-                };
-                if !cell_matches(want, grid_cell_key(grid, minx + x, miny + y)) {
-                    ok = false;
-                }
-            }
-        }
-        if ok {
-            return true;
-        }
-    }
-    false
-}
-
-fn key(id: i16, meta: i16) -> i32 {
-    (id as i32) * 16 + meta as i32
-}
-
-// Retourne (item, count, meta). (-1, 0, 0) = aucune recette.
-fn craft_result_v5(grid: &Vec<(i16, u8, i16, i32)>) -> (i16, u8, i16) {
-    // Comptage shapeless par id+meta.
-    let mut counts: HashMap<i32, i32> = HashMap::new();
-    let mut total: i32 = 0;
-    for slot in grid.iter() {
-        if slot.0 > 0 {
-            let k = key(slot.0, slot.2 & 15);
-            let c = match counts.get(&k) { Some(v) => *v, None => 0 };
-            counts.insert(k, c + 1);
-            total += 1;
-        }
-    }
-    let get = |id: i16, meta: i16| -> i32 {
-        match counts.get(&key(id, meta)) { Some(v) => *v, None => 0 }
-    };
-
-    // --- Bois : buche -> planches de la meme essence -------------------------
-    if total == 1 {
-        for m in 0..4i16 {
-            if get(17, m) == 1 { return (5, 4, m); }
-        }
-        for m in 0..2i16 {
-            if get(162, m) == 1 { return (5, 4, 4 + m); }
-        }
-        // Teintures depuis fleurs/plantes (1 -> 2 colorants).
-        let dye_src: [(i16, i16, i16); 14] = [
-            (37, 0, 11), (38, 0, 1), (38, 1, 12), (38, 2, 5), (38, 3, 7),
-            (38, 4, 1), (38, 5, 14), (38, 6, 7), (38, 7, 9), (38, 8, 7),
-            (175, 0, 11), (175, 1, 5), (175, 4, 1), (175, 5, 9),
-        ];
-        for (id, meta, dye) in dye_src.iter() {
-            if get(*id, *meta) == 1 { return (351, 2, *dye); }
-        }
-        // Os -> poudre d'os (corrige la meta perdue du craft v4).
-        if get(352, 0) == 1 { return (351, 3, 15); }
-    }
-
-    // --- Couleurs : laine blanche + colorant -> laine coloree ----------------
-    // Meta laine 0=blanc..15=noir, meta colorant inverse : dye = 15 - laine.
-    if total == 2 && get(35, 0) == 1 {
-        for dye in 0..16i16 {
-            if get(351, dye) == 1 {
-                return (35, 1, 15 - dye);
-            }
-        }
-    }
-    // Melanges de colorants shapeless (w13).
-    if total == 2 {
-        let mixes: [(i16, i16, i16); 9] = [
-            (1, 11, 14), (4, 2, 6), (4, 1, 5), (2, 15, 10), (1, 15, 9),
-            (0, 15, 8), (8, 15, 7), (4, 15, 12), (5, 9, 13),
-        ];
-        for (a, b, out) in mixes.iter() {
-            if get(351, *a) == 1 && get(351, *b) == 1 {
-                return (351, 2, *out);
-            }
-        }
-    }
-
-    // --- Bois : familles par essence ------------------------------------------
-    // m = meta planches 0 chene, 1 epicea, 2 bouleau, 3 jungle, 4 acacia,
-    // 5 chene noir. Ids escaliers/clotures/portillons/portes selon w13.
-    let wood_stairs: [i16; 6] = [53, 134, 135, 136, 163, 164];
-    let wood_fences: [i16; 6] = [85, 188, 189, 190, 192, 191];
-    let wood_gates: [i16; 6] = [107, 183, 184, 185, 187, 186];
-    let wood_doors: [i16; 6] = [324, 427, 428, 429, 430, 431];
-    for m in 0..6i16 {
-        let p = key(5, m);
-        let s = key(280, 0);
-        if match_shaped_meta(grid, &vec![vec![p, p, p]]) {
-            return (126, 6, m); // dalle bois
-        }
-        if match_shaped_meta(grid, &vec![
-            vec![p, -1, -1], vec![p, p, -1], vec![p, p, p]]) {
-            let id = match wood_stairs.get(m as usize) { Some(v) => *v, None => 53 };
-            return (id, 4, 0);
-        }
-        if match_shaped_meta(grid, &vec![vec![p, s, p], vec![p, s, p]]) {
-            let id = match wood_fences.get(m as usize) { Some(v) => *v, None => 85 };
-            return (id, 3, 0);
-        }
-        if match_shaped_meta(grid, &vec![vec![s, p, s], vec![s, p, s]]) {
-            let id = match wood_gates.get(m as usize) { Some(v) => *v, None => 107 };
-            return (id, 1, 0);
-        }
-        if match_shaped_meta(grid, &vec![vec![p, p], vec![p, p], vec![p, p]]) {
-            let id = match wood_doors.get(m as usize) { Some(v) => *v, None => 324 };
-            return (id, 3, 0);
-        }
-    }
-
-    // --- Couleurs : familles par couleur --------------------------------------
-    for color in 0..16i16 {
-        let dye = key(351, 15 - color);
-        let wool = key(35, color);
-        if match_shaped_meta(grid, &vec![vec![wool, wool]]) {
-            return (171, 3, color); // tapis
-        }
-        let glass = key(20, 0);
-        if match_shaped_meta(grid, &vec![
-            vec![glass, glass, glass],
-            vec![glass, dye, glass],
-            vec![glass, glass, glass]]) {
-            return (95, 8, color); // verre teinte
-        }
-        let stained = key(95, color);
-        if match_shaped_meta(grid, &vec![
-            vec![stained, stained, stained],
-            vec![stained, stained, stained]]) {
-            return (160, 16, color); // vitre teintee
-        }
-        let clay = key(172, 0);
-        if match_shaped_meta(grid, &vec![
-            vec![clay, clay, clay],
-            vec![clay, dye, clay],
-            vec![clay, clay, clay]]) {
-            return (159, 8, color); // argile teintee
-        }
-        let stick = key(280, 0);
-        if match_shaped_meta(grid, &vec![
-            vec![wool, wool, wool],
-            vec![wool, wool, wool],
-            vec![-1, stick, -1]]) {
-            return (425, 1, color); // banniere (motifs non geres)
-        }
-    }
-    // Laine depuis ficelle.
-    let string = key(287, 0);
-    if match_shaped_meta(grid, &vec![vec![string, string], vec![string, string]]) {
-        return (35, 1, 0);
-    }
-
-    // --- Tout le reste : recettes v4 inchangees -------------------------------
-    let (id, count) = craft_result(grid);
-    (id, count, 0)
-}
-
-
-
-
-// ===== v9: table recettes 366 w13 integree =====
-#[derive(Drop)]
-struct CraftRecipe {
-    shaped: bool,
-    w: u8,
-    h: u8,
-    cells: Vec<u32>,
-    out: u32,
-    n: u8,
-}
-fn rk(id: u16, meta: u16) -> u32 { (id as u32) * 256 + (meta as u32) }
-fn rkid(key: u32) -> u16 { (key / 256) as u16 }
-fn rkmeta(key: u32) -> u16 { (key % 256) as u16 }
-const RWILD: u16 = 255;
-
-fn rsh(v: &mut Vec<CraftRecipe>, w: u8, h: u8, cells: &[u32], out: u32, n: u8) {
-    let mut c: Vec<u32> = Vec::new();
-    for i in 0..cells.len() { c.push(cells[i]); }
-    v.push(CraftRecipe { shaped: true, w: w, h: h, cells: c, out: out, n: n });
-}
-fn rsl(v: &mut Vec<CraftRecipe>, ings: &[u32], out: u32, n: u8) {
-    let mut c: Vec<u32> = Vec::new();
-    for i in 0..ings.len() { c.push(ings[i]); }
-    v.push(CraftRecipe { shaped: false, w: 0, h: 0, cells: c, out: out, n: n });
-}
-
-// --- Table des recettes 1.8.9 ------------------------------------------------
-// Familles generees : outils 5 materiaux, armures 4 sets, bois 6 essences,
-// teintures/laine/tapis/vitre/argile/banniere 16 couleurs, dalles/escaliers.
-fn craft_table_v9() -> Vec<CraftRecipe> {
-    let mut v: Vec<CraftRecipe> = Vec::new();
-    // Bois : buches -> planches (chene/bouleau/sapin/jungle = 17 meta 0..3,
-    // acacia/chenne noir = 162 meta 0..1), planches meta 0..5.
-    for m in 0..4u16 { rsl(&mut v, &[rk(17, m)], rk(5, m), 4); }
-    for m in 0..2u16 { rsl(&mut v, &[rk(162, m)], rk(5, 4 + m), 4); }
-    // Batons, etabli, coffre, coffre piege, ender chest, four, jukebox, note.
-    rsh(&mut v, 1, 2, &[rk(5, RWILD), rk(5, RWILD)], rk(280, 0), 4);
-    rsh(&mut v, 2, 2, &[rk(5, RWILD), rk(5, RWILD), rk(5, RWILD), rk(5, RWILD)], rk(58, 0), 1);
-    let ring5 = [rk(5, RWILD), rk(5, RWILD), rk(5, RWILD), rk(5, RWILD), 0, rk(5, RWILD), rk(5, RWILD), rk(5, RWILD), rk(5, RWILD)];
-    rsh(&mut v, 3, 3, &ring5, rk(54, 0), 1);
-    rsh(&mut v, 3, 3, &[rk(5, RWILD), rk(5, RWILD), rk(5, RWILD), rk(5, RWILD), rk(131, 0), rk(5, RWILD), rk(5, RWILD), rk(5, RWILD), rk(5, RWILD)], rk(146, 0), 1);
-    rsh(&mut v, 3, 3, &[rk(49, 0), rk(49, 0), rk(49, 0), rk(49, 0), rk(381, 0), rk(49, 0), rk(49, 0), rk(49, 0), rk(49, 0)], rk(130, 0), 1);
-    let ring4 = [rk(4, 0), rk(4, 0), rk(4, 0), rk(4, 0), 0, rk(4, 0), rk(4, 0), rk(4, 0), rk(4, 0)];
-    rsh(&mut v, 3, 3, &ring4, rk(61, 0), 1);
-    rsh(&mut v, 3, 3, &[rk(5, RWILD), rk(5, RWILD), rk(5, RWILD), rk(5, RWILD), rk(264, 0), rk(5, RWILD), rk(5, RWILD), rk(5, RWILD), rk(5, RWILD)], rk(84, 0), 1);
-    rsh(&mut v, 3, 3, &[rk(5, RWILD), rk(5, RWILD), rk(5, RWILD), rk(5, RWILD), rk(331, 0), rk(5, RWILD), rk(5, RWILD), rk(5, RWILD), rk(5, RWILD)], rk(25, 0), 1);
-    // Torches (charbon + charbon de bois), torche redstone.
-    rsh(&mut v, 1, 2, &[rk(263, 0), rk(280, 0)], rk(50, 0), 4);
-    rsh(&mut v, 1, 2, &[rk(263, 1), rk(280, 0)], rk(50, 0), 4);
-    rsh(&mut v, 1, 2, &[rk(331, 0), rk(280, 0)], rk(76, 0), 1);
-    // Outils : materiaux planches/cobble/fer/or/diamant.
-    let mats: [u32; 5] = [rk(5, RWILD), rk(4, 0), rk(265, 0), rk(266, 0), rk(264, 0)];
-    let tools: [[u16; 5]; 5] = [
-        [270, 268, 271, 269, 290], [274, 272, 275, 273, 291],
-        [257, 267, 258, 256, 292], [285, 283, 286, 284, 294],
-        [278, 276, 279, 277, 293],
-    ]; // pioche, epee, hache, pelle, houe
-    for i in 0..5 {
-        let m = mats[i]; let s = rk(280, 0);
-        rsh(&mut v, 3, 3, &[m, m, m, 0, s, 0, 0, s, 0], rk(tools[i][0], 0), 1);
-        rsh(&mut v, 1, 3, &[m, m, s], rk(tools[i][1], 0), 1);
-        rsh(&mut v, 2, 3, &[m, m, m, s, 0, s], rk(tools[i][2], 0), 1);
-        rsh(&mut v, 1, 3, &[m, s, s], rk(tools[i][3], 0), 1);
-        rsh(&mut v, 2, 3, &[m, m, 0, s, 0, s], rk(tools[i][4], 0), 1);
-    }
-    // Armures cuir/fer/or/diamant (maille non craftable).
-    let amats: [u32; 4] = [rk(334, 0), rk(265, 0), rk(266, 0), rk(264, 0)];
-    let armor: [[u16; 4]; 4] = [
-        [298, 299, 300, 301], [306, 307, 308, 309],
-        [314, 315, 316, 317], [310, 311, 312, 313],
-    ];
-    for i in 0..4 {
-        let m = amats[i];
-        rsh(&mut v, 3, 2, &[m, m, m, m, 0, m], rk(armor[i][0], 0), 1);
-        rsh(&mut v, 3, 3, &[m, 0, m, m, m, m, m, m, m], rk(armor[i][1], 0), 1);
-        rsh(&mut v, 3, 3, &[m, m, m, m, 0, m, m, 0, m], rk(armor[i][2], 0), 1);
-        rsh(&mut v, 3, 2, &[m, 0, m, m, 0, m], rk(armor[i][3], 0), 1);
-    }
-    // Blocs de stockage 9 <-> 1.
-    let store: [(u16, u16, u16); 10] = [
-        (265, 42, 0), (266, 41, 0), (264, 57, 0), (388, 133, 0), (331, 152, 0),
-        (263, 173, 0), (341, 165, 0), (360, 103, 0), (337, 82, 0), (79, 174, 0),
-    ];
-    for i in 0..10 {
-        let (item, block, _) = store[i];
-        let mut nine: Vec<u32> = Vec::new();
-        for _ in 0..9 { nine.push(rk(item, 0)); }
-        rsh(&mut v, 3, 3, &nine, rk(block, 0), 1);
-        if block != 174 { rsl(&mut v, &[rk(block, 0)], rk(item, 0), 9); }
-    }
-    rsl(&mut v, &[rk(22, 0)], rk(351, 4), 9); // bloc lapis -> lapis
-    rsh(&mut v, 3, 3, &[rk(351, 4), rk(351, 4), rk(351, 4), rk(351, 4), rk(351, 4), rk(351, 4), rk(351, 4), rk(351, 4), rk(351, 4)], rk(22, 0), 1);
-    rsh(&mut v, 3, 3, &[rk(296, 0), rk(296, 0), rk(296, 0), rk(296, 0), rk(296, 0), rk(296, 0), rk(296, 0), rk(296, 0), rk(296, 0)], rk(170, 0), 1);
-    rsl(&mut v, &[rk(170, 0)], rk(296, 0), 9);
-    rsh(&mut v, 3, 1, &[rk(80, 0), rk(80, 0), rk(80, 0)], rk(78, 0), 6); // couches de neige
-    rsh(&mut v, 2, 2, &[rk(332, 0), rk(332, 0), rk(332, 0), rk(332, 0)], rk(80, 0), 1);
-    rsh(&mut v, 2, 2, &[rk(348, 0), rk(348, 0), rk(348, 0), rk(348, 0)], rk(89, 0), 1);
-    // Pierre et variantes.
-    rsh(&mut v, 2, 2, &[rk(4, 0), rk(4, 0), rk(4, 0), rk(4, 0)], rk(98, 0), 4);
-    rsl(&mut v, &[rk(98, 0), rk(106, 0)], rk(98, 1), 1);
-    rsl(&mut v, &[rk(4, 0), rk(106, 0)], rk(48, 0), 1);
-    rsh(&mut v, 2, 2, &[rk(98, 0), rk(98, 0), rk(98, 0), rk(98, 0)], rk(98, 3), 4);
-    rsl(&mut v, &[rk(4, 0), rk(406, 0), rk(4, 0), rk(406, 0)], rk(1, 3), 2); // diorite
-    rsl(&mut v, &[rk(1, 3), rk(406, 0)], rk(1, 1), 1); // granite
-    rsl(&mut v, &[rk(1, 3), rk(4, 0)], rk(1, 5), 2); // andesite
-    for (raw, pol) in [(1u16, 2u16), (3, 4), (5, 6)] {
-        rsh(&mut v, 2, 2, &[rk(1, raw), rk(1, raw), rk(1, raw), rk(1, raw)], rk(1, pol), 4);
-    }
-    rsh(&mut v, 2, 2, &[rk(12, 0), rk(12, 0), rk(12, 0), rk(12, 0)], rk(24, 0), 1);
-    rsh(&mut v, 2, 2, &[rk(12, 1), rk(12, 1), rk(12, 1), rk(12, 1)], rk(179, 0), 1);
-    rsh(&mut v, 2, 2, &[rk(44, 1), rk(44, 1), rk(44, 1), rk(44, 1)], rk(24, 2), 1);
-    rsh(&mut v, 2, 2, &[rk(182, 0), rk(182, 0), rk(182, 0), rk(182, 0)], rk(179, 2), 1);
-    rsl(&mut v, &[rk(24, 0)], rk(12, 0), 4);
-    rsl(&mut v, &[rk(179, 0)], rk(12, 1), 4);
-    rsh(&mut v, 2, 2, &[rk(336, 0), rk(336, 0), rk(336, 0), rk(336, 0)], rk(45, 0), 1);
-    rsh(&mut v, 2, 2, &[rk(405, 0), rk(405, 0), rk(405, 0), rk(405, 0)], rk(112, 0), 1);
-    rsl(&mut v, &[rk(112, 0)], rk(405, 0), 4);
-    rsh(&mut v, 2, 2, &[rk(406, 0), rk(406, 0), rk(406, 0), rk(406, 0)], rk(155, 0), 1);
-    rsh(&mut v, 1, 2, &[rk(44, 7), rk(44, 7)], rk(155, 2), 1);
-    rsh(&mut v, 2, 2, &[rk(155, 0), rk(155, 0), rk(155, 0), rk(155, 0)], rk(155, 1), 1);
-    rsh(&mut v, 2, 2, &[rk(168, 0), rk(168, 0), rk(168, 0), rk(168, 0)], rk(168, 1), 1);
-    rsh(&mut v, 3, 3, &[rk(409, 0), rk(409, 0), rk(409, 0), rk(409, 0), rk(409, 0), rk(409, 0), rk(409, 0), rk(409, 0), rk(409, 0)], rk(168, 0), 1);
-    rsh(&mut v, 3, 3, &[rk(409, 0), rk(410, 0), rk(409, 0), rk(410, 0), rk(410, 0), rk(410, 0), rk(409, 0), rk(410, 0), rk(409, 0)], rk(168, 2), 1);
-    rsh(&mut v, 3, 3, &[rk(410, 0), rk(410, 0), rk(410, 0), rk(410, 0), rk(410, 0), rk(410, 0), rk(410, 0), rk(410, 0), rk(410, 0)], rk(169, 0), 1);
-    rsh(&mut v, 2, 2, &[rk(3, 0), rk(13, 0), rk(13, 0), rk(3, 0)], rk(3, 1), 4); // terre grossiere
-    // Dalles et escaliers.
-    let slab_src: [(u32, u16); 8] = [
-        (rk(1, 0), 0), (rk(24, 0), 1), (rk(4, 0), 3), (rk(45, 0), 4),
-        (rk(98, 0), 5), (rk(112, 0), 6), (rk(155, 0), 7), (rk(179, 0), 0),
-    ];
-    for i in 0..8 {
-        let (src, meta) = slab_src[i];
-        let out = if i == 7 { rk(182, 0) } else { rk(44, meta) };
-        rsh(&mut v, 3, 1, &[src, src, src], out, 6);
-    }
-    for m in 0..6u16 {
-        rsh(&mut v, 3, 1, &[rk(5, m), rk(5, m), rk(5, m)], rk(126, m), 6);
-    }
-    let stair_src: [(u32, u16); 9] = [
-        (rk(4, 0), 67), (rk(45, 0), 108), (rk(98, 0), 109), (rk(112, 0), 114),
-        (rk(24, 0), 128), (rk(155, 0), 156), (rk(179, 0), 180), (rk(1, 0), 67), (rk(4, 0), 67),
-    ];
-    for i in 0..7 {
-        let (src, out) = stair_src[i];
-        rsh(&mut v, 3, 3, &[src, 0, 0, src, src, 0, src, src, src], rk(out, 0), 4);
-    }
-    let wood_stairs: [u16; 6] = [53, 134, 135, 136, 163, 164];
-    for m in 0..6u16 {
-        let src = rk(5, m);
-        rsh(&mut v, 3, 3, &[src, 0, 0, src, src, 0, src, src, src], rk(wood_stairs[m as usize], 0), 4);
-    }
-    // Portes, trappes, clotures, portillons, boutons, plaques, echelle, panneau.
-    let wood_doors: [u16; 6] = [324, 427, 428, 429, 430, 431];
-    for m in 0..6u16 {
-        let src = rk(5, m);
-        rsh(&mut v, 2, 3, &[src, src, src, src, src, src], rk(wood_doors[m as usize], 0), 3);
-    }
-    rsh(&mut v, 2, 3, &[rk(265, 0), rk(265, 0), rk(265, 0), rk(265, 0), rk(265, 0), rk(265, 0)], rk(330, 0), 3);
-    rsh(&mut v, 3, 2, &[rk(5, RWILD), rk(5, RWILD), rk(5, RWILD), rk(5, RWILD), rk(5, RWILD), rk(5, RWILD)], rk(96, 0), 2);
-    rsh(&mut v, 3, 2, &[rk(265, 0), rk(265, 0), rk(265, 0), rk(265, 0), rk(265, 0), rk(265, 0)], rk(167, 0), 1);
-    let fences: [u16; 6] = [85, 188, 189, 190, 192, 191];
-    let gates: [u16; 6] = [107, 183, 184, 185, 187, 186];
-    for m in 0..6u16 {
-        let src = rk(5, m); let s = rk(280, 0);
-        rsh(&mut v, 3, 2, &[src, s, src, src, s, src], rk(fences[m as usize], 0), 3);
-        rsh(&mut v, 3, 2, &[s, src, s, s, src, s], rk(gates[m as usize], 0), 1);
-    }
-    rsh(&mut v, 3, 2, &[rk(4, 0), rk(4, 0), rk(4, 0), rk(4, 0), rk(4, 0), rk(4, 0)], rk(139, 0), 6);
-    rsh(&mut v, 3, 2, &[rk(48, 0), rk(48, 0), rk(48, 0), rk(48, 0), rk(48, 0), rk(48, 0)], rk(139, 1), 6);
-    rsl(&mut v, &[rk(1, 0)], rk(77, 0), 1);
-    rsl(&mut v, &[rk(5, RWILD)], rk(143, 0), 1);
-    rsh(&mut v, 2, 1, &[rk(1, 0), rk(1, 0)], rk(70, 0), 1);
-    rsh(&mut v, 2, 1, &[rk(5, RWILD), rk(5, RWILD)], rk(72, 0), 1);
-    rsh(&mut v, 2, 1, &[rk(265, 0), rk(265, 0)], rk(147, 0), 1);
-    rsh(&mut v, 2, 1, &[rk(266, 0), rk(266, 0)], rk(148, 0), 1);
-    rsh(&mut v, 3, 3, &[rk(280, 0), 0, rk(280, 0), rk(280, 0), rk(280, 0), rk(280, 0), rk(280, 0), 0, rk(280, 0)], rk(65, 0), 3);
-    rsh(&mut v, 3, 3, &[rk(5, RWILD), rk(5, RWILD), rk(5, RWILD), rk(5, RWILD), rk(5, RWILD), rk(5, RWILD), 0, rk(280, 0), 0], rk(323, 0), 3);
-    // Verre, vitres, barreaux.
-    rsh(&mut v, 3, 2, &[rk(20, 0), rk(20, 0), rk(20, 0), rk(20, 0), rk(20, 0), rk(20, 0)], rk(102, 0), 16);
-    rsh(&mut v, 3, 2, &[rk(265, 0), rk(265, 0), rk(265, 0), rk(265, 0), rk(265, 0), rk(265, 0)], rk(101, 0), 16);
-    // Redstone.
-    rsh(&mut v, 3, 2, &[rk(76, 0), rk(331, 0), rk(76, 0), rk(1, 0), rk(1, 0), rk(1, 0)], rk(356, 0), 1); // repeteur
-    rsh(&mut v, 3, 3, &[0, rk(76, 0), 0, rk(76, 0), rk(406, 0), rk(76, 0), rk(1, 0), rk(1, 0), rk(1, 0)], rk(404, 0), 1); // comparateur
-    rsh(&mut v, 3, 3, &[rk(5, RWILD), rk(5, RWILD), rk(5, RWILD), rk(4, 0), rk(265, 0), rk(4, 0), rk(4, 0), rk(331, 0), rk(4, 0)], rk(33, 0), 1);
-    rsl(&mut v, &[rk(33, 0), rk(341, 0)], rk(29, 0), 1);
-    rsh(&mut v, 3, 3, &[rk(4, 0), rk(4, 0), rk(4, 0), rk(4, 0), rk(261, 0), rk(4, 0), rk(4, 0), rk(331, 0), rk(4, 0)], rk(23, 0), 1);
-    rsh(&mut v, 3, 3, &[rk(4, 0), rk(4, 0), rk(4, 0), rk(4, 0), 0, rk(4, 0), rk(4, 0), rk(331, 0), rk(4, 0)], rk(158, 0), 1);
-    rsh(&mut v, 3, 3, &[rk(265, 0), 0, rk(265, 0), rk(265, 0), rk(54, 0), rk(265, 0), 0, rk(265, 0), 0], rk(154, 0), 1);
-    rsh(&mut v, 1, 2, &[rk(280, 0), rk(4, 0)], rk(69, 0), 1);
-    // Corrige audit F-1 : 6 cellules = 3x2 (et non 3x3, qui debordait
-    // rec.cells[i] dans craft_match_v9 et crashait le serveur).
-    rsh(&mut v, 3, 2, &[rk(265, 0), rk(280, 0), rk(265, 0), rk(5, RWILD), rk(5, RWILD), rk(5, RWILD)], rk(131, 0), 2);
-    rsh(&mut v, 3, 2, &[rk(126, RWILD), rk(126, RWILD), rk(126, RWILD), rk(406, 0), rk(406, 0), rk(406, 0)], rk(151, 0), 1);
-    rsh(&mut v, 3, 3, &[rk(348, 0), rk(348, 0), rk(348, 0), rk(348, 0), rk(331, 0), rk(348, 0), rk(348, 0), rk(348, 0), rk(348, 0)], rk(123, 0), 1);
-    rsh(&mut v, 3, 3, &[rk(289, 0), rk(12, RWILD), rk(289, 0), rk(12, RWILD), rk(289, 0), rk(12, RWILD), rk(289, 0), rk(12, RWILD), rk(289, 0)], rk(46, 0), 1);
-    // Rails et wagonnets.
-    rsh(&mut v, 3, 3, &[rk(265, 0), 0, rk(265, 0), rk(265, 0), rk(280, 0), rk(265, 0), rk(265, 0), 0, rk(265, 0)], rk(66, 0), 16);
-    rsh(&mut v, 3, 3, &[rk(266, 0), 0, rk(266, 0), rk(266, 0), rk(280, 0), rk(266, 0), rk(266, 0), rk(331, 0), rk(266, 0)], rk(27, 0), 6);
-    rsh(&mut v, 3, 3, &[rk(265, 0), 0, rk(265, 0), rk(265, 0), rk(70, 0), rk(265, 0), rk(265, 0), rk(331, 0), rk(265, 0)], rk(28, 0), 6);
-    rsh(&mut v, 3, 3, &[rk(265, 0), 0, rk(265, 0), rk(265, 0), rk(76, 0), rk(265, 0), rk(265, 0), rk(331, 0), rk(265, 0)], rk(157, 0), 6);
-    rsh(&mut v, 3, 2, &[rk(265, 0), 0, rk(265, 0), rk(265, 0), rk(265, 0), rk(265, 0)], rk(328, 0), 1);
-    rsl(&mut v, &[rk(328, 0), rk(54, 0)], rk(342, 0), 1);
-    rsl(&mut v, &[rk(328, 0), rk(61, 0)], rk(343, 0), 1);
-    rsl(&mut v, &[rk(328, 0), rk(46, 0)], rk(407, 0), 1);
-    rsl(&mut v, &[rk(328, 0), rk(154, 0)], rk(408, 0), 1);
-    rsh(&mut v, 3, 2, &[rk(5, RWILD), 0, rk(5, RWILD), rk(5, RWILD), rk(5, RWILD), rk(5, RWILD)], rk(333, 0), 1);
-    // Combat / outils speciaux.
-    rsh(&mut v, 3, 3, &[0, rk(280, 0), rk(287, 0), rk(280, 0), 0, rk(287, 0), 0, rk(280, 0), rk(287, 0)], rk(261, 0), 1);
-    rsh(&mut v, 1, 3, &[rk(318, 0), rk(280, 0), rk(288, 0)], rk(262, 0), 4);
-    rsh(&mut v, 2, 2, &[rk(265, 0), rk(318, 0), 0, 0], rk(259, 0), 1);
-    rsh(&mut v, 2, 2, &[rk(265, 0), 0, 0, rk(318, 0)], rk(259, 0), 1);
-    rsh(&mut v, 3, 2, &[rk(265, 0), 0, rk(265, 0), 0, rk(265, 0), 0], rk(325, 0), 1);
-    rsh(&mut v, 2, 2, &[rk(265, 0), 0, 0, rk(265, 0)], rk(359, 0), 1);
-    rsh(&mut v, 3, 3, &[0, 0, rk(280, 0), 0, rk(280, 0), rk(287, 0), rk(280, 0), 0, rk(287, 0)], rk(346, 0), 1);
-    rsl(&mut v, &[rk(346, 0), rk(391, 0)], rk(398, 0), 1);
-    // Divers blocs utilitaires.
-    rsh(&mut v, 3, 3, &[rk(5, RWILD), rk(5, RWILD), rk(5, RWILD), rk(340, 0), rk(340, 0), rk(340, 0), rk(5, RWILD), rk(5, RWILD), rk(5, RWILD)], rk(47, 0), 1);
-    rsh(&mut v, 3, 3, &[0, rk(340, 0), 0, rk(264, 0), rk(49, 0), rk(264, 0), rk(49, 0), rk(49, 0), rk(49, 0)], rk(116, 0), 1);
-    rsh(&mut v, 3, 3, &[rk(42, 0), rk(42, 0), rk(42, 0), 0, rk(265, 0), 0, rk(265, 0), rk(265, 0), rk(265, 0)], rk(145, 0), 1);
-    rsh(&mut v, 3, 3, &[0, rk(20, 0), 0, rk(20, 0), rk(399, 0), rk(20, 0), rk(49, 0), rk(49, 0), rk(49, 0)], rk(138, 0), 1);
-    rsh(&mut v, 3, 2, &[0, rk(369, 0), 0, rk(4, 0), rk(4, 0), rk(4, 0)], rk(379, 0), 1);
-    rsh(&mut v, 3, 2, &[rk(265, 0), 0, rk(265, 0), rk(265, 0), rk(265, 0), rk(265, 0)], rk(380, 0), 1);
-    rsh(&mut v, 3, 2, &[rk(336, 0), 0, rk(336, 0), 0, rk(336, 0), 0], rk(390, 0), 1);
-    rsh(&mut v, 3, 3, &[rk(280, 0), rk(280, 0), rk(280, 0), rk(280, 0), rk(334, 0), rk(280, 0), rk(280, 0), rk(280, 0), rk(280, 0)], rk(321, 0), 1);
-    rsh(&mut v, 3, 3, &[rk(280, 0), rk(280, 0), rk(280, 0), rk(280, 0), rk(334, 0), rk(280, 0), rk(280, 0), rk(280, 0), rk(280, 0)], rk(389, 0), 1);
-    rsh(&mut v, 3, 3, &[rk(287, 0), rk(287, 0), 0, rk(287, 0), rk(341, 0), 0, 0, 0, rk(287, 0)], rk(420, 0), 1);
-    rsh(&mut v, 3, 3, &[0, rk(280, 0), 0, 0, rk(280, 0), 0, rk(126, RWILD), rk(126, RWILD), rk(126, RWILD)], rk(416, 0), 1);
-    rsh(&mut v, 3, 2, &[rk(35, RWILD), rk(35, RWILD), rk(35, RWILD), rk(5, RWILD), rk(5, RWILD), rk(5, RWILD)], rk(355, 0), 1);
-    rsl(&mut v, &[rk(86, 0), rk(50, 0)], rk(91, 0), 1);
-    // Papier, livre, carte, boussole, montre.
-    rsh(&mut v, 3, 1, &[rk(338, 0), rk(338, 0), rk(338, 0)], rk(339, 0), 3);
-    rsl(&mut v, &[rk(339, 0), rk(339, 0), rk(339, 0), rk(334, 0)], rk(340, 0), 1);
-    rsh(&mut v, 3, 3, &[rk(339, 0), rk(339, 0), rk(339, 0), rk(339, 0), rk(345, 0), rk(339, 0), rk(339, 0), rk(339, 0), rk(339, 0)], rk(395, 0), 1);
-    rsl(&mut v, &[rk(395, 0)], rk(358, 0), 1);
-    rsh(&mut v, 3, 3, &[0, rk(265, 0), 0, rk(265, 0), rk(331, 0), rk(265, 0), 0, rk(265, 0), 0], rk(345, 0), 1);
-    rsh(&mut v, 3, 3, &[0, rk(266, 0), 0, rk(266, 0), rk(331, 0), rk(266, 0), 0, rk(266, 0), 0], rk(347, 0), 1);
-    // Nourriture.
-    rsh(&mut v, 3, 1, &[rk(296, 0), rk(296, 0), rk(296, 0)], rk(297, 0), 1);
-    rsh(&mut v, 3, 3, &[rk(335, 0), rk(335, 0), rk(335, 0), rk(353, 0), rk(344, 0), rk(353, 0), rk(296, 0), rk(296, 0), rk(296, 0)], rk(354, 0), 1);
-    rsh(&mut v, 3, 1, &[rk(296, 0), rk(351, 3), rk(296, 0)], rk(357, 0), 8);
-    rsh(&mut v, 3, 3, &[rk(353, 0), rk(353, 0), rk(353, 0), rk(344, 0), rk(86, 0), rk(344, 0), 0, 0, 0], rk(400, 0), 1);
-    rsl(&mut v, &[rk(39, 0), rk(40, 0), rk(281, 0)], rk(282, 0), 1);
-    rsl(&mut v, &[rk(412, 0), rk(391, 0), rk(393, 0), rk(39, RWILD), rk(281, 0)], rk(413, 0), 1);
-    rsh(&mut v, 3, 2, &[rk(5, RWILD), 0, rk(5, RWILD), 0, rk(5, RWILD), 0], rk(281, 0), 4);
-    rsh(&mut v, 3, 3, &[rk(371, 0), rk(371, 0), rk(371, 0), rk(371, 0), rk(391, 0), rk(371, 0), rk(371, 0), rk(371, 0), rk(371, 0)], rk(396, 0), 1);
-    rsh(&mut v, 3, 3, &[rk(266, 0), rk(266, 0), rk(266, 0), rk(266, 0), rk(260, 0), rk(266, 0), rk(266, 0), rk(266, 0), rk(266, 0)], rk(322, 0), 1);
-    rsh(&mut v, 3, 3, &[rk(41, 0), rk(41, 0), rk(41, 0), rk(41, 0), rk(260, 0), rk(41, 0), rk(41, 0), rk(41, 0), rk(41, 0)], rk(322, 1), 1);
-    rsl(&mut v, &[rk(338, 0)], rk(353, 0), 1);
-    rsl(&mut v, &[rk(360, 0)], rk(362, 0), 1);
-    rsl(&mut v, &[rk(86, 0)], rk(361, 0), 4);
-    rsl(&mut v, &[rk(375, 0), rk(39, 0), rk(353, 0)], rk(376, 0), 1);
-    rsl(&mut v, &[rk(360, 0), rk(371, 0)], rk(382, 0), 1);
-    rsl(&mut v, &[rk(369, 0)], rk(377, 0), 2);
-    rsl(&mut v, &[rk(341, 0), rk(377, 0)], rk(378, 0), 1);
-    rsl(&mut v, &[rk(368, 0), rk(377, 0)], rk(381, 0), 1);
-    rsl(&mut v, &[rk(289, 0), rk(263, RWILD), rk(377, 0)], rk(385, 0), 3);
-    rsh(&mut v, 3, 3, &[0, rk(20, 0), 0, rk(20, 0), 0, rk(20, 0), 0, rk(20, 0), 0], rk(374, 0), 3);
-    rsl(&mut v, &[rk(352, 0)], rk(351, 15), 3);
-    // Teintures de base (fleurs/plantes -> dye meta).
-    let dye_src: [(u32, u16, u8); 14] = [
-        (rk(37, 0), 11, 2), (rk(38, 0), 1, 2), (rk(38, 1), 12, 2), (rk(38, 2), 5, 2),
-        (rk(38, 3), 7, 2), (rk(38, 4), 1, 2), (rk(38, 5), 14, 2), (rk(38, 6), 7, 2),
-        (rk(38, 7), 9, 2), (rk(38, 8), 7, 2), (rk(175, 0), 11, 2), (rk(175, 1), 5, 2),
-        (rk(175, 4), 1, 2), (rk(175, 5), 9, 2),
-    ];
-    for i in 0..14 { let (src, meta, n) = dye_src[i]; rsl(&mut v, &[src], rk(351, meta), n); }
-    // Teinture verte : cactus cuit au four, pas de recette craft.
-    // Melanges de teintures shapeless.
-    rsl(&mut v, &[rk(351, 1), rk(351, 11)], rk(351, 14), 2); // orange
-    rsl(&mut v, &[rk(351, 4), rk(351, 2)], rk(351, 6), 2); // cyan
-    rsl(&mut v, &[rk(351, 4), rk(351, 1)], rk(351, 5), 2); // violet
-    rsl(&mut v, &[rk(351, 2), rk(351, 15)], rk(351, 10), 2); // vert clair
-    rsl(&mut v, &[rk(351, 1), rk(351, 15)], rk(351, 9), 2); // rose
-    rsl(&mut v, &[rk(351, 0), rk(351, 15)], rk(351, 8), 2); // gris
-    rsl(&mut v, &[rk(351, 8), rk(351, 15)], rk(351, 7), 2); // gris clair
-    rsl(&mut v, &[rk(351, 0), rk(351, 15), rk(351, 15)], rk(351, 7), 3);
-    rsl(&mut v, &[rk(351, 4), rk(351, 15)], rk(351, 12), 2); // bleu clair
-    rsl(&mut v, &[rk(351, 5), rk(351, 9)], rk(351, 13), 2); // magenta
-    rsl(&mut v, &[rk(351, 4), rk(351, 1), rk(351, 9)], rk(351, 13), 3);
-    rsl(&mut v, &[rk(351, 4), rk(351, 1), rk(351, 15), rk(351, 15)], rk(351, 13), 4);
-    // Laine, tapis, vitre teintee, argile teintee, banniere : 16 couleurs.
-    rsh(&mut v, 2, 2, &[rk(287, 0), rk(287, 0), rk(287, 0), rk(287, 0)], rk(35, 0), 1);
-    for wool in 0..16u16 {
-        let dye = 15 - wool;
-        if wool != 0 { rsl(&mut v, &[rk(35, 0), rk(351, dye)], rk(35, wool), 1); }
-        rsh(&mut v, 2, 1, &[rk(35, wool), rk(35, wool)], rk(171, wool), 3);
-        rsh(&mut v, 3, 3, &[rk(20, 0), rk(20, 0), rk(20, 0), rk(20, 0), rk(351, dye), rk(20, 0), rk(20, 0), rk(20, 0), rk(20, 0)], rk(95, wool), 8);
-        rsh(&mut v, 3, 2, &[rk(95, wool), rk(95, wool), rk(95, wool), rk(95, wool), rk(95, wool), rk(95, wool)], rk(160, wool), 16);
-        rsh(&mut v, 3, 3, &[rk(172, 0), rk(172, 0), rk(172, 0), rk(172, 0), rk(351, dye), rk(172, 0), rk(172, 0), rk(172, 0), rk(172, 0)], rk(159, wool), 8);
-        rsh(&mut v, 3, 3, &[rk(35, wool), rk(35, wool), rk(35, wool), rk(35, wool), rk(35, wool), rk(35, wool), 0, rk(280, 0), 0], rk(425, wool), 1);
-    }
-    // Feux d'artifice (base) : etoile, fusee.
-    rsl(&mut v, &[rk(289, 0), rk(351, RWILD)], rk(402, 0), 1);
-    rsh(&mut v, 1, 3, &[rk(339, 0), rk(289, 0), rk(289, 0)], rk(401, 0), 3);
-    rsl(&mut v, &[rk(340, 0), rk(351, 0), rk(288, 0)], rk(386, 0), 1); // livre et plume
-    v
-}
-
-// --- Matching ----------------------------------------------------------------
-fn rcell_match(ing: u32, got: u32) -> bool {
-    if ing == 0 { return got == 0; }
-    if got == 0 { return false; }
-    if rkmeta(ing) == RWILD { return rkid(ing) == rkid(got); }
-    ing == got
-}
-fn rshapeless_rec(ings: &Vec<u32>, items: &Vec<u32>, used: u32, idx: usize) -> bool {
-    if idx >= ings.len() { return true; }
-    for j in 0..items.len() {
-        if used & (1u32 << (j as u32)) == 0 && rcell_match(ings[idx], items[j]) {
-            if rshapeless_rec(ings, items, used | (1u32 << (j as u32)), idx + 1) { return true; }
-        }
-    }
-    false
-}
-// Retourne (cle sortie, quantite, index recette) ou (0,0,usize::MAX).
-fn craft_match_v9(table: &Vec<CraftRecipe>, grid: &Vec<u32>, w: usize) -> (u32, u8, usize) {
-    // Garde : la grille doit contenir w*w cases, sinon le trim ci-dessous
-    // indexe hors bornes. Teste sans multiplication (pas de debordement) :
-    // pour w > 0, w > grid.len() / w  <=>  w*w > grid.len().
-    if w == 0 || w > grid.len() / w { return (0, 0, usize::MAX); }
-    // Trim des bords vides.
-    let mut minx = w; let mut miny = w; let mut maxx = 0usize; let mut maxy = 0usize;
-    let mut any = false;
-    for y in 0..w { for x in 0..w {
-        if grid[y * w + x] != 0 {
-            any = true;
-            if x < minx { minx = x; } if x > maxx { maxx = x; }
-            if y < miny { miny = y; } if y > maxy { maxy = y; }
-        }
-    } }
-    if !any { return (0, 0, usize::MAX); }
-    let pw = maxx - minx + 1; let ph = maxy - miny + 1;
-    let mut cells: Vec<u32> = Vec::new();
-    let mut items: Vec<u32> = Vec::new();
-    for y in miny..=maxy { for x in minx..=maxx {
-        let c = grid[y * w + x];
-        cells.push(c);
-        if c != 0 { items.push(c); }
-    } }
-    for r in 0..table.len() {
-        let rec = &table[r];
-        if rec.shaped {
-            // Les dimensions ET la longueur des cellules doivent correspondre :
-            // sans le test sur rec.cells.len(), une recette declaree w x h avec
-            // moins de w*h cellules provoquait rec.cells[i] hors bornes
-            // (panic = crash serveur, client malveillant).
-            if rec.w as usize != pw || rec.h as usize != ph || rec.cells.len() != pw * ph { continue; }
-            let mut ok = true;
-            for i in 0..cells.len() {
-                if !rcell_match(rec.cells[i], cells[i]) { ok = false; break; }
-            }
-            if ok { return (rec.out, rec.n, r); }
-            // Miroir horizontal.
-            let mut okm = true;
-            for y in 0..ph { for x in 0..pw {
-                if !rcell_match(rec.cells[y * pw + (pw - 1 - x)], cells[y * pw + x]) { okm = false; }
-            } }
-            if okm { return (rec.out, rec.n, r); }
-        } else {
-            if rec.cells.len() != items.len() { continue; }
-            if rshapeless_rec(&rec.cells, &items, 0, 0) { return (rec.out, rec.n, r); }
-        }
-    }
-    (0, 0, usize::MAX)
-}
-// Consomme 1 par case non vide si recette reconnue, retourne la sortie.
-fn craft_once_v9(table: &Vec<CraftRecipe>, grid: &mut Vec<(u32, u8)>, w: usize) -> (u32, u8) {
-    let mut keys: Vec<u32> = Vec::new();
-    for i in 0..grid.len() { keys.push(if grid[i].1 == 0 { 0 } else { grid[i].0 }); }
-    let (out, n, _) = craft_match_v9(table, &keys, w);
-    if out == 0 { return (0, 0); }
-    for i in 0..grid.len() {
-        if grid[i].0 != 0 && grid[i].1 > 0 {
-            grid[i] = if grid[i].1 <= 1 { (0, 0) } else { (grid[i].0, grid[i].1 - 1) };
-        }
-    }
-    (out, n)
-}
-fn rgrid9(ids: &[u32]) -> Vec<u32> {
-    let mut g: Vec<u32> = Vec::new();
-    for i in 0..9 { g.push(if i < ids.len() { ids[i] } else { 0 }); }
-    g
-}
-
-
-// Adaptateur grille serveur (9 slots id/meta) -> table w13.
-fn craft_v9(grid: &Vec<(i16, u8, i16, i32)>) -> (i16, u8, i16) {
-    let mut keys: Vec<u32> = Vec::new();
-    for i in 0..9usize {
-        match grid.get(i) {
-            Some(slot) if slot.0 > 0 => keys.push(rk(slot.0 as u16, (slot.2 & 255) as u16)),
-            _ => keys.push(0),
-        }
-    }
-    let table = craft_table_v9();
-    let (out, n, _idx) = craft_match_v9(&table, &keys, 3);
-    if out == 0 { return (-1, 0, 0); }
-    (rkid(out) as i16, n, rkmeta(out) as i16)
-}
-fn craft_recipe_count_v9() -> usize { craft_table_v9().len() }
-
-fn craft_any(grid: &Vec<(i16, u8, i16, i32)>) -> (i16, u8, i16) {
-    let (id9, count9, meta9) = craft_v9(grid);
-    if id9 > 0 { return (id9, count9, meta9); }
-    let (id, count, meta) = craft_result_v5(grid);
-    if id > 0 { return (id, count, meta); }
-    let mut g25: Vec<bridge::gameplay::LiveSlot> = Vec::new();
-    for s in grid.iter() {
-        g25.push(bridge::gameplay::live_slot_simple(s.0, s.1, s.2));
-    }
-    if let Some(res25) = bridge::gameplay::craft_with_nbt_live(&g25) {
-        if res25.output.id > 0 {
-            return (res25.output.id, res25.output.count, res25.output.damage);
-        }
-    }
-    let mut g24: Vec<rules::gameplay::ItemSlot> = Vec::new();
-    for s in grid.iter() {
-        g24.push(rules::gameplay::ItemSlot {
-            id: s.0, count: s.1, damage: s.2, nbt: Vec::new(),
-        });
-    }
-    if let Some(dyn_res) = rules::gameplay::dynamic_craft_match(&g24, 3, 3) {
-        if dyn_res.output.id > 0 {
-            return (dyn_res.output.id, dyn_res.output.count, dyn_res.output.damage);
-        }
-    }
-    let (id2, count2) = craft_result(grid);
-    (id2, count2, 0)
-}
-fn craft_result(grid: &Vec<(i16, u8, i16, i32)>) -> (i16, u8) {
-    // Shapeless vanilla
-    let mut counts: HashMap<i16, i32> = HashMap::new();
-    for slot in grid.iter() {
-        if slot.0 > 0 {
-            let c = match counts.get(&slot.0) { Some(v) => *v, None => 0 };
-            counts.insert(slot.0, c + 1);
-        }
-    }
-    let get = |id: i16| -> i32 { match counts.get(&id) { Some(v) => *v, None => 0 } };
-    let total: i32 = counts.values().sum();
-    if total == 1 && (get(17) == 1 || get(162) == 1) { return (5, 4); }
-    if total == 2 && get(263) == 1 && get(280) == 1 { return (50, 4); }
-    if total == 2 && get(331) == 1 && get(280) == 1 { return (76, 1); }
-    if total == 1 && get(369) == 1 { return (377, 2); }
-    if total == 2 && get(377) == 1 && get(368) == 1 { return (381, 1); }
-    if total == 2 && get(377) == 1 && get(341) == 1 { return (378, 1); }
-    if total == 3 && get(375) == 1 && get(353) == 1 && get(39) == 1 { return (382, 1); }
-    if total == 9 && get(371) == 8 && get(360) == 1 { return (382, 1); }
-    if total == 3 && get(39) == 1 && get(40) == 1 && get(281) == 1 { return (282, 1); }
-    if total == 1 && get(338) == 1 { return (353, 1); }
-    if total == 1 && get(352) == 1 { return (351, 3); }
-    if total == 4 && get(348) == 4 { return (89, 1); }
-    if total == 4 && get(339) == 3 && get(334) == 1 { return (340, 1); }
-    // Outils et armes par materiau (motifs vanilla)
-    let mats: [(i16, i16, i16, i16, i16, i16); 5] = [
-        (5, 270, 271, 269, 268, 290),
-        (4, 274, 275, 273, 272, 291),
-        (265, 257, 258, 256, 267, 292),
-        (266, 285, 286, 284, 283, 294),
-        (264, 278, 279, 277, 276, 293),
-    ];
-    for (m, pick, axe, shovel, sword, hoe) in mats.iter() {
-        let m = *m;
-        if match_shaped(grid, &vec![vec![m, m, m], vec![-1, 280, -1], vec![-1, 280, -1]]) { return (*pick, 1); }
-        if match_shaped(grid, &vec![vec![m, m], vec![m, 280], vec![-1, 280]]) { return (*axe, 1); }
-        if match_shaped(grid, &vec![vec![m], vec![280], vec![280]]) { return (*shovel, 1); }
-        if match_shaped(grid, &vec![vec![m], vec![m], vec![280]]) { return (*sword, 1); }
-        if match_shaped(grid, &vec![vec![m, m], vec![-1, 280], vec![-1, 280]]) { return (*hoe, 1); }
-    }
-    // Armures par materiau
-    let armors: [(i16, i16, i16, i16, i16); 4] = [
-        (334, 298, 299, 300, 301),
-        (265, 306, 307, 308, 309),
-        (266, 314, 315, 316, 317),
-        (264, 310, 311, 312, 313),
-    ];
-    for (m, helm, chest, legs, boots) in armors.iter() {
-        let m = *m;
-        if match_shaped(grid, &vec![vec![m, m, m], vec![m, -1, m]]) { return (*helm, 1); }
-        if match_shaped(grid, &vec![vec![m, -1, m], vec![m, m, m], vec![m, m, m]]) { return (*chest, 1); }
-        if match_shaped(grid, &vec![vec![m, m, m], vec![m, -1, m], vec![m, -1, m]]) { return (*legs, 1); }
-        if match_shaped(grid, &vec![vec![m, -1, m], vec![m, -1, m]]) { return (*boots, 1); }
-    }
-    // Recettes shaped principales (motifs vanilla)
-    let recipes: Vec<(Vec<Vec<i16>>, i16, u8)> = vec![
-        (vec![vec![5], vec![5]], 280, 4),
-        (vec![vec![5, 5], vec![5, 5]], 58, 1),
-        (vec![vec![5, 5, 5], vec![5, -1, 5], vec![5, 5, 5]], 54, 1),
-        (vec![vec![4, 4, 4], vec![4, -1, 4], vec![4, 4, 4]], 61, 1),
-        (vec![vec![5, 5, 5]], 44, 6),
-        (vec![vec![4, 4, 4]], 44, 6),
-        (vec![vec![5, -1, -1], vec![5, 5, -1], vec![5, 5, 5]], 53, 4),
-        (vec![vec![4, -1, -1], vec![4, 4, -1], vec![4, 4, 4]], 67, 4),
-        (vec![vec![35, 35, 35], vec![5, 5, 5]], 26, 1),
-        (vec![vec![5, -1, 5], vec![5, 5, 5]], 333, 1),
-        (vec![vec![265, -1, 265], vec![265, 265, 265]], 328, 1),
-        (vec![vec![265, -1, 265], vec![265, 280, 265], vec![265, -1, 265]], 66, 16),
-        (vec![vec![266, -1, 266], vec![266, 280, 266], vec![266, 331, 266]], 27, 6),
-        (vec![vec![265, -1, 265], vec![265, 72, 265], vec![265, 331, 265]], 28, 6),
-        (vec![vec![5, 5, 5], vec![4, 265, 4], vec![4, 331, 4]], 33, 1),
-        (vec![vec![341], vec![33]], 29, 1),
-        (vec![vec![265, -1, 265], vec![-1, 54, -1], vec![-1, 265, -1]], 154, 1),
-        (vec![vec![4, 4, 4], vec![4, 261, 4], vec![4, 331, 4]], 23, 1),
-        (vec![vec![4, 4, 4], vec![4, -1, 4], vec![4, 331, 4]], 158, 1),
-        (vec![vec![5, 5], vec![5, 5], vec![5, 5]], 64, 3),
-        (vec![vec![5, 5, 5], vec![5, 5, 5]], 96, 2),
-        (vec![vec![280, -1, 280], vec![280, 280, 280], vec![280, -1, 280]], 85, 3),
-        (vec![vec![5, -1, 5], vec![5, 5, 5]], 107, 1),
-        (vec![vec![280, 280], vec![280, 280], vec![280, 280]], 65, 3),
-        (vec![vec![5, 5, 5], vec![5, 5, 5], vec![-1, 280, -1]], 323, 3),
-        (vec![vec![5, 340, 5], vec![5, 340, 5], vec![5, 5, 5]], 47, 1),
-        (vec![vec![-1, 340, -1], vec![264, 49, 264], vec![49, 49, 49]], 116, 1),
-        (vec![vec![42, 42, 42], vec![-1, 265, -1], vec![265, 265, 265]], 145, 1),
-        (vec![vec![-1, 369, -1], vec![4, 4, 4]], 117, 1),
-        (vec![vec![265, -1, 265], vec![265, 265, 265]], 380, 1),
-        (vec![vec![265, -1, 265], vec![-1, 265, -1]], 325, 1),
-        (vec![vec![-1, 265], vec![265, -1]], 359, 1),
-        (vec![vec![265, -1], vec![-1, 318]], 259, 1),
-        (vec![vec![-1, 280, 287], vec![280, -1, 287], vec![-1, 280, 287]], 261, 1),
-        (vec![vec![318, -1, -1], vec![280, -1, -1], vec![288, -1, -1]], 262, 4),
-        (vec![vec![-1, -1, 280], vec![-1, 280, 287], vec![280, -1, 287]], 346, 1),
-        (vec![vec![-1, 265, -1], vec![265, 331, 265], vec![-1, 265, -1]], 345, 1),
-        (vec![vec![-1, 266, -1], vec![266, 331, 266], vec![-1, 266, -1]], 347, 1),
-        (vec![vec![339, 339, 339], vec![339, 345, 339], vec![339, 339, 339]], 358, 1),
-        (vec![vec![338, 338, 338]], 339, 3),
-        (vec![vec![289, 12, 289], vec![12, 289, 12], vec![289, 12, 289]], 46, 1),
-        (vec![vec![12, 12], vec![12, 12]], 24, 1),
-        (vec![vec![1, 1], vec![1, 1]], 98, 4),
-        (vec![vec![20, 20, 20]], 102, 6),
-        (vec![vec![265, 265, 265], vec![265, 265, 265]], 101, 16),
-        (vec![vec![336, 336], vec![336, 336]], 45, 1),
-        (vec![vec![112, 112], vec![112, 112]], 113, 1),
-        (vec![vec![405, 405], vec![405, 405]], 406, 1),
-        (vec![vec![331, 331, 331], vec![331, 331, 331], vec![331, 331, 331]], 152, 1),
-        (vec![vec![331, 348, 331], vec![348, 348, 348], vec![331, 348, 331]], 123, 1),
-        (vec![vec![-1, 76, -1], vec![331, 1, 331], vec![1, 1, 1]], 93, 1),
-        (vec![vec![76, -1, 76], vec![1, 404, 1], vec![1, 1, 1]], 149, 1),
-        (vec![vec![20, 20, 20], vec![404, 404, 404], vec![44, 44, 44]], 151, 1),
-        (vec![vec![5, 5, 5], vec![5, 264, 5], vec![5, 331, 5]], 25, 1),
-        (vec![vec![5, 5, 5], vec![5, 280, 5], vec![5, 5, 5]], 84, 1),
-        (vec![vec![296, 296, 296]], 297, 1),
-        (vec![vec![5, 5], vec![5, 5]], 281, 4),
-        (vec![vec![334, 353, 334], vec![334, 334, 334], vec![334, 334, 334]], 354, 1),
-        (vec![vec![296, 263, 296]], 357, 8),
-        (vec![vec![266, 266, 266], vec![266, 260, 266], vec![266, 266, 266]], 322, 1),
-        (vec![vec![266, 266, 266], vec![266, 391, 266], vec![266, 266, 266]], 396, 1),
-        (vec![vec![265, 265, 265], vec![265, 265, 265], vec![265, 265, 265]], 42, 1),
-        (vec![vec![266, 266, 266], vec![266, 266, 266], vec![266, 266, 266]], 41, 1),
-        (vec![vec![264, 264, 264], vec![264, 264, 264], vec![264, 264, 264]], 57, 1),
-        (vec![vec![263, 263, 263], vec![263, 263, 263], vec![263, 263, 263]], 173, 1),
-        (vec![vec![280], vec![4]], 69, 1),
-        (vec![vec![1]], 77, 1),
-        (vec![vec![5]], 143, 1),
-        (vec![vec![1, 1]], 70, 1),
-        (vec![vec![5, 5]], 72, 1),
-    ];
-    for (pat, result, count) in recipes.iter() {
-        if *count > 0 && match_shaped(grid, pat) { return (*result, *count); }
-    }
-    (-1, 0)
-}
-
 fn food_value(item: i16) -> i32 {
     rules::gameplay::food_info_1to1(item, 0).hunger
 }
@@ -6235,7 +5267,7 @@ fn save_state(world: &World) -> bool {
         for (pos, slots) in g.chests.iter() {
             for (i, slot) in slots.iter().enumerate() {
                 if slot.0 > 0 {
-                    s.push_str(&format!("C {} {} {} {} {} {} {} {} {}\n", pos.0, pos.1, pos.2, pos.3, i, slot.0, slot.1, slot.2, slot.3));
+                    s.push_str(&format!("C {} {} {} {} {} {} {} {} {}\n", pos.0, pos.1, pos.2, pos.3, i, slot.0, slot.1, slot.2, tags::save_field(slot.3)));
                 }
             }
         }
@@ -6323,12 +5355,13 @@ fn save_state(world: &World) -> bool {
         for (pos, v) in g.mech_aux.iter() {
             s.push_str(&format!("MAUX {} {} {} {} {}\n", pos.3, pos.0, pos.1, pos.2, v));
         }
+        s.push_str(&tags::save_tiles(&g));
         s.push_str(&admin_save_lines(&g));
         for (n, nodes) in g.perms.iter() { for node in nodes.iter() { s.push_str(&format!("PERM {} {}\n", n, node)); } }
         for (n, slots) in g.ender_chests.iter() {
             for (idx, slot) in slots.iter().enumerate() {
                 if slot.0 > 0 {
-                    s.push_str(&format!("EC {} {} {} {} {} {}\n", n, idx, slot.0, slot.1, slot.2, slot.3));
+                    s.push_str(&format!("EC {} {} {} {} {} {}\n", n, idx, slot.0, slot.1, slot.2, tags::save_field(slot.3)));
                 }
             }
         }
@@ -6559,9 +5592,11 @@ fn load_state(world: &World) {
             let slots = g.chests.entry(key).or_insert_with(|| vec![(-1, 0, 0, 0); 27]);
             if idx < 27 {
                 if let Some(slot) = slots.get_mut(idx) {
-                    *slot = (num(6) as i16, num(7) as u8, num(8) as i16, num(9) as i32);
+                    *slot = (num(6) as i16, num(7) as u8, num(8) as i16, tags::load_field(&parts, 9));
                 }
             }
+        } else if matches!(kind, "FU" | "BR" | "FUS" | "BRT" | "BEA" | "SIGN" | "NOTE") {
+            let _ = tags::load_tile(&mut g, &parts);
         } else if kind == "MAUX" {
             g.mech_aux.insert((num(2) as i32, num(3) as i32, num(4) as i32, num(1) as i32), num(5) as u16);
         } else if kind == "P" {
@@ -6696,7 +5731,7 @@ fn load_state(world: &World) {
                     .or_insert_with(|| vec![(-1, 0, 0, 0); 27]);
                 if idx < 27 {
                     if let Some(slot) = slots.get_mut(idx) {
-                        *slot = (num(3) as i16, num(4) as u8, num(5) as i16, num(6) as i32);
+                        *slot = (num(3) as i16, num(4) as u8, num(5) as i16, tags::load_field(&parts, 6));
                     }
                 }
             }
@@ -6722,134 +5757,6 @@ fn is_solid_id(id: u16) -> bool {
         && id != 59 && id != 6 && id != 31 && id != 32 && id != 37 && id != 38
         && id != 39 && id != 40 && id != 51 && id != 90 && id != 119 && id != 65
         && id != 66 && id != 27 && id != 28 && id != 75 && id != 76 && id != 77 && id != 143
-}
-fn projectile_tick(world: &World) {
-    let mut ent_events: Vec<(i32, i32, i32, i32, i32)> = Vec::new();
-    let mut moves: Vec<(i32, f64, f64, f64, i32)> = Vec::new();
-    let mut dead: Vec<(i32, i32)> = Vec::new();
-    let mut hits: Vec<(i32, i32, i32, f64, f64, f64, i32)> = Vec::new(); // kind, mob_eid, owner, x,y,z,dim
-    {
-        let mut g = world.lock();
-        let mut keep: Vec<(i32, i32, f64, f64, f64, f64, f64, f64, i32, i32, i32)> = Vec::new();
-        for pr in g.projectiles.iter() {
-            let (eid, kind, mut x, mut y, mut z, mut vx, mut vy, mut vz, dim, age, owner) = *pr;
-            let grav = if kind == 60 { 0.05 } else if kind == 63 || kind == 64 || kind == 66 || kind == 166 { 0.0 } else { 0.03 };
-            vy -= grav;
-            let drag = if kind == 60 { 0.99 } else { 0.99 };
-            vx *= drag; vy *= drag; vz *= drag;
-            x += vx; y += vy; z += vz;
-            let mut hit = age > 1200 || y < 0.0;
-            let mut hit_mob = -1;
-            if !hit {
-                for m in g.mobs.iter() {
-                    if m.dim == dim && m.eid != owner && (m.x - x).abs() < 0.8 && (m.z - z).abs() < 0.8 && y > m.y - 0.5 && y < m.y + 2.2 {
-                        hit = true; hit_mob = m.eid; break;
-                    }
-                }
-            }
-            if hit {
-                dead.push((eid, dim));
-                hits.push((kind, hit_mob, owner, x, y, z, dim));
-            } else {
-                keep.push((eid, kind, x, y, z, vx, vy, vz, dim, age + 1, owner));
-                moves.push((eid, x, y, z, dim));
-            }
-        }
-        g.projectiles = keep;
-        // Appliquer degats mobs (v13: EntStore si gere, source 1 fleche
-        // squelette pour le disque creeper, 0 fleche joueur, 2 sinon)
-        for (kind, mob_eid, owner, _x, _y, _z, _dim) in hits.iter() {
-            if *mob_eid > 0 {
-                let mut dmg = if *kind == 60 { 9 } else if *kind == 66 || *kind == 166 { 8 } else if *kind == 63 || *kind == 64 { 6 } else { 0 };
-                // v23 Power/Punch/Flame de l'arc tireur.
-                let proj_eid = 0;
-                let _ = proj_eid;
-                if *kind == 60 {
-                    // Les enchants sont indexes par eid projectile;
-                    // retrouves via la table (nettoyage a l'impact
-                    // dans hits enrichi ci-dessous impossible ici:
-                    // on lit la premiere entree du proprietaire).
-                    let mut ench = (0, 0, 0, 0);
-                    let mut found_key = -1;
-                    for (k, v) in g.proj_ench.iter() {
-                        if v.3 == *owner { ench = *v; found_key = *k; }
-                    }
-                    if found_key > 0 {
-                        g.proj_ench.remove(&found_key);
-                        if ench.0 > 0 {
-                            dmg = (dmg as f32
-                                * (1.0 + 0.25 * (ench.0 as f32 + 1.0)))
-                                .ceil() as i32;
-                        }
-                        if ench.1 > 0 {
-                            for m in g.mobs.iter_mut() {
-                                if m.eid == *mob_eid {
-                                    m.x += 0.6 * ench.1 as f64;
-                                }
-                            }
-                        }
-                        if ench.2 > 0 {
-                            g.mob_fire.insert(*mob_eid, 100);
-                        }
-                    }
-                }
-                let boss_blocked = g.bosses.iter().any(|b| b.eid == *mob_eid && (b.invul > 0 || (b.kind == 64 && b.last_hp <= 150)));
-                if !boss_blocked && dmg > 0 {
-                    let owner_is_player = g.players.iter().any(|p| p.eid == *owner);
-                    let source = if *kind == 60 && !owner_is_player { 1 }
-                        else if *kind == 60 { 0 } else { 2 };
-                    let mut evs = ent_damage_locked(&mut g, *mob_eid, dmg, source, 0);
-                    ent_events.append(&mut evs);
-                }
-            }
-        }
-    }
-    // Collision bloc + effets speciaux hors verrou
-    let mut final_dead: Vec<(i32, i32)> = Vec::new();
-    ent_apply_events(world, ent_events);
-    for (eid, x, y, z, dim) in moves.iter() {
-        let b = block_at_dim(world, *dim, block_coord(*x), block_coord(*y), block_coord(*z));
-        if is_solid_id(b >> 4) {
-            final_dead.push((*eid, *dim));
-            let mut g = world.lock();
-            g.projectiles.retain(|pr| pr.0 != *eid);
-        } else {
-            broadcast_dim(world, *dim, -1, 0x18, &teleport_payload(*eid, *x, *y, *z, 0.0, 0.0));
-        }
-    }
-    for (eid, dim) in dead.iter() { broadcast_dim(world, *dim, -1, 0x13, &destroy_payload(*eid)); }
-    for (eid, dim) in final_dead.iter() { broadcast_dim(world, *dim, -1, 0x13, &destroy_payload(*eid)); }
-    for (kind, _mob, owner, x, y, z, dim) in hits.iter() {
-        if *kind == 66 || *kind == 166 {
-            wither_skull_impact(world, *dim, *x, *y, *z, *kind == 166);
-        } else if *kind == 63 {
-            explode(world, *dim, block_coord(*x), block_coord(*y), block_coord(*z));
-        } else if *kind == 65 && *owner > 0 {
-            // Perle: teleportation du lanceur, 5 degats vanilla
-            let tx = {
-                let mut g = world.lock();
-                let mut out: Option<Arc<Mutex<TcpStream>>> = None;
-                for pl in g.players.iter_mut() {
-                    if pl.eid == *owner {
-                        pl.x = *x; pl.y = *y; pl.z = *z;
-                        if pl.gamemode == 0 { pl.health = (pl.health - 5.0).max(0.0); }
-                        out = Some(Arc::clone(&pl.tx));
-                    }
-                }
-                out
-            };
-            if let Some(tx) = tx {
-                let mut payload = Vec::new();
-                payload.extend_from_slice(&x.to_be_bytes());
-                payload.extend_from_slice(&y.to_be_bytes());
-                payload.extend_from_slice(&z.to_be_bytes());
-                payload.extend_from_slice(&0.0f32.to_be_bytes());
-                payload.extend_from_slice(&0.0f32.to_be_bytes());
-                payload.push(0);
-                let _ = send_packet(&tx, true, 0x08, &payload);
-            }
-        }
-    }
 }
 fn astar_path(edits: &ChunkEdits, dim: i32, sx: i32, sy: i32, sz: i32, gx: i32, gy: i32, gz: i32) -> Vec<(f64, f64, f64)> {
     let block = |x: i32, y: i32, z: i32| -> u16 {
@@ -6916,147 +5823,6 @@ fn astar_path(edits: &ChunkEdits, dim: i32, sx: i32, sy: i32, sz: i32, gx: i32, 
     rev
 }
 
-fn hopper_tick(world: &World) {
-    v19_hopper_suck_all(world);
-    // Transfert hopper toutes les 8 ticks: aspire dessus, pousse direction, verrouille si alimente
-    let mut hoppers: Vec<(i32, i32, i32, i32, u16)> = Vec::new();
-    {
-        let g = world.lock();
-        for dim in [0, -1, 1].iter() {
-            for (_ck, bucket) in edits_ref(&g, *dim).chunks.iter() {
-                for (pos, state) in bucket.iter() {
-                    if state >> 4 == 154 { hoppers.push((pos.0, pos.1, pos.2, *dim, *state)); }
-                }
-            }
-        }
-    }
-    for (x, y, z, dim, state) in hoppers.iter() {
-        // v13 verrou w20: fort/faible + quasi-connectivite + meta bit8
-        if mech_hopper_locked(world, *dim, *x, *y, *z, *state) { continue; }
-        let facing = state & 7;
-        let (dx, dy, dz) = match facing {
-            2 => (0, 0, -1), 3 => (0, 0, 1), 4 => (-1, 0, 0), 5 => (1, 0, 0),
-            _ => (0, -1, 0),
-        };
-        let mut g = world.lock();
-        let hkey = (*x, *y, *z, *dim);
-        // Aspiration conteneur au-dessus: coffre/trapped/dispenser/
-        // dropper/hopper (chests), four = sortie slot 2, alambic = potions
-        let above_key = (*x, y + 1, *z, *dim);
-        let mut taken: Option<(i16, u8, i16, i32)> = None;
-        if let Some(slots) = g.furnaces.get_mut(&above_key) {
-            if let Some(slot) = slots.get_mut(2) {
-                if slot.0 > 0 && slot.1 > 0 {
-                    taken = Some((slot.0, 1, slot.2, slot.3));
-                    slot.1 = slot.1.wrapping_sub(1);
-                    if slot.1 == 0 { *slot = (-1, 0, 0, 0); }
-                }
-            }
-        }
-        if taken.is_none() {
-            if let Some(slots) = g.brewing.get_mut(&above_key) {
-                for slot in slots.iter_mut().take(3) {
-                    if slot.0 > 0 && slot.1 > 0 {
-                        taken = Some((slot.0, 1, slot.2, slot.3));
-                        slot.1 = slot.1.wrapping_sub(1);
-                        if slot.1 == 0 { *slot = (-1, 0, 0, 0); }
-                        break;
-                    }
-                }
-            }
-        }
-        if taken.is_none() {
-        if let Some(slots) = g.chests.get_mut(&above_key) {
-            for slot in slots.iter_mut() {
-                if slot.0 > 0 && slot.1 > 0 {
-                    taken = Some((slot.0, 1, slot.2, slot.3));
-                    slot.1 = slot.1.wrapping_sub(1);
-                    if slot.1 == 0 { *slot = (-1, 0, 0, 0); }
-                    break;
-                }
-            }
-        }
-        if let Some(item) = taken {
-            let slots = g.chests.entry(hkey).or_insert_with(|| vec![(-1, 0, 0, 0); 5]);
-            let mut placed = false;
-            for slot in slots.iter_mut() {
-                if slot.0 == item.0 && slot.1 < 64 { slot.1 = slot.1.wrapping_add(1); placed = true; break; }
-            }
-            if !placed {
-                for slot in slots.iter_mut() {
-                    if slot.0 == -1 { *slot = item; placed = true; break; }
-                }
-            }
-            if !placed {
-                // remettre au-dessus
-                if let Some(slots2) = g.chests.get_mut(&above_key) {
-                    for slot in slots2.iter_mut() {
-                        if slot.0 == -1 { *slot = item; break; }
-                    }
-                }
-            }
-        }
-        }
-        // Poussee vers destination
-        let dest = (x + dx, y + dy, z + dz, *dim);
-        let mut outgoing: Option<(i16, u8, i16, i32)> = None;
-        if let Some(slots) = g.chests.get_mut(&hkey) {
-            for slot in slots.iter_mut() {
-                if slot.0 > 0 && slot.1 > 0 {
-                    outgoing = Some((slot.0, 1, slot.2, slot.3));
-                    slot.1 = slot.1.wrapping_sub(1);
-                    if slot.1 == 0 { *slot = (-1, 0, 0, 0); }
-                    break;
-                }
-            }
-        }
-        if let Some(item) = outgoing {
-            let dest_block = {
-                let edits = edits_ref(&g, *dim);
-                match edits.get(&(dest.0, dest.1, dest.2)) { Some(v) => *v, None => generated_block_dim(*dim, dest.0, dest.1, dest.2) }
-            };
-            let mut placed = false;
-            if dest_block >> 4 == 61 || dest_block >> 4 == 62 {
-                // four: dessus = input, cote = combustible seulement (w20)
-                let fuel_ok = dy == -1 || fuel_ticks(item.0) > 0;
-                let slots = g.furnaces.entry(dest).or_insert_with(|| vec![(-1, 0, 0, 0); 3]);
-                let idx = if dy == -1 { 0 } else { 1 };
-                if !fuel_ok {
-                    // refuse: placed reste false, item remis dans le hopper
-                } else
-                if let Some(slot) = slots.get_mut(idx) {
-                    if slot.0 == -1 { *slot = item; placed = true; }
-                    else if slot.0 == item.0 && slot.1 < 64 { slot.1 = slot.1.wrapping_add(1); placed = true; }
-                }
-            } else if dest_block >> 4 == 117 {
-                let slots = g.brewing.entry(dest).or_insert_with(|| vec![(-1, 0, 0, 0); 4]);
-                if let Some(slot) = slots.get_mut(3) {
-                    if slot.0 == -1 { *slot = item; placed = true; }
-                    else if slot.0 == item.0 && slot.1 < 64 { slot.1 = slot.1.wrapping_add(1); placed = true; }
-                }
-            } else if dest_block >> 4 == 54 || dest_block >> 4 == 146 || dest_block >> 4 == 154
-                || dest_block >> 4 == 23 || dest_block >> 4 == 158 {
-                let slots = g.chests.entry(dest).or_insert_with(|| vec![(-1, 0, 0, 0); 27]);
-                for slot in slots.iter_mut() {
-                    if slot.0 == item.0 && slot.1 < 64 { slot.1 = slot.1.wrapping_add(1); placed = true; break; }
-                }
-                if !placed {
-                    for slot in slots.iter_mut() {
-                        if slot.0 == -1 { *slot = item; placed = true; break; }
-                    }
-                }
-            }
-            if !placed {
-                if let Some(slots) = g.chests.get_mut(&hkey) {
-                    for slot in slots.iter_mut() {
-                        if slot.0 == -1 { *slot = item; break; }
-                    }
-                }
-            }
-        }
-        g.dirty = true; g.dirty_seq = g.dirty_seq.wrapping_add(1);
-    }
-}
 // ---------- v3: boucle globale (mobs, temps, meteo, physique) ----------
 #[unconfined]
 // ===== v8: boss + vehicules =====
@@ -7782,11 +6548,11 @@ fn wither_dragon_tick(world: &World, counter: u64) {
             if let Some(n) = nearest {
                 let hurt = {
                     let mut g = world.lock();
+                    let tick = g.tick;
                     let mut out: Option<(Arc<Mutex<TcpStream>>, f32, i32)> = None;
                     for p in g.players.iter_mut() {
                         if p.eid == n.0 && p.gamemode == 0 {
-                            let reduced = contact_dmg * ench_damage_multiplier(&p.armor, &p.armor_nbt, 0, p.eid as u64 ^ 0xC001);
-                            p.health = (p.health - reduced).max(0.0);
+                            if !survival::player_hurt(p, contact_dmg, survival::HURT_MELEE, false, tick) { continue; }
                             out = Some((Arc::clone(&p.tx), p.health, p.food));
                         }
                     }
@@ -8879,19 +7645,17 @@ fn v17_player_environment(world: &World, counter: u64) {
             if dmg > 0.0 {
                 let (h, f) = {
                     let mut g = world.lock();
+                    let tick = g.tick;
                     let mut out = (20.0f32, 20i32);
                     for pl in g.players.iter_mut() {
                         if pl.eid == *eid {
-                            pl.health = (pl.health - dmg).max(0.0);
+                            let _ = survival::player_hurt(pl, dmg, survival::HURT_MELEE, !cactus, tick);
                             out = (pl.health, pl.food);
                         }
                     }
                     out
                 };
                 let _ = send_packet(tx, true, 0x06, &health_payload(h, f));
-                let mut st = Vec::new();
-                write_varint(&mut st, *eid as u32); st.push(2);
-                broadcast_dim(world, *dim, -1, 0x1A, &st);
             }
             // Sprint conditionne par la faim (> 6 vanilla).
             if *sprinting && counter % 20 == 0 {
@@ -8901,33 +7665,6 @@ fn v17_player_environment(world: &World, counter: u64) {
                     for pl in g.players.iter_mut() { if pl.eid == *eid { pl.sprinting = false; } }
                 }
             }
-        }
-        // Ralentissement sable des ames / toile (vitesse de marche).
-        if counter % 20 == 0 && *gamemode != 3 {
-            let walk = if feet == 30 { 0.01f32 } else if feet == 88 { 0.04f32 } else { 0.1f32 };
-            let flags = if *gamemode == 1 { 0x0D } else { 0 };
-            let _ = send_packet(tx, true, 0x39, &v17_abilities_payload(flags, walk));
-        }
-        // Courant d'eau: poussee selon meta du fluide (0 source,
-        // 1..7 ecoulement vers +x approxime) + flottabilite.
-        if (feet == 8 || feet == 9) && counter % 5 == 0 && *gamemode != 3 {
-            let meta = block_at_dim(world, *dim, bx, by, bz) & 15;
-            let push = if meta == 0 { 0.0 } else { 0.02 * meta as f64 };
-            let nx = x + push; let ny = y + 0.01;
-            {
-                let mut g = world.lock();
-                for pl in g.players.iter_mut() {
-                    if pl.eid == *eid { pl.x = nx; pl.y = ny; }
-                }
-            }
-            let mut payload = Vec::new();
-            payload.extend_from_slice(&nx.to_be_bytes());
-            payload.extend_from_slice(&ny.to_be_bytes());
-            payload.extend_from_slice(&z.to_be_bytes());
-            payload.extend_from_slice(&0.0f32.to_be_bytes());
-            payload.extend_from_slice(&0.0f32.to_be_bytes());
-            payload.push(0x18); // relatifs yaw/pitch + y relatif approxime
-            let _ = send_packet(tx, true, 0x08, &payload);
         }
         // Particules ambiance: lucioles nuit overworld, braises nether.
         if counter % 40 == 0 {
@@ -9039,42 +7776,6 @@ fn v18_beacon_level(world: &World, dim: i32, x: i32, y: i32, z: i32) -> i32 {
         if ok { level = layer; } else { break; }
     }
     level
-}
-fn v18_beacon_tick(world: &World, counter: u64) {
-    if counter % 80 != 0 { return; }
-    let beacons: Vec<(i32, i32, i32, i32)> = {
-        let g = world.lock();
-        let mut v: Vec<(i32, i32, i32, i32)> = Vec::new();
-        for (_ck, bucket) in g.edits.chunks.iter() {
-            for (pos, state) in bucket.iter() {
-                if *state >> 4 == 138 { v.push((pos.0, pos.1, pos.2, 0)); }
-            }
-        }
-        v
-    };
-    for (x, y, z, dim) in beacons.iter() {
-        let level = v18_beacon_level(world, *dim, *x, *y, *z);
-        if level == 0 { continue; }
-        let radius = (level * 10 + 10) as f64;
-        let targets: Vec<(i32, Arc<Mutex<TcpStream>>)> = {
-            let g = world.lock();
-            g.players.iter()
-                .filter(|p| p.dim == *dim && (p.x - *x as f64).abs() <= radius
-                    && (p.z - *z as f64).abs() <= radius && p.gamemode == 0)
-                .map(|p| (p.eid, Arc::clone(&p.tx))).collect()
-        };
-        for (eid, tx) in targets.iter() {
-            // Vitesse I (effet 1), duree 9-16 s selon niveau vanilla.
-            let mut payload = Vec::new();
-            write_varint(&mut payload, *eid as u32);
-            payload.push(1); payload.push(0);
-            write_varint(&mut payload, (180 + level * 40) as u32);
-            payload.push(1);
-            let _ = send_packet(tx, true, 0x1D, &payload);
-        }
-        broadcast_dim(world, *dim, -1, 0x2A,
-            &particle_payload(27, *x as f64, *y as f64 + 1.0, *z as f64, 10));
-    }
 }
 fn v18_village_tick(world: &World, counter: u64) {
     if counter % 200 != 0 { return; }
@@ -9794,18 +8495,19 @@ fn world_tick(world: World, queue: LogQueue) {
                 set_block_dim(&world, 0, *lx, *ly, *lz, 123 << 4);
             }
         }
-        furnace_tick(&world);
-        if counter % 8 == 0 { hopper_tick(&world); }
-        brewing_tick(&world);
+        machines::furnace_tick(&world);
+        if counter % 8 == 0 { machines::hopper_tick(&world); }
+        machines::brewing_tick(&world);
         crystal_projectile_check(&world);
-        projectile_tick(&world);
+        survival::projectile_tick(&world);
+        survival::orb_tick(&world);
         v19_physics_tick(&world, counter);
         v19_effects_world_tick(&world);
         boss_vehicle_tick(&world, counter);
         v17_random_tick(&world, counter);
         v17_player_environment(&world, counter);
         v18_spawner_tick(&world, counter);
-        v18_beacon_tick(&world, counter);
+        machines::beacon_tick(&world, counter);
         v19_village_tick(&world, counter);
         v18_tripwire_tick(&world, counter);
         v26_elder_guardian_tick(&world, counter);
@@ -9885,17 +8587,6 @@ fn world_tick(world: World, queue: LogQueue) {
                         evs.append(&mut e);
                     }
                 }
-                for pl in g.players.iter_mut() {
-                    if pl.fire_ticks > 0 && pl.gamemode == 0 {
-                        pl.fire_ticks -= 20;
-                        let reduced = 1.0f32
-                            * ench_damage_multiplier(&pl.armor,
-                                &pl.armor_nbt, 1, pl.eid as u64);
-                        pl.health = (pl.health - reduced).max(0.0);
-                        let _ = send_packet(&pl.tx, true, 0x06,
-                            &health_payload(pl.health, pl.food));
-                    }
-                }
                 evs
             };
             ent_apply_events(&world, fire_events);
@@ -9905,84 +8596,8 @@ fn world_tick(world: World, queue: LogQueue) {
             let out = plugin_fire(&world, &e);
             plugin_apply_world(&world, 0, &out);
         }
-        // Survie exacte: exhaustion/saturation/regen 80 ticks/famine/noyade
-        {
-            let mut updates: Vec<(Arc<Mutex<TcpStream>>, f32, i32)> = Vec::new();
-            {
-                let mut g = world.lock();
-                let gr: &mut Shared = &mut *g;
-                let edits_ow = &gr.edits;
-                let edits_ne = &gr.edits_nether;
-                let edits_end = &gr.edits_end;
-                let mut wrng = gr.world_rng;
-                for pl in gr.players.iter_mut() {
-                    if pl.gamemode != 0 { continue; }
-                    while pl.exhaustion >= 4.0 {
-                        pl.exhaustion -= 4.0;
-                        if pl.saturation > 0.0 { pl.saturation = (pl.saturation - 1.0).max(0.0); }
-                        else if pl.food > 0 { pl.food -= 1; }
-                    }
-                    if pl.food >= 18 && pl.health < 20.0 && pl.health > 0.0 {
-                        pl.regen_timer += 1;
-                        if pl.regen_timer >= 80 {
-                            pl.regen_timer = 0;
-                            pl.health = (pl.health + 1.0).min(20.0);
-                            pl.exhaustion += 4.0;
-                            updates.push((Arc::clone(&pl.tx), pl.health, pl.food));
-                        }
-                    } else if pl.food == 0 && pl.health > 10.0 {
-                        pl.regen_timer += 1;
-                        if pl.regen_timer >= 80 {
-                            pl.regen_timer = 0;
-                            pl.health -= 1.0;
-                            updates.push((Arc::clone(&pl.tx), pl.health, pl.food));
-                        }
-                    } else {
-                        pl.regen_timer = 0;
-                    }
-                    let edits_dim = if pl.dim == -1 { edits_ne } else if pl.dim == 1 { edits_end } else { edits_ow };
-                    // v26 Noyade: rules::world::drowning_air_tick + metadata 0x1C index 1 Air
-                    let head = match edits_dim.get(&(block_coord(pl.x), block_coord(pl.y) + 1, block_coord(pl.z))) {
-                        Some(v) => *v,
-                        None => generated_block_dim(pl.dim, block_coord(pl.x), block_coord(pl.y) + 1, block_coord(pl.z)),
-                    };
-                    let helmet = match pl.armor.get(0) { Some(v) => *v, None => (-1, 0, 0, 0) };
-                    let helmet_nbt = match pl.armor_nbt.get(0) { Some(v) => v.clone(), None => Vec::new() };
-                    let resp_lvl = ench_level_of(helmet, &helmet_nbt, 5);
-                    let submerged = head >> 4 == 8 || head >> 4 == 9;
-                    let (next_air, drown_dmg) = rules::world::drowning_air_tick(pl.air, submerged, resp_lvl, &mut wrng);
-                    let air_changed = next_air != pl.air;
-                    pl.air = next_air;
-                    if air_changed && (submerged || counter % 5 == 0) {
-                        let mut mp: Vec<u8> = Vec::new();
-                        write_varint(&mut mp, pl.eid as u32);
-                        mp.push((1u8 << 5) | 1u8);
-                        mp.extend_from_slice(&(pl.air.clamp(-20, 300) as i16).to_be_bytes());
-                        mp.push(0x7F);
-                        let _ = send_packet(&pl.tx, true, 0x1C, &mp);
-                    }
-                    if drown_dmg > 0.0 && pl.health > 0.0 {
-                        pl.health = (pl.health - drown_dmg).max(0.0);
-                        updates.push((Arc::clone(&pl.tx), pl.health, pl.food));
-                    }
-                    // Lave/feu: degats (RC-21: bloc lu dans la dimension du
-                    // joueur, coordonnees floor, Fire Resistance = effet 12)
-                    let feet = match edits_dim.get(&(block_coord(pl.x), block_coord(pl.y), block_coord(pl.z))) {
-                        Some(v) => *v,
-                        None => generated_block_dim(pl.dim, block_coord(pl.x), block_coord(pl.y), block_coord(pl.z)),
-                    };
-                    let fire_res = pl.effects.iter().any(|e| e.id == 12 && e.duration > 0);
-                    if (feet >> 4 == 10 || feet >> 4 == 11) && !fire_res && counter % 10 == 0 && pl.health > 0.0 {
-                        pl.health = (pl.health - 4.0).max(0.0);
-                        updates.push((Arc::clone(&pl.tx), pl.health, pl.food));
-                    }
-                }
-                g.world_rng = wrng;
-            }
-            for (tx, h, f) in updates.iter() {
-                let _ = send_packet(tx, true, 0x06, &health_payload(*h, *f));
-            }
-        }
+        survival::vitals_tick(&world, counter);
+        survival::broadcast_state(&world);
         // IA mobs + attaques (v13 EntStore : ombre puis autorite)
         let (moves, hurts, dead, shots, booms, ent_events, ent_log,
              ent_authority_now) = {
@@ -10149,10 +8764,10 @@ fn world_tick(world: World, queue: LogQueue) {
                 // v12 w19: degats melee attribut vanilla + scaling difficulte
                 let mut dmg_rng: u64 = hash2i(counter as i32, 99, 777);
                 let dmg: f32 = hurt_eids.iter().map(|h| ent_melee_damage(h.1 as u8, 0, g.difficulty, &mut dmg_rng) as f32).sum();
+                let tick = g.tick;
                 for p in g.players.iter_mut() {
                     if p.gamemode == 0 {
-                        let reduced = dmg * ench_damage_multiplier(&p.armor, &p.armor_nbt, 0, p.eid as u64 ^ (counter as u64));
-                        p.health = (p.health - reduced).max(0.0);
+                        if !survival::player_hurt(p, dmg, survival::HURT_MELEE, false, tick) { continue; }
                         hurts.push((Arc::clone(&p.tx), p.health, p.food));
                     }
                 }
@@ -10383,7 +8998,7 @@ fn send_dimension(tx: &Arc<Mutex<TcpStream>>, world: &World, eid: i32, dim: i32,
     let vd = { let g = world.lock(); g.view_distance.clamp(2, 7) };
     for cx in (ccx - vd)..=(ccx + vd) {
         for cz in (ccz - vd)..=(ccz + vd) {
-            let _ = send_packet(tx, true, 0x21, &chunk_payload_dim(world, cx, cz, dim));
+            let _ = send_packet(tx, true, 0x21, &chunk_payload_dim(world, cx, cz, dim)); tags::send_chunk_tiles(tx, world, cx, cz, dim);
             sent_chunks.insert((cx, cz));
         }
     }
@@ -10490,7 +9105,7 @@ fn ench_wear(slot: &mut (i16, u8, i16, i32), nbt: &[u8],
         if wear { applied += 1; }
     }
     slot.2 += applied as i16;
-    if slot.2 as i32 >= maxd {
+    if slot.2 as i32 > maxd {
         *slot = (-1, 0, 0, 0);
         return true;
     }
@@ -17894,7 +16509,8 @@ impl EntStore {
     fn tick(&mut self, px: f32, py: f32, pz: f32, player_alive: bool,
             player_creative: bool, difficulty: i32, ground_y: f32,
             light: i32, world_time: i32,
-            dim_players: &Vec<(f32, f32, f32)>) {
+            dim_players: &Vec<(f32, f32, f32)>,
+            targets: &Vec<(f32, f32, f32)>) {
         self.tick_count += 1;
         let is_day = world_time >= 0 && world_time < 12000;
         // Pre-scan : premier zombie / hostile / creeper (cibles golems etc.)
@@ -17929,6 +16545,16 @@ impl EntStore {
             let id = ent_get_i32(&self.eid, i);
             let mx = ent_get_f32(&self.x, i);
             let mz = ent_get_f32(&self.z, i);
+            // Chaque mob vise son joueur survie le plus proche.
+            let mut px = px;
+            let mut py = py;
+            let mut pz = pz;
+            let mut near = -1.0f32;
+            for t in targets.iter() {
+                let d = (t.0 - mx) * (t.0 - mx) + (t.2 - mz) * (t.2 - mz);
+                if near < 0.0 || d < near { near = d; px = t.0; py = t.1; pz = t.2; }
+            }
+            let _ = py;
             let dx = px - mx;
             let dz = pz - mz;
             let dist = (dx * dx + dz * dz).sqrt();
@@ -23978,6 +22604,9 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
             blocking: false,
             hurt_until_tick: 0,
             skin_parts: 0x7F,
+            last_hurt: 0.0, hurt_shown: false, using_item: false,
+            armor_wear: 0, xp_gain: 0, warped: None,
+            sent_health: -1.0, sent_food: -1, sent_starving: false, sent_flags: 0,
         });
         // v15 proprietaire persistant par nom -> rebind nouvel eid.
         let owned: Vec<(i32, i32)> = g.ent_owner_names.iter()
@@ -24004,7 +22633,7 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
     {
         let mut payload = Vec::new();
         payload.extend_from_slice(&eid.to_be_bytes());
-        payload.push(join_gamemode as u8);
+        payload.push(join_gamemode as u8 | if { let g = world.lock(); g.hardcore } { 8 } else { 0 });
         payload.push(join_dim as u8);
         payload.push({ let g = world.lock(); g.difficulty as u8 });
         payload.push({ let g = world.lock(); g.max_players.clamp(1, 255) as u8 });
@@ -24061,6 +22690,15 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
         payload.extend_from_slice(&now.to_be_bytes());
         let _ = send_packet(&tx, true, 0x03, &payload);
     }
+    let _ = { let w = { let g = world.lock(); g.weather };
+        if w > 0 {
+            for (reason, v) in [(2u8, 0.0f32), (7, 1.0), (8, if w == 2 { 1.0 } else { 0.0 })].iter() {
+                let mut p = vec![*reason];
+                p.extend_from_slice(&v.to_be_bytes());
+                let _ = send_packet(&tx, true, 0x2B, &p);
+            }
+        }
+    };
     // Player List: soi + les autres; spawn des autres pour soi
     let _ = send_packet(&tx, true, 0x38, &player_list_add_payload(&uuid, &name));
     for (oeid, oname, ouuid, ox, oy, oz, oyaw, opitch) in others.iter() {
@@ -24091,6 +22729,7 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                 cleanup(&world, eid, &uuid, &queue, &name);
                 return;
             }
+            tags::send_chunk_tiles(&tx, &world, cx, cz, join_dim);
             sent_chunks.insert((cx, cz));
             sent = sent.wrapping_add(1);
         }
@@ -24156,7 +22795,6 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
     let mut trade_offer: usize = 0;
     let mut trade_eid: i32 = -1;
     let mut trade_slots: Vec<(i16, u8, i16, i32)> = vec![(-1, 0, 0, 0); 3];
-    let mut furnace_xp_milli: i32 = 0;
     let mut dig_start: Option<(i32, i32, i32, std::time::Instant)> = None;
     let mut portal_cool: i32 = 0;
     let mut portal_charge: i32 = 0;
@@ -24172,6 +22810,10 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
     let mut fishing_cast: bool = false;
     let mut fishing_bobber_eid: i32 = -1;
     let mut dead_handled: bool = false;
+    // Objet tenu en usage : (id, meta, case, tick de debut).
+    let mut using: Option<(i16, i16, usize, u64)> = None;
+    let mut on_ground = true;
+    let mut win_watch = machines::watch();
     let mut anvil_name: String = String::new();
     loop {
         let (status, body) = read_packet(&mut stream, true);
@@ -24212,9 +22854,11 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
             if hp_now <= 0.0 && !dead_handled && gamemode == 0 {
                 dead_handled = true;
                 if !gamerule_bool(&world, "keepInventory", false) {
-                    for slot in inventory.iter_mut() {
+                    for (si, slot) in inventory.iter_mut().enumerate() {
                         if slot.0 > 0 {
-                            spawn_drop_stack(&world, slot.0, slot.2, slot.1 as i32, slot.3, px, py + 0.5, pz, pdim, 10, 0.0, 0.2, 0.0);
+                            let tag = match inv_nbt.get(si) { Some(n) => tags::pack(*slot, n).3, None => slot.3 };
+                            if let Some(n) = inv_nbt.get_mut(si) { *n = Vec::new(); }
+                            spawn_drop_stack(&world, slot.0, slot.2, slot.1 as i32, tag, px, py + 0.5, pz, pdim, 10, 0.0, 0.2, 0.0);
                             *slot = (-1, 0, 0, 0);
                         }
                     }
@@ -24241,6 +22885,59 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                 plugin_apply_world(&world, pdim, &out);
             }
             if hp_now > 0.0 { dead_handled = false; }
+            let inbox = survival::take_inbox(&world, eid);
+            if let Some((wx, wy, wz)) = inbox.warped {
+                px = wx; py = wy; pz = wz;
+                last_y = wy; fall_dist = 0.0;
+            }
+            if inbox.xp > 0 {
+                xp_add_points(&mut xp_level, &mut xp_progress, &mut xp_total, inbox.xp);
+                let _ = send_packet(&tx, true, 0x1F, &experience_payload_full(xp_level, xp_progress, xp_total));
+            }
+            if inbox.wear > 0 {
+                let mut broke = false;
+                for ai in 5..9usize {
+                    let nbt = match inv_nbt.get(ai) { Some(v) => v.clone(), None => Vec::new() };
+                    if let Some(slot) = inventory.get_mut(ai) {
+                        if ench_wear(slot, &nbt, inbox.wear, true, xp_total as u64 ^ (ai as u64) << 9 ^ slot.2 as u64) {
+                            broke = true;
+                            if let Some(n) = inv_nbt.get_mut(ai) { *n = Vec::new(); }
+                        }
+                    }
+                }
+                if broke {
+                    broadcast_dim(&world, pdim, -1, 0x29, &sound_payload("random.break", px, py, pz, 0.8, 63));
+                }
+                let _ = send_packet(&tx, true, 0x30, &window_items_payload_nbt(&inventory, &inv_nbt));
+            }
+            machines::sync_window(&world, &tx, &mut win_watch, open_kind, open_pos, open_pos2, pdim);
+            // Fin des 32 ticks : on mange ou on boit.
+            if let Some((uitem, umeta, uheld, since)) = using {
+                let now = { let g = world.lock(); g.tick };
+                let cur = match inventory.get(36 + uheld) { Some(v) => *v, None => (-1, 0, 0, 0) };
+                let mut stop = uheld != held || cur.0 != uitem || cur.2 != umeta || hp_now <= 0.0;
+                if !stop && survival::is_consumed(uitem, umeta) && now.wrapping_sub(since) >= 32 {
+                    stop = true;
+                    survival::consume(&world, eid, gamemode, uitem, umeta);
+                    if gamemode != 1 {
+                        let rest = survival::leftover(uitem, umeta);
+                        if let Some(slot) = inventory.get_mut(36 + uheld) {
+                            if slot.1 <= 1 { *slot = if rest > 0 { (rest, 1, 0, 0) } else { (-1, 0, 0, 0) }; }
+                            else { slot.1 = slot.1.wrapping_sub(1); }
+                        }
+                    }
+                    let mut st = Vec::new();
+                    st.extend_from_slice(&eid.to_be_bytes()); st.push(9);
+                    let _ = send_packet(&tx, true, 0x1A, &st);
+                    let _ = send_packet(&tx, true, 0x30, &window_items_payload_nbt(&inventory, &inv_nbt));
+                    let snd = if food_value(uitem) > 0 { "random.burp" } else { "random.drink" };
+                    broadcast_dim(&world, pdim, -1, 0x29, &sound_payload(snd, px, py, pz, 0.5, 63));
+                }
+                if stop {
+                    using = None;
+                    survival::set_using(&world, eid, false, false);
+                }
+            }
         }
         {
             let pending: Vec<PlOut> = {
@@ -24309,7 +23006,7 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                                         for cz in (pcz - vd)..=(pcz + vd) {
                                             wanted.insert((cx, cz));
                                             if !sent_chunks.contains(&(cx, cz)) {
-                                                let _ = send_packet(&tx, true, 0x21, &chunk_payload_dim(&world, cx, cz, pdim));
+                                                let _ = send_packet(&tx, true, 0x21, &chunk_payload_dim(&world, cx, cz, pdim)); tags::send_chunk_tiles(&tx, &world, cx, cz, pdim);
                                                 sent_chunks.insert((cx, cz));
                                             }
                                         }
@@ -25270,7 +23967,13 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                         let _ = send_packet(&tx, true, 0x08, &back);
                     }
                 }
+                let jumped = on_ground && !on_ground_pkt && pos_updated && py > last_y;
+                on_ground = on_ground_pkt;
                 if moved {
+                let swimming = {
+                    let b = block_at_dim(&world, pdim, block_coord(px), block_coord(py), block_coord(pz)) >> 4;
+                    b == 8 || b == 9
+                };
                 let (ox_mv, oy_mv, oz_mv) = {
                     let mut g = world.lock();
                     let mut prev = (px, py, pz);
@@ -25279,9 +23982,14 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                             prev = (p.x, p.y, p.z);
                             let dist = ((px - p.x) * (px - p.x)
                                 + (pz - p.z) * (pz - p.z)).sqrt();
-                            if p.gamemode == 0 && dist > 0.01 && dist < 10.0 {
-                                p.exhaustion += (dist as f32)
-                                    * if p.sprinting { 0.1 } else { 0.01 };
+                            if survival::mortal(p.gamemode) && dist > 0.001 && dist < 10.0 {
+                                // Au sol ou dans l'eau seulement ; le saut coute a part.
+                                let rate = if swimming { 0.015 } else if !on_ground_pkt { 0.0 }
+                                    else if p.sprinting { 0.1 } else { 0.01 };
+                                p.exhaustion += (dist as f32) * rate;
+                            }
+                            if survival::mortal(p.gamemode) && jumped {
+                                p.exhaustion += if p.sprinting { 0.8 } else { 0.2 };
                             }
                             p.x = px;
                             p.y = py;
@@ -25306,34 +24014,30 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                         fall_dist = 0.0;
                     } else if on_ground_pkt && fall_dist > 0.0 {
                         if gamemode == 0 {
-                            let (jump_lvl, feather_lvl) = {
+                            let jump_lvl = {
                                 let g = world.lock();
                                 let mut jb = 0i32;
-                                let mut ff = 0i32;
                                 for pl in g.players.iter() {
                                     if pl.eid == eid {
                                         for eff in pl.effects.iter() {
                                             if eff.id == 8 { jb = (eff.amp as i32) + 1; }
                                         }
-                                        let boots = match pl.armor.get(3) { Some(v) => *v, None => (-1, 0, 0, 0) };
-                                        let boots_nbt = match pl.armor_nbt.get(3) { Some(v) => v.clone(), None => Vec::new() };
-                                        ff = ench_level_of(boots, &boots_nbt, 2);
                                     }
                                 }
-                                (jb, ff)
+                                jb
                             };
-                            let (dmg, bounced) = rules::world::fall_damage_1to1(fall_dist as f32, jump_lvl, feather_lvl, landing_id);
+                            let (dmg, bounced) = rules::world::fall_damage_1to1(fall_dist as f32, jump_lvl, 0, landing_id);
                             if bounced {
                                 let bounce_vy = (fall_dist * 0.18).clamp(0.45, 1.35);
                                 let _ = send_packet(&tx, true, 0x12, &velocity_payload(eid, 0.0, bounce_vy, 0.0));
                             } else if dmg > 0.0 {
                                 let (h, f) = {
                                     let mut g = world.lock();
+                                    let tick = g.tick;
                                     let mut out = (20.0f32, 20i32);
                                     for pl in g.players.iter_mut() {
                                         if pl.eid == eid {
-                                            let reduced = dmg * ench_damage_multiplier(&pl.armor, &pl.armor_nbt, 4, eid as u64 ^ 0xFA11);
-                                            pl.health = (pl.health - reduced).max(0.0);
+                                            let _ = survival::player_hurt(pl, dmg, survival::HURT_FALL, true, tick);
                                             out = (pl.health, pl.food);
                                         }
                                     }
@@ -25347,8 +24051,10 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                     }
                     last_y = py;
                     // Ramassage drops proches (v19 physique items)
-                    if v19_pickup_near(&world, pdim, px, py, pz, eid, gamemode, &mut inventory) {
-                        let _ = send_packet(&tx, true, 0x30, &window_items_payload(&inventory));
+                    if v19_pickup_near(&world, pdim, px, py, pz, eid, gamemode, &mut inventory)
+                        | survival::pickup_arrows(&world, pdim, px, py, pz, eid, gamemode, &mut inventory) {
+                        tags::unpack_all(&mut inventory, &mut inv_nbt);
+                        let _ = send_packet(&tx, true, 0x30, &window_items_payload_nbt(&inventory, &inv_nbt));
                     }
                     // Portail nether (liaison dynamique v20) / end
                     if portal_cool > 0 { portal_cool -= 1; }
@@ -25405,7 +24111,7 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                             for cz in (ncz - vd)..=(ncz + vd) {
                                 wanted.insert((cx, cz));
                                 if !sent_chunks.contains(&(cx, cz)) {
-                                    let _ = send_packet(&tx, true, 0x21, &chunk_payload_dim(&world, cx, cz, pdim));
+                                    let _ = send_packet(&tx, true, 0x21, &chunk_payload_dim(&world, cx, cz, pdim)); tags::send_chunk_tiles(&tx, &world, cx, cz, pdim);
                                     sent_chunks.insert((cx, cz));
                                 }
                             }
@@ -25425,22 +24131,50 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                     let (x, y, z) = decode_pos(packed);
                     if dig_status == 3 || dig_status == 4 {
                         // v17 touche Q: jeter 1 item (3) ou la pile (4).
+                        let tag = match (inventory.get(36 + held), inv_nbt.get(36 + held)) {
+                            (Some(v), Some(n)) => tags::pack(*v, n).3, _ => 0 };
                         if let Some(slot) = inventory.get_mut(36 + held) {
                             if slot.0 > 0 && slot.1 > 0 {
                                 let n = if dig_status == 4 { slot.1 } else { 1 };
                                 let (vx,vz) = v19_look_xz(pyaw);
-                                spawn_drop_stack(&world, slot.0, slot.2, n as i32, slot.3, px, py + 1.32, pz, pdim, 40, vx*0.3, 0.1, vz*0.3);
+                                spawn_drop_stack(&world, slot.0, slot.2, n as i32, tag, px, py + 1.32, pz, pdim, 40, vx*0.3, 0.1, vz*0.3);
                                 slot.1 = slot.1.wrapping_sub(n);
                                 if slot.1 == 0 { *slot = (-1, 0, 0, 0); }
                             }
                         }
                         let _ = send_packet(&tx, true, 0x30, &window_items_payload(&inventory));
                     } else if dig_status == 5 {
-                        // Relacher blocage epee / arc
-                        let mut g = world.lock();
-                        for pl in g.players.iter_mut() {
-                            if pl.eid == eid { pl.blocking = false; }
+                        // Relacher : garde d'epee, repas interrompu, arc tire
+                        survival::set_using(&world, eid, false, false);
+                        if let Some((261, _, uheld, since)) = using {
+                            let now = { let g = world.lock(); g.tick };
+                            let bow = match inventory.get(36 + uheld) { Some(v) => *v, None => (-1, 0, 0, 0) };
+                            let bow_nbt = match inv_nbt.get(36 + uheld) { Some(v) => v.clone(), None => Vec::new() };
+                            if uheld == held && bow.0 == 261 {
+                                let infinity = ench_level_of(bow, &bow_nbt, 51) > 0;
+                                let arrow = (36..45usize).chain(9..36usize)
+                                    .find(|i| match inventory.get(*i) { Some(v) => v.0 == 262 && v.1 > 0, None => false });
+                                if (arrow.is_some() || gamemode == 1 || infinity)
+                                    && survival::shoot_bow(&world, eid, gamemode, (px, py, pz), pyaw, ppitch, pdim,
+                                                           now.wrapping_sub(since) as i32, bow, &bow_nbt) {
+                                    if gamemode != 1 {
+                                        if !infinity {
+                                            if let Some(i) = arrow {
+                                                if let Some(slot) = inventory.get_mut(i) {
+                                                    slot.1 = slot.1.wrapping_sub(1);
+                                                    if slot.1 == 0 { *slot = (-1, 0, 0, 0); }
+                                                }
+                                            }
+                                        }
+                                        if let Some(slot) = inventory.get_mut(36 + held) {
+                                            let _ = ench_wear(slot, &bow_nbt, 1, false, now);
+                                        }
+                                    }
+                                    let _ = send_packet(&tx, true, 0x30, &window_items_payload_nbt(&inventory, &inv_nbt));
+                                }
+                            }
                         }
+                        using = None;
                     } else if dig_status == 1 {
                         dig_start = None;
                         broadcast_dim(&world, pdim, eid, 0x25, &rules::world::block_break_anim_0x25(eid, x, y, z, -1));
@@ -25524,11 +24258,18 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                                         }
                                         spawn_drop_stack(&world, drop_item, if is_meta_block(drop_item) { (broken & 15) as i16 } else if bid == 21 { 4 } else { 0 }, drop_count, 0, x as f64+0.5, y as f64+0.5, z as f64+0.5, pdim, 10, 0.0, 0.2, 0.0);
                                     }
-                                    if (bid == 16 || bid == 56 || bid == 21 || bid == 73 || bid == 129) && !silk {
-                                        xp_add_points(&mut xp_level, &mut xp_progress, &mut xp_total, 3);
-                                        let _ = send_packet(&tx, true, 0x1F, &experience_payload_full(xp_level, xp_progress, xp_total));
+                                    if (bid == 16 || bid == 56 || bid == 21 || bid == 73 || bid == 74 || bid == 129 || bid == 153) && !silk {
+                                        let mut oxr = hash2i(x, z, (y as u64) << 20 ^ xp_total as u64);
+                                        let amount = match bid {
+                                            16 => ench_rand_below(&mut oxr, 3),
+                                            56 | 129 => 3 + ench_rand_below(&mut oxr, 5),
+                                            21 | 153 => 2 + ench_rand_below(&mut oxr, 4),
+                                            _ => 1 + ench_rand_below(&mut oxr, 5),
+                                        };
+                                        survival::xp_orbs(&world, pdim, x as f64 + 0.5, y as f64 + 0.5, z as f64 + 0.5, amount);
                                     }
                                 }
+                                survival::exhaust(&world, eid, 0.025);
                                 // Durabilite outil + Unbreaking
                                 if max_durability(held_item) > 0 && hardness > 0.0 {
                                     let wear_nbt = match inv_nbt.get(36 + held) { Some(v) => v.clone(), None => Vec::new() };
@@ -25596,39 +24337,21 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                         let (time_now, spawn) = { let g = world.lock(); (g.time, g.world_spawn) };
                         let msg = v20_compass_clock_msg(item, pdim, time_now, spawn, px, pz);
                         let _ = send_packet(&tx, true, 0x02, &chat_payload(&msg));
-                    } else if face == 255 && item == 335 {
-                        // v26 lait: survie vide le seau (325), creatif garde le seau (335).
-                        let cleared = {
-                            let mut g = world.lock();
-                            let mut list: Vec<u8> = Vec::new();
-                            for pl in g.players.iter_mut() {
-                                if pl.eid == eid {
-                                    list = v19_effect_clear(&mut pl.effects);
-                                    pl.absorption = 0.0;
-                                }
-                            }
-                            list
-                        };
-                        if cleared.is_empty() {
-                            for eff in 1..=23u8 {
-                                let mut payload = Vec::new();
-                                write_varint(&mut payload, eid as u32);
-                                payload.push(eff);
-                                let _ = send_packet(&tx, true, 0x1E, &payload);
-                            }
-                        } else {
-                            for eff in cleared.iter() {
-                                let mut payload = Vec::new();
-                                write_varint(&mut payload, eid as u32);
-                                payload.push(*eff);
-                                broadcast_dim(&world, pdim, -1, 0x1E, &payload);
+                    } else if face == 255 && (survival::is_consumed(item, held_slot.2) || item == 261) {
+                        // Manger, boire et bander l'arc prennent du temps.
+                        let hungry = { let g = world.lock(); g.players.iter().any(|p| p.eid == eid && p.food < 20) };
+                        let always = item == 322 || item == 335 || item == 373 || item == 261;
+                        let arrows = item != 261 || gamemode == 1 || inventory.iter().any(|v| v.0 == 262 && v.1 > 0)
+                            || match inv_nbt.get(36 + held) { Some(n) => ench_level_of(held_slot, n, 51) > 0, None => false };
+                        if arrows && (always || (hungry && gamemode != 1)) {
+                            let now = { let g = world.lock(); g.tick };
+                            using = Some((item, held_slot.2, held, now));
+                            survival::set_using(&world, eid, true, false);
+                            if item != 261 {
+                                let snd = if food_value(item) > 0 { "random.eat" } else { "random.drink" };
+                                broadcast_dim(&world, pdim, eid, 0x29, &sound_payload(snd, px, py, pz, 0.5, 63));
                             }
                         }
-                        if gamemode == 0 {
-                            if let Some(slot) = inventory.get_mut(36 + held) { *slot = (325, 1, 0, 0); }
-                            let _ = send_packet(&tx, true, 0x30, &window_items_payload_nbt(&inventory, &inv_nbt));
-                        }
-                        broadcast_dim(&world, pdim, -1, 0x29, &sound_payload("random.drink", px, py, pz, 0.6, 100));
                     } else if face == 255 && item == 346 {
                         // v26 peche: 0x0E bobber type 90 + fishing_loot_live + 0x11 XP orbs
                         if !fishing_cast {
@@ -25668,17 +24391,7 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                                 let mut rng = hash2i(eid, (px * 10.0) as i32, (pz * 10.0) as u64 ^ (xp_total as u64));
                                 let loot = bridge::gameplay::fishing_loot_live(luck, lure, &mut rng);
                                 spawn_drop_meta(&world, loot.item_id, loot.item_meta, block_coord(px), block_coord(py) + 1, block_coord(pz), pdim);
-                                xp_add_points(&mut xp_level, &mut xp_progress, &mut xp_total, loot.xp);
-                                let _ = send_packet(&tx, true, 0x1F, &experience_payload_full(xp_level, xp_progress, xp_total));
-                                let first_orb_eid = {
-                                    let mut g = world.lock();
-                                    let id_o = g.next_eid;
-                                    g.next_eid = g.next_eid.wrapping_add(8);
-                                    id_o
-                                };
-                                for (_oeid, _oval, opkt) in bridge::gameplay::xp_orb_0x11_split(loot.xp, first_orb_eid, px, py + 0.5, pz).iter() {
-                                    broadcast_dim(&world, pdim, -1, 0x11, opkt);
-                                }
+                                survival::xp_orbs(&world, pdim, px, py + 0.5, pz, loot.xp);
                                 {
                                     let mut g = world.lock();
                                     let e = g.stats.entry(format!("{}:fishCaught", name)).or_insert(0);
@@ -25695,7 +24408,6 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                             }
                         }
                     } else if face == 255 {
-                        let fv = food_value(item);
                         let held_meta_pre = held_slot.2;
                         if item == 395 {
                             // v26 carte vierge -> carte remplie 358 + 0x34 (128x128)
@@ -25716,130 +24428,24 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                                 *slot = (358, 1, map_id as i16, 0);
                             }
                             let _ = send_packet(&tx, true, 0x30, &window_items_payload_nbt(&inventory, &inv_nbt));
-                        } else if fv > 0 && (gamemode == 0 || item == 322) {
-                            let (h, f) = {
-                                let mut g = world.lock();
-                                let mut out = (20.0f32, 20i32);
-                                for pl in g.players.iter_mut() {
-                                    if pl.eid == eid {
-                                        pl.food = (pl.food + fv).min(20);
-                                        pl.saturation = (pl.saturation + food_saturation(item)).min(pl.food as f32);
-                                        out = (pl.health, pl.food);
-                                    }
-                                }
-                                out
-                            };
-                            if gamemode == 0 {
-                                let finfo = rules::gameplay::food_info_1to1(item, held_meta_pre);
+                        } else if item == 373 || item == 384 {
+                            // Potion jetable et fiole d'experience.
+                            survival::throw_item(&world, eid, item, held_meta_pre, (px, py, pz), pyaw, ppitch, pdim);
+                            if gamemode != 1 {
                                 if let Some(slot) = inventory.get_mut(36 + held) {
-                                    if finfo.returns_item > 0 {
-                                        *slot = (finfo.returns_item, 1, 0, 0);
-                                    } else {
-                                        slot.1 = slot.1.wrapping_sub(1);
-                                        if slot.1 == 0 { *slot = (-1, 0, 0, 0); }
-                                    }
-                                }
-                            }
-                            let _ = send_packet(&tx, true, 0x06, &health_payload(h, f));
-                            let _ = send_packet(&tx, true, 0x30, &window_items_payload_nbt(&inventory, &inv_nbt));
-                            broadcast_dim(&world, pdim, -1, 0x29, &sound_payload("random.eat", px, py, pz, 0.6, 100));
-                            if item == 322 {
-                                let primary = rules::gameplay::food_info_1to1(322, held_meta_pre);
-                                if primary.effect_id > 0 {
-                                    v19_apply_effect_world(&world, eid, primary.effect_id, primary.effect_amp, primary.effect_duration);
-                                }
-                                for (eff, dur, amp) in rules::gameplay::food_extra_effects_1to1(322, held_meta_pre).iter() {
-                                    v19_apply_effect_world(&world, eid, *eff, *amp, *dur);
-                                }
-                            }
-                        } else if item == 373 {
-                            let dmgv = held_meta_pre;
-                            let pm = bridge::gameplay::potion_decode_live(dmgv);
-                            let yaw_r = (pyaw as f64).to_radians();
-                            let pitch_r = (ppitch as f64).to_radians();
-                            if pm.is_splash {
-                                let _peid = spawn_projectile(&world, 73, px, py + 1.6, pz, -yaw_r.sin() * pitch_r.cos() * 0.8, -pitch_r.sin() * 0.8 + 0.2, yaw_r.cos() * pitch_r.cos() * 0.8, pdim, eid);
-                                let mut ep = Vec::new();
-                                ep.extend_from_slice(&2002i32.to_be_bytes());
-                                ep.extend_from_slice(&encode_pos(block_coord(px), block_coord(py), block_coord(pz)).to_be_bytes());
-                                ep.extend_from_slice(&(dmgv as i32).to_be_bytes());
-                                ep.push(0);
-                                broadcast_dim(&world, pdim, -1, 0x28, &ep);
-                                if pm.effect_id > 0 {
-                                    let targets: Vec<i32> = {
-                                        let g = world.lock();
-                                        let mut ts: Vec<i32> = Vec::new();
-                                        for pl in g.players.iter() {
-                                            if pl.dim == pdim {
-                                                let ddx = pl.x - px; let ddy = pl.y - py; let ddz = pl.z - pz;
-                                                if ddx * ddx + ddy * ddy + ddz * ddz <= 16.0 { ts.push(pl.eid); }
-                                            }
-                                        }
-                                        ts
-                                    };
-                                    for teid in targets.iter() {
-                                        v19_apply_effect_world(&world, *teid, pm.effect_id, pm.amplifier, pm.duration_ticks);
-                                    }
-                                }
-                            } else if pm.effect_id > 0 {
-                                v19_apply_effect_world(&world, eid, pm.effect_id, pm.amplifier, pm.duration_ticks);
-                            }
-                            if gamemode == 0 {
-                                if let Some(slot) = inventory.get_mut(36 + held) {
-                                    if pm.is_splash {
-                                        slot.1 = slot.1.wrapping_sub(1);
-                                        if slot.1 == 0 { *slot = (-1, 0, 0, 0); }
-                                    } else {
-                                        *slot = (374, 1, 0, 0);
-                                    }
+                                    slot.1 = slot.1.wrapping_sub(1);
+                                    if slot.1 == 0 { *slot = (-1, 0, 0, 0); }
                                 }
                                 let _ = send_packet(&tx, true, 0x30, &window_items_payload_nbt(&inventory, &inv_nbt));
                             }
-                        } else if item == 261 || item == 332 || item == 344 || item == 368 {
-                            let yaw_r = (pyaw as f64).to_radians();
-                            let pitch_r = (ppitch as f64).to_radians();
-                            let (pkind, pspeed) = if item == 261 { (60, 2.4) } else if item == 332 { (61, 1.2) } else if item == 344 { (62, 1.2) } else { (65, 1.4) };
-                            let bow_slot = match inventory.get(36 + held) { Some(v) => *v, None => (-1, 0, 0, 0) };
-                            let bow_nbt = match inv_nbt.get(36 + held) { Some(v) => v.clone(), None => Vec::new() };
-                            let infinity = item == 261
-                                && ench_level_of(bow_slot, &bow_nbt, 51) > 0;
-                            let mut has_arrow = item != 261 || gamemode == 1;
-                            if item == 261 && gamemode == 0 {
-                                for slot in inventory.iter_mut() {
-                                    if slot.0 == 262 && slot.1 > 0 {
-                                        if !infinity {
-                                            slot.1 = slot.1.wrapping_sub(1);
-                                            if slot.1 == 0 { *slot = (-1, 0, 0, 0); }
-                                        }
-                                        has_arrow = true;
-                                        break;
-                                    }
+                        } else if item == 332 || item == 344 || item == 368 {
+                            survival::throw_item(&world, eid, item, 0, (px, py, pz), pyaw, ppitch, pdim);
+                            if gamemode != 1 {
+                                if let Some(slot) = inventory.get_mut(36 + held) {
+                                    slot.1 = slot.1.wrapping_sub(1);
+                                    if slot.1 == 0 { *slot = (-1, 0, 0, 0); }
                                 }
-                            }
-                            if has_arrow {
-                                let proj_eid = spawn_projectile(&world, pkind, px, py + 1.6, pz, -yaw_r.sin() * pitch_r.cos() * pspeed, -pitch_r.sin() * pspeed, yaw_r.cos() * pitch_r.cos() * pspeed, pdim, eid);
-                                if item == 261 {
-                                    let power = ench_level_of(bow_slot, &bow_nbt, 48);
-                                    let punch = ench_level_of(bow_slot, &bow_nbt, 49);
-                                    let flame = ench_level_of(bow_slot, &bow_nbt, 50);
-                                    if power > 0 || punch > 0 || flame > 0 {
-                                        let mut g = world.lock();
-                                        g.proj_ench.insert(proj_eid,
-                                            (power, punch, flame, eid));
-                                    }
-                                    if gamemode == 0 {
-                                        if let Some(slot) = inventory.get_mut(36 + held) {
-                                            let _ = ench_wear(slot, &bow_nbt, 1, false, proj_eid as u64);
-                                        }
-                                    }
-                                }
-                                if gamemode == 0 && item != 261 {
-                                    if let Some(slot) = inventory.get_mut(36 + held) {
-                                        slot.1 = slot.1.wrapping_sub(1);
-                                        if slot.1 == 0 { *slot = (-1, 0, 0, 0); }
-                                    }
-                                }
-                                let _ = send_packet(&tx, true, 0x30, &window_items_payload(&inventory));
+                                let _ = send_packet(&tx, true, 0x30, &window_items_payload_nbt(&inventory, &inv_nbt));
                             }
                         } else if matches!(item, 268 | 272 | 267 | 283 | 276) {
                             // Blocage a l'epee 1.8.9 (-50% degats melee/fleches)
@@ -26090,10 +24696,8 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                         open_kind = 9;
                         open_pos = (x, y, z);
                         beacon_slots = vec![(-1, 0, 0, 0); 1];
-                        let level = v18_beacon_level(&world, pdim, x, y, z);
                         let _ = send_packet(&tx, true, 0x2D, &open_window_payload(9, "minecraft:beacon", "Balise", 1));
                         let _ = send_packet(&tx, true, 0x30, &window_items_generic(9, &beacon_slots, 1));
-                        let _ = send_packet(&tx, true, 0x02, &chat_payload(&format!("Balise niveau {} (pyramide)", level)));
                     } else if target_id == 26 && pdim != 0 {
                         // v26 vanilla: lit explose Nether/End (puissance 5 + feu).
                         set_block_dim(&world, pdim, x, y, z, 0);
@@ -26441,6 +25045,7 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                 // Held Item Change serverbound -> broadcast 0x04 Entity Equipment
                 if let Some(slot) = read_i16(&body, &mut pos) {
                     if slot >= 0 && slot < 9 {
+                        if held != slot as usize { using = None; survival::set_using(&world, eid, false, false); }
                         held = slot as usize;
                         let hs = match inventory.get(36 + held) { Some(v) => *v, None => (-1, 0, 0, 0) };
                         let hnbt = match inv_nbt.get(36 + held) { Some(v) => v.as_slice(), None => &[] };
@@ -26479,22 +25084,7 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                 if open_kind == 0 {
                     slots = inventory.clone();
                     nbts = inv_nbt.clone();
-                    // Resultat craft 2x2 calcule.
-                    let mut grid: Vec<(i16, u8, i16, i32)> =
-                        vec![(-1, 0, 0, 0); 9];
-                    let map: [(usize, usize); 4] =
-                        [(1, 0), (2, 1), (3, 3), (4, 4)];
-                    for (inv_i, grid_i) in map.iter() {
-                        if let (Some(dst), Some(src)) =
-                            (grid.get_mut(*grid_i), inventory.get(*inv_i)) {
-                            *dst = *src;
-                        }
-                    }
-                    let (result, count, meta) = craft_any(&grid);
-                    if let Some(s0) = slots.get_mut(0) {
-                        *s0 = (result, count, meta, 0);
-                    }
-                    if let Some(n0) = nbts.get_mut(0) { *n0 = Vec::new(); }
+                    craft::show(true, &mut slots, &mut nbts);
                 } else {
                     let container_slots: Vec<(i16, u8, i16, i32)> =
                         match open_kind {
@@ -26522,11 +25112,6 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                                          craft_grid.get(i)) {
                                         *dst = *src;
                                     }
-                                }
-                                let (result, count, meta) =
-                                    craft_any(&craft_grid);
-                                if let Some(s0) = all.get_mut(0) {
-                                    *s0 = (result, count, meta, 0);
                                 }
                                 all
                             }
@@ -26575,9 +25160,10 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                             _ => Vec::new(),
                         };
                     for i in 0..container_len {
-                        slots.push(match container_slots.get(i) {
+                        let (plain, tag) = tags::unpack(match container_slots.get(i) {
                             Some(v) => *v, None => (-1, 0, 0, 0),
                         });
+                        slots.push(plain);
                         nbts.push(match open_kind {
                             4 => match ench_nbt.get(i) {
                                 Some(v) => v.clone(), None => Vec::new(),
@@ -26585,7 +25171,7 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                             8 => match anvil_nbt.get(i) {
                                 Some(v) => v.clone(), None => Vec::new(),
                             },
-                            _ => Vec::new(),
+                            _ => tag,
                         });
                     }
                     for i in 9..45usize {
@@ -26597,6 +25183,7 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                         });
                     }
                 }
+                if open_kind == 3 { craft::show(false, &mut slots, &mut nbts); }
                 let player_start = container_len;
                 let main_range = if open_kind == 0 {
                     (9usize, 36usize)
@@ -26613,7 +25200,7 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                         let n = if button == 1 { 1 } else { cursor.1 };
                         let (vx, vz) = v19_look_xz(pyaw);
                         spawn_drop_stack(&world, cursor.0, cursor.2,
-                            n as i32, cursor.3, px, py + 1.32, pz,
+                            n as i32, tags::pack(cursor, &cursor_nbt).3, px, py + 1.32, pz,
                             pdim, 40, vx * 0.3, 0.1, vz * 0.3);
                         cursor.1 = cursor.1.wrapping_sub(n);
                         if cursor.1 == 0 {
@@ -26750,7 +25337,7 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                             } else { 1 };
                             let (vx, vz) = v19_look_xz(pyaw);
                             spawn_drop_stack(&world, cur.0, cur.2,
-                                n as i32, cur.3, px, py + 1.32, pz,
+                                n as i32, tags::pack(cur, &cur_nbt).3, px, py + 1.32, pz,
                                 pdim, 40, vx * 0.3, 0.1, vz * 0.3);
                             if let Some(s) = slots.get_mut(idx) {
                                 s.1 = s.1.wrapping_sub(n);
@@ -26921,64 +25508,20 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                                         &mut slots, &mut nbts,
                                         &[main_range, hotbar_range],
                                         result, &result_nbt);
+                                    if left >= result.1 as i32 { break; }
+                                    taken = true;
                                     if left > 0 {
-                                        // Rendre ce qui n'entre pas:
-                                        // annuler l'insertion partielle
-                                        // n'est pas possible ici; le
-                                        // reste part en drop.
                                         spawn_drop_stack(&world, result.0,
-                                            result.2, left, result.3,
+                                            result.2, left, tags::pack(result, &result_nbt).3,
                                             px, py + 0.5, pz, pdim, 10,
                                             0.0, 0.2, 0.0);
-                                        taken = true;
-                                        break;
                                     }
-                                    taken = true;
                                     if open_kind == 0 || open_kind == 3 {
-                                        // Consommer la grille puis
-                                        // recalculer le resultat.
-                                        let grid_range = if open_kind == 0 {
-                                            (1usize, 5usize)
-                                        } else { (1usize, 10usize) };
-                                        for i in grid_range.0..grid_range.1 {
-                                            if let Some(s) =
-                                                slots.get_mut(i) {
-                                                if s.0 > 0 {
-                                                    s.1 = s.1
-                                                        .wrapping_sub(1);
-                                                    if s.1 == 0 {
-                                                        *s = (-1, 0, 0, 0);
-                                                    }
-                                                }
-                                            }
-                                        }
-                                        let mut grid =
-                                            vec![(-1, 0, 0, 0); 9];
-                                        if open_kind == 0 {
-                                            let map: [(usize, usize); 4] =
-                                                [(1, 0), (2, 1), (3, 3),
-                                                 (4, 4)];
-                                            for (inv_i, grid_i) in
-                                                map.iter() {
-                                                if let (Some(dst), Some(src)) =
-                                                    (grid.get_mut(*grid_i),
-                                                     slots.get(*inv_i)) {
-                                                    *dst = *src;
-                                                }
-                                            }
-                                        } else {
-                                            for i in 0..9usize {
-                                                if let (Some(dst), Some(src)) =
-                                                    (grid.get_mut(i),
-                                                     slots.get(i + 1)) {
-                                                    *dst = *src;
-                                                }
-                                            }
-                                        }
-                                        let (r, c, m) = craft_any(&grid);
-                                        if r <= 0 { break; }
-                                        result = (r, c, m, 0);
-                                        result_nbt = Vec::new();
+                                        craft::consume(open_kind == 0, &mut slots, &mut nbts);
+                                        let (r, n) = craft::window_result(open_kind == 0, &slots, &nbts);
+                                        if left > 0 || r.0 != result.0 || r.2 != result.2 { break; }
+                                        result = r;
+                                        result_nbt = n;
                                     } else {
                                         break;
                                     }
@@ -27000,56 +25543,15 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                             }
                             if taken {
                                 if open_kind == 0 || open_kind == 3 {
-                                    if mode == 0 {
-                                        let grid_range =
-                                            if open_kind == 0 {
-                                                (1usize, 5usize)
-                                            } else { (1usize, 10usize) };
-                                        for i in grid_range.0..grid_range.1 {
-                                            if let Some(s) =
-                                                slots.get_mut(i) {
-                                                if s.0 > 0 {
-                                                    s.1 = s.1
-                                                        .wrapping_sub(1);
-                                                    if s.1 == 0 {
-                                                        *s = (-1, 0, 0, 0);
-                                                        if let Some(n) =
-                                                            nbts.get_mut(i) {
-                                                            *n = Vec::new();
-                                                        }
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
+                                    if mode == 0 { craft::consume(open_kind == 0, &mut slots, &mut nbts); }
                                 } else if open_kind == 2 {
                                     if let Some(s) = slots.get_mut(2) {
                                         *s = (-1, 0, 0, 0);
                                     }
-                                    let key = (open_pos.0, open_pos.1,
-                                               open_pos.2, pdim);
-                                    let gained = {
-                                        let mut g = world.lock();
-                                        let st = g.furnace_state
-                                            .entry(key)
-                                            .or_insert((0, 0, 0, 0));
-                                        let v = st.3;
-                                        st.3 = 0;
-                                        v
-                                    };
-                                    furnace_xp_milli += gained;
-                                    if furnace_xp_milli >= 1000 {
-                                        let pts = furnace_xp_milli / 1000;
-                                        furnace_xp_milli %= 1000;
-                                        xp_add_points(&mut xp_level,
-                                            &mut xp_progress,
-                                            &mut xp_total, pts);
-                                        let _ = send_packet(&tx, true,
-                                            0x1F,
-                                            &experience_payload_full(
-                                                xp_level, xp_progress,
-                                                xp_total));
-                                    }
+                                    let xp = machines::smelt_xp_of(result);
+                                    let roll = { let g = world.lock(); rand01(hash2i(eid, xp_total, g.tick)) };
+                                    survival::xp_orbs(&world, pdim, px, py + 0.5, pz,
+                                        machines::smelt_points(xp, result.1 as i32, roll));
                                 } else if open_kind == 8 {
                                     if gamemode != 1 {
                                         xp_level -= cost;
@@ -27317,33 +25819,7 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                     }
                 }
                 // Recalculer les resultats affiches (craft/enclume).
-                if open_kind == 0 || open_kind == 3 {
-                    let mut grid = vec![(-1, 0, 0, 0); 9];
-                    if open_kind == 0 {
-                        let map: [(usize, usize); 4] =
-                            [(1, 0), (2, 1), (3, 3), (4, 4)];
-                        for (inv_i, grid_i) in map.iter() {
-                            if let (Some(dst), Some(src)) =
-                                (grid.get_mut(*grid_i), slots.get(*inv_i)) {
-                                *dst = *src;
-                            }
-                        }
-                    } else {
-                        for i in 0..9usize {
-                            if let (Some(dst), Some(src)) =
-                                (grid.get_mut(i), slots.get(i + 1)) {
-                                *dst = *src;
-                            }
-                        }
-                    }
-                    let (r, c, m) = craft_any(&grid);
-                    if let Some(s0) = slots.get_mut(0) {
-                        *s0 = (r, c, m, 0);
-                    }
-                    if let Some(n0) = nbts.get_mut(0) {
-                        *n0 = Vec::new();
-                    }
-                }
+                if open_kind == 0 || open_kind == 3 { craft::show(open_kind == 0, &mut slots, &mut nbts); }
                 if open_kind == 8 {
                     let a = match slots.get(0) {
                         Some(v) => *v, None => (-1, 0, 0, 0),
@@ -27393,7 +25869,11 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                         }
                     }
                     let container_now: Vec<(i16, u8, i16, i32)> =
-                        slots.iter().take(container_len).cloned().collect();
+                        slots.iter().take(container_len).enumerate().map(|(i, v)| {
+                            if open_kind == 4 || open_kind == 8 { *v } else {
+                                match nbts.get(i) { Some(n) => tags::pack(*v, n), None => *v }
+                            }
+                        }).collect();
                     match open_kind {
                         1 => {
                             let mut g = world.lock();
@@ -27569,63 +26049,16 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                         // v17/v24 PvP: crits 1.5x, blocage epee -50%, invul 10t, usure armure, recul.
                         let held_slot = match inventory.get(36 + held) { Some(v) => *v, None => (-1, 0, 0, 0) };
                         let held_nbt = match inv_nbt.get(36 + held) { Some(v) => v.clone(), None => Vec::new() };
-                        let is_crit = last_y > py + 0.05;
-                        let mut dmg = weapon_damage(held_slot.0)
-                            + ench_melee_bonus(held_slot, &held_nbt, 0);
-                        if is_crit { dmg *= 1.5; }
-                        let knock = ench_level_of(held_slot, &held_nbt, 19);
-                        let fire_aspect = ench_level_of(held_slot, &held_nbt, 20);
-                        let (victim_tx, victim_name, vh, vf, vx, vy, vz, hit_applied) = {
-                            let mut g = world.lock();
-                            let now_tick = g.tick;
-                            let mut out = (None, String::new(), 20.0f32, 20i32, px, py, pz, false);
-                            for pl in g.players.iter_mut() {
-                                if pl.eid == target_eid {
-                                    if now_tick < pl.hurt_until_tick {
-                                        out = (None, pl.name.clone(), pl.health, pl.food, pl.x, pl.y, pl.z, false);
-                                    } else {
-                                        pl.hurt_until_tick = now_tick.wrapping_add(10);
-                                        let mut pre = dmg;
-                                        if pl.blocking { pre *= 0.5; }
-                                        let reduced = pre * ench_damage_multiplier(&pl.armor, &pl.armor_nbt, 0, target_eid as u64 ^ 0x9911);
-                                        pl.health = (pl.health - reduced).max(0.0);
-                                        let wear_amt = rules::gameplay::armor_durability_wear(pre);
-                                        for ai in 0..4usize {
-                                            if let (Some(aslot), Some(anbt)) = (pl.armor.get_mut(ai), pl.armor_nbt.get(ai)) {
-                                                let _ = ench_wear(aslot, anbt, wear_amt, true, now_tick ^ (ai as u64));
-                                            }
-                                        }
-                                        if fire_aspect > 0 {
-                                            pl.fire_ticks = pl.fire_ticks.max(fire_aspect * 80);
-                                        }
-                                        out = (Some(Arc::clone(&pl.tx)), pl.name.clone(), pl.health, pl.food, pl.x, pl.y, pl.z, true);
-                                    }
+                        survival::player_attacks_player(&world, eid, target_eid, held_slot, &held_nbt,
+                            fall_dist > 0.0 && !on_ground, pyaw, pdim, gamemode, &name);
+                        if gamemode != 1 && max_durability(held_slot.0) > 0 {
+                            let cost = survival::attack_wear(held_slot.0);
+                            if let Some(slot) = inventory.get_mut(36 + held) {
+                                if ench_wear(slot, &held_nbt, cost, false, target_eid as u64 ^ held_slot.2 as u64) {
+                                    if let Some(n) = inv_nbt.get_mut(36 + held) { *n = Vec::new(); }
                                 }
                             }
-                            out
-                        };
-                        if is_crit && hit_applied {
-                            broadcast_dim(&world, pdim, -1, 0x0B, &rules::entities::animation_payload_0x0b(target_eid, 4));
-                        }
-                        if let Some(vtx) = victim_tx {
-                            let _ = send_packet(&vtx, true, 0x06, &health_payload(vh, vf));
-                            // Knockback vanilla: 0.5/force horizontal.
-                            let (kvx, kvz) = v19_look_xz(pyaw);
-                            let force = 0.4 + knock as f64 * 0.5;
-                            let _ = send_packet(&vtx, true, 0x12,
-                                &velocity_payload(target_eid,
-                                    kvx * force, 0.35, kvz * force));
-                            let mut st = Vec::new();
-                            write_varint(&mut st, target_eid as u32); st.push(2);
-                            broadcast_dim(&world, pdim, -1, 0x1A, &st);
-                            broadcast_dim(&world, pdim, -1, 0x29, &sound_payload("random.hurt", vx, vy, vz, 0.8, 100));
-                            broadcast_dim(&world, pdim, -1, 0x2A, &particle_payload(11, vx, vy + 1.0, vz, 10));
-                            if vh <= 0.0 {
-                                broadcast(&world, -1, 0x02, &chat_payload(&format!("{} a ete tue par {}", victim_name, name)));
-                                let mut g = world.lock();
-                                let e = g.stats.entry(format!("{}:playerKills", name)).or_insert(0);
-                                *e += 1;
-                            }
+                            let _ = send_packet(&tx, true, 0x30, &window_items_payload_nbt(&inventory, &inv_nbt));
                         }
                     } else if vehicle && action_type != 1 {
                         let cart_item = {
@@ -27680,6 +26113,11 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                             broadcast_dim(&world, pdim, -1, 0x1B, &payload);
                         }
                     } else {
+                        let feet_wet = {
+                            let b = block_at_dim(&world, pdim, block_coord(px), block_coord(py), block_coord(pz)) >> 4;
+                            matches!(b, 8 | 9 | 65 | 106)
+                        };
+                        let mut crit_seen = false;
                         let (mob_kind, mob_hp, mx, my, mz, ent_events,
                              interact_handled, interact_action,
                              interact_replacement, interact_metadata,
@@ -27695,11 +26133,18 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                                 }
                                 k
                             };
-                            let is_crit_pve = action_type == 1 && last_y > py + 0.05;
-                            let mut dmg = weapon_damage(held_slot.0)
-                                + ench_melee_bonus(held_slot, &held_nbt,
-                                    target_kind);
-                            if is_crit_pve { dmg *= 1.5; }
+                            let effects = g.players.iter().position(|p| p.eid == eid);
+                            let crit = fall_dist > 0.0 && !on_ground && match effects {
+                                Some(i) => survival::can_crit(&g.players[i], feet_wet), None => false };
+                            let mut dmg = match effects {
+                                Some(i) => v19_melee_damage(&g.players[i].effects, weapon_damage(held_slot.0)),
+                                None => weapon_damage(held_slot.0) };
+                            if crit { dmg *= 1.5; }
+                            dmg += ench_melee_bonus(held_slot, &held_nbt, target_kind);
+                            if action_type == 1 {
+                                if crit { crit_seen = true; }
+                                if let Some(i) = effects { g.players[i].exhaustion += 0.3; }
+                            }
                             let looting = ench_level_of(held_slot,
                                 &held_nbt, 21);
                             let knock = ench_level_of(held_slot,
@@ -27730,9 +26175,8 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                             let mut interact = (false, 0, -1i16, false, false);
                             let mut extra_pkt: Option<(u32, Vec<u8>)> = None;
                             if action_type == 1 && !boss_invul {
-                                ent_events = ent_damage_locked(
-                                    &mut g, target_eid,
-                                    (dmg as i32).max(1), 0, looting);
+                                let whole = survival::mob_whole_damage(&mut g, target_eid, dmg);
+                                ent_events = ent_damage_locked(&mut g, target_eid, whole, 0, looting);
                             } else if action_type != 1 && held_slot.0 == 421 {
                                 let raw_name = ench_item_name(&held_nbt);
                                 let (applied_name, persist) = bridge::gameplay::name_tag_apply(&raw_name);
@@ -27781,6 +26225,9 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                              interact.3, interact.4, extra_pkt)
                         };
                         ent_apply_events(&world, ent_events);
+                        if crit_seen {
+                            broadcast_dim(&world, pdim, -1, 0x0B, &rules::entities::animation_payload_0x0b(target_eid, 4));
+                        }
                         if let Some((ep_id, ep_bytes)) = extra_pkt {
                             broadcast_dim(&world, pdim, -1, ep_id, &ep_bytes);
                         }
@@ -27793,7 +26240,7 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                                     *slot = (interact_replacement, 1, 0, 0);
                                 } else if interact_action == 3 {
                                     slot.2 += 1;
-                                    if slot.2 as i32 >= max_durability(slot.0) {
+                                    if slot.2 as i32 > max_durability(slot.0) {
                                         *slot = (-1, 0, 0, 0);
                                     }
                                 }
@@ -27846,20 +26293,13 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                             broadcast_dim(&world, pdim, -1, 0x29, &sound_payload("random.hurt", mx, my, mz, 0.7, 100));
                             broadcast_dim(&world, pdim, -1, 0x2A, &particle_payload(11, mx, my + 1.0, mz, 10));
                             if mob_hp <= 0 {
-                                let first_orb_eid = {
+                                {
                                     let mut g = world.lock();
                                     let e = g.stats.entry(format!("{}:mobKills", name)).or_insert(0);
                                     *e += 1;
-                                    let id_o = g.next_eid;
-                                    g.next_eid = g.next_eid.wrapping_add(12);
-                                    id_o
-                                };
-                                let orb_xp = if mob_kind == 63 { 12000 } else if mob_kind == 64 { 50 } else { 5 };
-                                xp_add_points(&mut xp_level, &mut xp_progress, &mut xp_total, orb_xp);
-                                let _ = send_packet(&tx, true, 0x1F, &experience_payload_full(xp_level, xp_progress, xp_total));
-                                for (_oeid, _oval, opkt) in bridge::gameplay::xp_orb_0x11_split(orb_xp, first_orb_eid, mx, my, mz).iter() {
-                                    broadcast_dim(&world, pdim, -1, 0x11, opkt);
                                 }
+                                let orb_xp = if mob_kind == 63 { 12000 } else if mob_kind == 64 { 50 } else { 0 };
+                                survival::xp_orbs(&world, pdim, mx, my, mz, orb_xp);
                             }
                         }
                     }
@@ -28169,7 +26609,7 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                     let (sx, sy, sz) = decode_pos(packed);
                     let mut raw_lines: Vec<String> = Vec::new();
                     for _ in 0..4 {
-                        raw_lines.push(read_string(&body, &mut pos).unwrap_or_default());
+                        raw_lines.push(tags::sign_text(&read_string(&body, &mut pos).unwrap_or_default()));
                     }
                     let clean_lines = bridge::world::special_sign_sanitize_lines(&raw_lines);
                     {
@@ -28262,7 +26702,10 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                                     }
                                     let _ = send_packet(&tx, true, 0x30, &window_items_generic(9, &beacon_slots, 1));
                                 }
-                                let _ = send_packet(&tx, true, 0x02, &chat_payload(&format!("Effets balise mis a jour (niveau {})", bout.tier)));
+                                let mut g = world.lock();
+                                g.beacons.insert((open_pos.0, open_pos.1, open_pos.2, pdim),
+                                    (eff1, if bout.tier >= 4 { eff2.max(0) } else { 0 }));
+                                g.dirty = true; g.dirty_seq = g.dirty_seq.wrapping_add(1);
                             }
                         }
                     }
@@ -28653,6 +27096,9 @@ fn console_loop(world: World) {
 }
 
 fn main() {
+    // Avant tout fil : les signaux doivent etre bloques partout.
+    let stop_signals = std::signal::Signals::new(&[std::signal::Signal::Terminate, std::signal::Signal::Interrupt])
+        .or_else(|_| std::signal::Signals::new(&[std::signal::Signal::Interrupt]));
     let args: Vec<String> = std::env::args().collect();
     let mut cli_port: Option<u16> = None;
     let mut cli_ops: Vec<(String, i32)> = Vec::new();
@@ -28709,6 +27155,7 @@ fn main() {
         furnace_state: HashMap::new(),
         brewing: HashMap::new(),
         brew_timer: HashMap::new(),
+        beacons: HashMap::new(),
         projectiles: Vec::new(),
         time: 6000,
         weather: 0,
@@ -28751,7 +27198,8 @@ fn main() {
         debug_started_tick: -1, published_port: -1,
         block_data: HashMap::new(), entity_data: HashMap::new(),
         banned_ips: Vec::new(), ban_ip_reasons: HashMap::new(),
-        mob_fire: HashMap::new(), proj_ench: HashMap::new(),
+        mob_fire: HashMap::new(), shots: HashMap::new(), stuck_arrows: Vec::new(),
+        orbs: Vec::new(), mob_frac: HashMap::new(),
         view_distance: 2,
         // v27 server.properties : defauts vanilla 1.8.9 des cles cablees
         spawn_monsters: true,
@@ -28854,6 +27302,7 @@ fn main() {
     thread::spawn(move || logger(log_queue));
     let tick_world = Arc::clone(&world);
     let tick_queue = Arc::clone(&queue);
+    if let Ok(signals) = stop_signals { survival::watch_signals(signals, Arc::clone(&world)); }
     thread::spawn(move || world_tick(tick_world, tick_queue));
     // Les chunks du spawn sont prets avant la premiere connexion.
     let spawn_world = Arc::clone(&world);
@@ -29477,7 +27926,7 @@ fn v19_effects_tick(effects: &mut Vec<V19Effect>, health: f32,
         }
         if id == 17 {
             // Faim : exhaustion 0,005*(amp+1) par tick.
-            events.push((3, 0.005 * (amp + 1) as f32));
+            events.push((3, 0.025 * (amp + 1) as f32));
         }
         effects[i].duration -= 1;
         if effects[i].duration <= 0 {
@@ -30145,6 +28594,9 @@ fn ench_table_roll(item: i16, req: i32, seed: u64,
 // Lecture multi-enchant d'un slot legacy + NBT parallele.
 fn ench_list_of(slot: (i16, u8, i16, i32),
                 nbt: &[u8]) -> Vec<(i16, i16)> {
+    if nbt.is_empty() && slot.3 < 0 {
+        return ench_list_of((slot.0, slot.1, slot.2, 0), &tags::blob(slot.3));
+    }
     if !nbt.is_empty() {
         let mut vs = v19_slot_from_legacy((slot.0, slot.1, slot.2, 0));
         vs.nbt = nbt.to_vec();
@@ -30691,11 +29143,12 @@ fn v19_anvil_hurt(world: &World, f: &FallEnt) -> bool {
     let hurt_players: Vec<(Arc<Mutex<TcpStream>>, f32, i32)> = {
         let mut g = world.lock();
         let mut v: Vec<(Arc<Mutex<TcpStream>>, f32, i32)> = Vec::new();
+        let tick = g.tick;
         for p in g.players.iter_mut() {
             if p.dim == f.dim && p.gamemode == 0
                 && (p.x - f.x).abs() < 0.8 && (p.z - f.z).abs() < 0.8
                 && p.y + 1.8 > f.y && p.y < f.y + 1.0 {
-                p.health = (p.health - dmg as f32).max(0.0);
+                let _ = survival::player_hurt(p, dmg as f32, survival::HURT_MELEE, false, tick);
                 v.push((Arc::clone(&p.tx), p.health, p.food));
             }
         }
@@ -31239,9 +29692,10 @@ fn v19_explosion_entities(world: &World, dim: i32, x: i32, y: i32,
 fn v19_save_lines(g: &Shared) -> String {
     let mut s = String::new();
     for d in g.drops.iter() {
-        s.push_str(&format!("ITEM {} {} {} {} {} {} {} {} {} {} {} {} {}\n",
-            d.dim, d.item, d.meta, d.count, d.enchant,
-            d.x, d.y, d.z, d.vx, d.vy, d.vz, d.age, d.pickup_delay));
+        s.push_str(&format!("ITEM {} {} {} {} {} {} {} {} {} {} {} {} {} {}\n",
+            d.dim, d.item, d.meta, d.count, d.enchant.max(0),
+            d.x, d.y, d.z, d.vx, d.vy, d.vz, d.age, d.pickup_delay,
+            if d.enchant < 0 { v19_nbt_hex(&tags::blob(d.enchant)) } else { "-".to_string() }));
     }
     for f in g.falling.iter() {
         s.push_str(&format!("FALL {} {} {} {} {} {} {} {} {}\n",
@@ -31266,7 +29720,8 @@ fn v19_load_line(g: &mut Shared, parts: &Vec<&str>) {
         g.next_eid = g.next_eid.wrapping_add(1);
         g.drops.push(ItemEnt { eid: eid, dim: num(1) as i32,
             item: num(2) as i16, meta: num(3) as i16,
-            count: (num(4) as i32).clamp(1, 64), enchant: num(5) as i32,
+            count: (num(4) as i32).clamp(1, 64),
+            enchant: match parts.get(14) { Some(h) if h.len() >= 4 => tags::intern(&v19_nbt_unhex(h)), _ => num(5) as i32 },
             x: flt(6), y: flt(7), z: flt(8),
             vx: flt(9), vy: flt(10), vz: flt(11),
             age: num(12) as i32, pickup_delay: num(13) as i32,
@@ -31888,9 +30343,11 @@ fn v19_apply_effect_world(world: &World, eid: i32, id: u8, amp: u8, duration: i3
     let mut out: Vec<(Arc<Mutex<TcpStream>>, Vec<u8>)> = Vec::new();
     {
         let mut g = world.lock();
+        let tick = g.tick;
         for pl in g.players.iter_mut() {
             if pl.eid == eid {
-                if id == 6 || id == 7 { pl.health = (pl.health + v19_instant_amount(id,amp)).clamp(0.0, v19_max_health(&pl.effects)); }
+                if id == 6 { pl.health = (pl.health + v19_instant_amount(id,amp)).clamp(0.0, v19_max_health(&pl.effects)); }
+                else if id == 7 { let _ = survival::player_hurt(pl, -v19_instant_amount(id,amp), survival::HURT_MELEE, true, tick); }
                 else if id == 23 { pl.food = (pl.food + amp as i32 + 1).min(20); pl.saturation = (pl.saturation + 2.0*(amp as f32+1.0)).min(pl.food as f32); }
                 else {
                     v19_effect_apply(&mut pl.effects, id, amp, duration, false, true);
@@ -31907,13 +30364,14 @@ fn v19_effects_world_tick(world: &World) {
     let mut updates: Vec<(Arc<Mutex<TcpStream>>,i32,f32,i32,Vec<u8>,u8)> = Vec::new();
     {
         let mut g = world.lock();
+        let tick = g.tick;
         for pl in g.players.iter_mut() {
             if pl.effects.is_empty() { continue; }
             let maxh = v19_max_health(&pl.effects);
             let events = v19_effects_tick(&mut pl.effects, pl.health, maxh);
             for (kind,amount) in events.iter() {
                 match *kind {
-                    1 => { let mut dmg=*amount; if pl.absorption>0.0 { let a=pl.absorption.min(dmg); pl.absorption-=a; dmg-=a; } pl.health=(pl.health-dmg).max(0.0); }
+                    1 => { let _ = survival::player_hurt(pl, *amount, survival::HURT_MELEE, true, tick); }
                     2 => { pl.health=(pl.health+*amount).min(maxh); }
                     3 => { pl.exhaustion += *amount; }
                     4 => { updates.push((Arc::clone(&pl.tx),pl.eid,pl.health,pl.food,Vec::new(),*amount as u8)); }
@@ -31921,12 +30379,11 @@ fn v19_effects_world_tick(world: &World) {
                 }
             }
             if pl.health > v19_max_health(&pl.effects) { pl.health = v19_max_health(&pl.effects); }
-            updates.push((Arc::clone(&pl.tx),pl.eid,pl.health,pl.food,Vec::new(),0));
         }
     }
     for (tx,eid,h,f,_p,removed) in updates.iter() {
         if *removed > 0 { let _ = send_packet(tx,true,0x1E,&v19_remove_effect_payload(*eid,*removed)); }
-        let _ = send_packet(tx,true,0x06,&health_payload(*h,*f));
+        let _ = (h, f);
     }
 }
 

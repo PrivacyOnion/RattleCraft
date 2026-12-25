@@ -1,0 +1,184 @@
+// NBT d'objet partout ou une pile n'a que quatre champs (coffres, drops,
+// entonnoirs, sauvegarde) : le quatrieme champ negatif est un numero dans
+// une table commune, positif c'est l'ancien enchantement unique.
+use super::*;
+use std::sync::OnceLock;
+
+type Slot = (i16, u8, i16, i32);
+
+struct Table { blobs: Vec<Vec<u8>>, index: HashMap<Vec<u8>, i32> }
+static TABLE: OnceLock<Mutex<Table>> = OnceLock::new();
+fn table() -> &'static Mutex<Table> {
+    TABLE.get_or_init(|| Mutex::new(Table { blobs: Vec::new(), index: HashMap::new() }))
+}
+
+pub fn intern(nbt: &[u8]) -> i32 {
+    if nbt.len() < 2 { return 0; }
+    let mut t = table().lock();
+    if let Some(v) = t.index.get(nbt) { return *v; }
+    let handle = -(t.blobs.len() as i32 + 1);
+    t.blobs.push(nbt.to_vec());
+    t.index.insert(nbt.to_vec(), handle);
+    handle
+}
+pub fn blob(handle: i32) -> Vec<u8> {
+    if handle >= 0 { return Vec::new(); }
+    let t = table().lock();
+    match t.blobs.get((-(handle + 1)) as usize) { Some(v) => v.clone(), None => Vec::new() }
+}
+
+// Inventaire (pile + NBT a cote) -> pile seule, et retour.
+pub fn pack(slot: Slot, nbt: &[u8]) -> Slot {
+    if slot.0 <= 0 || nbt.len() < 2 { return slot; }
+    (slot.0, slot.1, slot.2, intern(nbt))
+}
+pub fn unpack(slot: Slot) -> (Slot, Vec<u8>) {
+    if slot.3 >= 0 { return (slot, Vec::new()); }
+    let nbt = blob(slot.3);
+    let first = match ench_list_of((slot.0, slot.1, slot.2, 0), &nbt).get(0) {
+        Some(e) => ((e.0 as i32) << 8) | (e.1 as i32 & 255),
+        None => 0,
+    };
+    ((slot.0, slot.1, slot.2, first), nbt)
+}
+pub fn unpack_all(slots: &mut Vec<Slot>, nbts: &mut Vec<Vec<u8>>) {
+    for (i, slot) in slots.iter_mut().enumerate() {
+        if slot.3 < 0 {
+            let (s, n) = unpack(*slot);
+            *slot = s;
+            if let Some(dst) = nbts.get_mut(i) { *dst = n; }
+        }
+    }
+}
+pub fn same(a: Slot, b: Slot) -> bool { a.0 == b.0 && a.2 == b.2 && a.3 == b.3 }
+
+pub fn save_field(tag: i32) -> String {
+    if tag < 0 { format!("0 {}", v19_nbt_hex(&blob(tag))) } else { format!("{}", tag) }
+}
+pub fn load_field(parts: &Vec<&str>, i: usize) -> i32 {
+    match parts.get(i + 1) {
+        Some(hex) if hex.len() >= 4 => intern(&v19_nbt_unhex(hex)),
+        _ => match parts.get(i) { Some(s) => s.parse::<i32>().unwrap_or(0), None => 0 },
+    }
+}
+
+// Fours, alambics, panneaux et heures de cuisson dans la sauvegarde.
+pub fn save_tiles(g: &Shared) -> String {
+    let mut s = String::new();
+    for (name, map) in [("FU", &g.furnaces), ("BR", &g.brewing)].iter() {
+        for (pos, slots) in map.iter() {
+            for (i, slot) in slots.iter().enumerate() {
+                if slot.0 > 0 {
+                    s.push_str(&format!("{} {} {} {} {} {} {} {} {} {}\n", name, pos.0, pos.1, pos.2, pos.3, i,
+                                        slot.0, slot.1, slot.2, save_field(slot.3)));
+                }
+            }
+        }
+    }
+    for (pos, v) in g.furnace_state.iter() {
+        s.push_str(&format!("FUS {} {} {} {} {} {} {} {}\n", pos.0, pos.1, pos.2, pos.3, v.0, v.1, v.2, v.3));
+    }
+    for (pos, v) in g.brew_timer.iter() {
+        s.push_str(&format!("BRT {} {} {} {} {}\n", pos.0, pos.1, pos.2, pos.3, v));
+    }
+    for (pos, lines) in g.signs.iter() {
+        let text: Vec<String> = lines.iter().map(|l| if l.is_empty() { "-".to_string() } else { v19_nbt_hex(l.as_bytes()) }).collect();
+        s.push_str(&format!("SIGN {} {} {} {} {}\n", pos.0, pos.1, pos.2, pos.3, text.join(" ")));
+    }
+    for (pos, v) in g.beacons.iter() {
+        s.push_str(&format!("BEA {} {} {} {} {} {}\n", pos.0, pos.1, pos.2, pos.3, v.0, v.1));
+    }
+    for (pos, v) in g.note_pitches.iter() {
+        s.push_str(&format!("NOTE {} {} {} {} {}\n", pos.0, pos.1, pos.2, pos.3, v));
+    }
+    s
+}
+pub fn load_tile(g: &mut Shared, parts: &Vec<&str>) -> bool {
+    let num = |i: usize| -> i32 { match parts.get(i) { Some(s) => s.parse::<i32>().unwrap_or(0), None => 0 } };
+    let kind = match parts.get(0) { Some(v) => *v, None => return false };
+    let pos = (num(1), num(2), num(3), num(4));
+    if kind == "FU" || kind == "BR" {
+        let size = if kind == "FU" { 3 } else { 4 };
+        let map = if kind == "FU" { &mut g.furnaces } else { &mut g.brewing };
+        let slots = map.entry(pos).or_insert_with(|| vec![(-1, 0, 0, 0); size]);
+        if let Some(slot) = slots.get_mut(num(5).max(0) as usize) {
+            *slot = (num(6) as i16, num(7) as u8, num(8) as i16, load_field(parts, 9));
+        }
+    } else if kind == "FUS" { g.furnace_state.insert(pos, (num(5), num(6), num(7), num(8)));
+    } else if kind == "BRT" { g.brew_timer.insert(pos, num(5));
+    } else if kind == "BEA" { g.beacons.insert(pos, (num(5), num(6)));
+    } else if kind == "NOTE" { g.note_pitches.insert(pos, num(5).clamp(0, 24) as u8);
+    } else if kind == "SIGN" {
+        let lines: Vec<String> = (5..9usize).map(|i| match parts.get(i) {
+            Some(h) if *h != "-" => hex_text(h),
+            _ => String::new(),
+        }).collect();
+        g.signs.insert(pos, lines);
+    } else { return false; }
+    true
+}
+
+// Ce que le client doit savoir des blocs a donnees d'un chunk qu'il recoit.
+pub fn send_chunk_tiles(tx: &Arc<Mutex<TcpStream>>, world: &World, cx: i32, cz: i32, dim: i32) {
+    let mut out: Vec<(u32, Vec<u8>)> = Vec::new();
+    {
+        let g = world.lock();
+        for (pos, lines) in g.signs.iter() {
+            if pos.3 != dim || chunk_coord(pos.0 as f64) != cx || chunk_coord(pos.2 as f64) != cz { continue; }
+            let id = match edits_ref(&g, dim).get(&(pos.0, pos.1, pos.2)) { Some(v) => *v >> 4, None => 0 };
+            if id == 63 || id == 68 {
+                out.push((0x33, bridge::world::special_sign_packet_0x33(pos.0, pos.1, pos.2, lines)));
+            }
+        }
+    }
+    for (id, p) in out.iter() { let _ = send_packet(tx, true, *id, p); }
+}
+
+pub fn hex_text(h: &str) -> String {
+    let b = h.as_bytes();
+    let mut out: Vec<u8> = Vec::new();
+    let mut i = 0usize;
+    while i + 1 < b.len() {
+        match ((b[i] as char).to_digit(16), (b[i + 1] as char).to_digit(16)) {
+            (Some(x), Some(y)) => out.push((x * 16 + y) as u8),
+            _ => return String::new(),
+        }
+        i += 2;
+    }
+    String::from_utf8_lossy(&out).to_string()
+}
+
+// Le client 1.8 envoie chaque ligne en composant JSON : garder le texte.
+pub fn sign_text(raw: &str) -> String {
+    let t = raw.trim();
+    if t.starts_with('"') { return json_string(t, 1); }
+    if !t.starts_with('{') { return raw.to_string(); }
+    let mut out = String::new();
+    let mut from = 0usize;
+    while let Some(i) = t[from..].find("\"text\"") {
+        let after = from + i + 6;
+        match t[after..].find('"') {
+            Some(q) => { out.push_str(&json_string(t, after + q + 1)); from = after + q + 1; }
+            None => break,
+        }
+    }
+    out
+}
+fn json_string(t: &str, start: usize) -> String {
+    let mut out = String::new();
+    let mut it = t[start..].chars();
+    while let Some(c) = it.next() {
+        if c == '"' { break; }
+        if c != '\\' { out.push(c); continue; }
+        match it.next() {
+            Some('u') => {
+                let mut v = 0u32;
+                for _ in 0..4 { v = v * 16 + it.next().and_then(|d| d.to_digit(16)).unwrap_or(0); }
+                if let Some(ch) = char::from_u32(v) { out.push(ch); }
+            }
+            Some('n') | None => {}
+            Some(d) => out.push(d),
+        }
+    }
+    out
+}

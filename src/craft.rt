@@ -1,0 +1,131 @@
+// Table de craft 1.8.9 complete (recipes.txt) + recettes calculees
+// (reparation, cuir teint, bannieres, livres, cartes, feux d'artifice).
+// Format d'une ligne : "S" motif ou "L" sans ordre, cases id:meta separees
+// par des virgules, lignes par des "/", "." = case vide, id seul = toute
+// variante, puis le resultat id:meta x nombre.
+use super::*;
+use std::sync::OnceLock;
+
+pub type Slot = (i16, u8, i16, i32);
+const EMPTY: Slot = (-1, 0, 0, 0);
+
+#[derive(Drop)]
+struct Recipe { shaped: bool, w: usize, h: usize, cells: Vec<(i16, i16)>, out: Slot }
+
+static TABLE: OnceLock<Vec<Recipe>> = OnceLock::new();
+
+fn cell(s: &str) -> (i16, i16) {
+    if s == "." { return (-1, 0); }
+    let mut p = s.split(':');
+    let id = match p.next() { Some(v) => v.parse::<i16>().unwrap_or(-1), None => -1 };
+    let meta = match p.next() { Some(v) => v.parse::<i16>().unwrap_or(-1), None => -1 };
+    (id, meta)
+}
+fn table() -> &'static Vec<Recipe> {
+    TABLE.get_or_init(|| {
+        let mut all = Vec::new();
+        for line in include_str!("recipes.txt").lines() {
+            let f: Vec<&str> = line.split(' ').collect();
+            let (kind, body, res) = match (f.get(0), f.get(1), f.get(2)) {
+                (Some(a), Some(b), Some(c)) => (*a, *b, *c),
+                _ => continue,
+            };
+            let mut r = res.split('x');
+            let (id, meta) = cell(r.next().unwrap_or("."));
+            let n = r.next().unwrap_or("1").parse::<u8>().unwrap_or(1);
+            let rows: Vec<Vec<(i16, i16)>> = body.split('/').map(|l| l.split(',').map(cell).collect()).collect();
+            let w = rows.iter().map(|l: &Vec<(i16, i16)>| l.len()).max().unwrap_or(0);
+            let h = rows.len();
+            all.push(Recipe { shaped: kind == "S", w, h, cells: rows.into_iter().flatten().collect(), out: (id, n, meta, 0) });
+        }
+        all
+    })
+}
+
+fn fits(want: (i16, i16), got: &Slot) -> bool {
+    if want.0 <= 0 { return got.0 <= 0; }
+    got.0 == want.0 && (want.1 < 0 || want.1 == got.2)
+}
+fn at(grid: &[Slot], x: usize, y: usize) -> Slot { match grid.get(y * 3 + x) { Some(v) => *v, None => EMPTY } }
+
+fn matches(r: &Recipe, grid: &[Slot], b: (usize, usize, usize, usize), used: &Vec<Slot>) -> bool {
+    if r.shaped {
+        if r.w != b.2 || r.h != b.3 { return false; }
+        for mirror in [false, true].iter() {
+            let mut ok = true;
+            for y in 0..r.h { for x in 0..r.w {
+                let cx = if *mirror { r.w - 1 - x } else { x };
+                let want = match r.cells.get(y * r.w + cx) { Some(v) => *v, None => (-1, 0) };
+                if !fits(want, &at(grid, b.0 + x, b.1 + y)) { ok = false; }
+            } }
+            if ok { return true; }
+        }
+        return false;
+    }
+    if r.cells.len() != used.len() { return false; }
+    let mut left: Vec<(i16, i16)> = r.cells.clone();
+    for s in used.iter() {
+        match left.iter().position(|c| fits(*c, s)) { Some(i) => { left.remove(i); } None => return false }
+    }
+    true
+}
+
+// Resultat d'une grille 3x3 (piles avec numero NBT) ; EMPTY si rien.
+pub fn result(grid: &Vec<Slot>) -> Slot {
+    let used: Vec<Slot> = grid.iter().filter(|s| s.0 > 0 && s.1 > 0).map(|s| *s).collect();
+    if used.is_empty() { return EMPTY; }
+    let (mut x0, mut y0, mut x1, mut y1) = (3usize, 3usize, 0usize, 0usize);
+    for y in 0..3usize { for x in 0..3usize {
+        if at(grid, x, y).0 > 0 { x0 = x0.min(x); y0 = y0.min(y); x1 = x1.max(x); y1 = y1.max(y); }
+    } }
+    let b = (x0, y0, x1 + 1 - x0, y1 + 1 - y0);
+    for r in table().iter() { if matches(r, grid, b, &used) { return r.out; } }
+    let items: Vec<rules::gameplay::ItemSlot> = grid.iter().map(|s| rules::gameplay::ItemSlot {
+        id: s.0, count: s.1, damage: s.2, nbt: tags::blob(s.3),
+    }).collect();
+    match rules::gameplay::dynamic_craft_match(&items, 3, 3) {
+        Some(d) if d.output.id > 0 => (d.output.id, d.output.count, d.output.damage, tags::intern(&d.output.nbt)),
+        _ => EMPTY,
+    }
+}
+
+// La grille vue depuis la fenetre : 1..4 dans l'inventaire, 1..9 a l'etabli.
+fn places(small: bool) -> Vec<(usize, usize)> {
+    if small { vec![(1, 0), (2, 1), (3, 3), (4, 4)] } else { (0..9usize).map(|i| (i + 1, i)).collect() }
+}
+pub fn window_result(small: bool, slots: &Vec<Slot>, nbts: &Vec<Vec<u8>>) -> (Slot, Vec<u8>) {
+    let mut grid = vec![EMPTY; 9];
+    for (w, g) in places(small).iter() {
+        let empty = Vec::new();
+        let nbt = match nbts.get(*w) { Some(v) => v, None => &empty };
+        if let (Some(d), Some(s)) = (grid.get_mut(*g), slots.get(*w)) { *d = tags::pack(*s, nbt); }
+    }
+    tags::unpack(result(&grid))
+}
+pub fn show(small: bool, slots: &mut Vec<Slot>, nbts: &mut Vec<Vec<u8>>) {
+    let (s, n) = window_result(small, slots, nbts);
+    if let Some(d) = slots.get_mut(0) { *d = s; }
+    if let Some(d) = nbts.get_mut(0) { *d = n; }
+}
+// Prendre le resultat : un objet de moins par case, les seaux reviennent
+// vides et le livre copie reste en place.
+pub fn consume(small: bool, slots: &mut Vec<Slot>, nbts: &mut Vec<Vec<u8>>) {
+    // Copie de livre ou de banniere : l'original (celui qui a un NBT) reste.
+    let made = window_result(small, slots, nbts);
+    let others = places(small).iter().any(|(w, _)| match slots.get(*w) {
+        Some(s) => s.0 > 0 && s.0 != 387 && s.0 != 386 && s.0 != 425, None => false,
+    });
+    let banner_copy = !others && made.0.0 == 425;
+    for (w, _) in places(small).iter() {
+        if let Some(s) = slots.get_mut(*w) {
+            if s.0 <= 0 || (made.0.0 == 387 && s.0 == 387) { continue; }
+            if banner_copy && s.0 == 425 && nbts.get(*w) == Some(&made.1) { continue; }
+            if matches!(s.0, 326 | 327 | 335) { *s = (325, 1, 0, 0); continue; }
+            s.1 = s.1.wrapping_sub(1);
+            if s.1 == 0 {
+                *s = EMPTY;
+                if let Some(n) = nbts.get_mut(*w) { *n = Vec::new(); }
+            }
+        }
+    }
+}

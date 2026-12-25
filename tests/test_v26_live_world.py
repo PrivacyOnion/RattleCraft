@@ -1225,11 +1225,12 @@ def run_all():
         record(4, "Croissance des arbres (pousses, poudre d'os)",
                sap_now == 17, f"after_bonemeal_id={sap_now}")
         a.chat("/gamerule randomTickSpeed 1000")
-        for dz in (0, 1):
-            a.chat(f"/setblock {cx + 4} {by - 2} {bz + dz} 1")
-        a.chat(f"/setblock {cx + 4} {by - 1} {bz} 12")
-        a.chat(f"/setblock {cx + 4} {by - 1} {bz + 1} 9")  # sugar cane needs water beside its sand
-        a.chat(f"/setblock {cx + 4} {by} {bz} 83")
+        cz = bz + 7  # out of reach of the leaves of the tree grown above
+        for dz in (0, -1):
+            a.chat(f"/setblock {cx + 4} {by - 2} {cz + dz} 1")
+        a.chat(f"/setblock {cx + 4} {by - 1} {cz} 12")
+        a.chat(f"/setblock {cx + 4} {by - 1} {cz - 1} 9")  # sugar cane needs water beside its sand
+        a.chat(f"/setblock {cx + 4} {by} {cz} 83")
         fz = bz + 12  # out of reach of the water left by the melted ice
         a.chat(f"/setblock {cx + 6} {by - 1} {fz} 3")
         a.chat(f"/setblock {cx + 6} {by} {fz} 60 5")
@@ -1237,10 +1238,10 @@ def run_all():
         a.chat(f"/setblock {cx + 10} {by} {bz} 79")
         a.move(cx + 6.5, by + 1.0, bz + 3.0)
         # Sugar cane grows after 16 random ticks: about 66 ticks at this speed.
-        a.wait_until(lambda c: (c.blocks.get((cx + 4, by + 1, bz), 0) >> 4) == 83, 20.0)
+        a.wait_until(lambda c: (c.blocks.get((cx + 4, by + 1, cz), 0) >> 4) == 83, 20.0)
         record(4, "Croissance canne à sucre, cactus, verrues du Nether, citrouille/melon",
-               (a.blocks.get((cx + 4, by + 1, bz), 0) >> 4) == 83,
-               f"cane_y1={a.blocks.get((cx + 4, by + 1, bz))}")
+               (a.blocks.get((cx + 4, by + 1, cz), 0) >> 4) == 83,
+               f"cane_y1={a.blocks.get((cx + 4, by + 1, cz))}")
         record(4, "Fonte de la neige et de la glace (lumière/chaleur)",
                (a.blocks.get((cx + 10, by, bz), 0) >> 4) in (8, 9),
                f"ice_now={a.blocks.get((cx + 10, by, bz))}")
@@ -1252,8 +1253,8 @@ def run_all():
                a.blocks.get((cx + 8, by, bz), 18 << 4) == 0,
                f"leaf_now={a.blocks.get((cx + 8, by, bz))}")
         record(4, "Random tick vanilla (croissance, fonte, feu…)",
-               wheat_meta > 0 and (a.blocks.get((cx + 4, by + 1, bz), 0) >> 4) == 83,
-               f"wheat={wheat_meta} cane={a.blocks.get((cx + 4, by + 1, bz))}")
+               wheat_meta > 0 and (a.blocks.get((cx + 4, by + 1, cz), 0) >> 4) == 83,
+               f"wheat={wheat_meta} cane={a.blocks.get((cx + 4, by + 1, cz))}")
         # Water only freezes in a cold biome: chunk (53, 50) is all ice plains.
         fx, fz2 = 852, 804
         a.chat(f"/tp V26Alice {fx + 0.5} {by + 1.0} {fz2 + 3.5}")
@@ -1294,12 +1295,16 @@ def run_all():
                any(h < 20.0 for h, _ in a.healths[h_suf0:]),
                f"suff_healths={a.healths[h_suf0:]}")
 
-        # Soul sand / cobweb slowdown (0x39 walk speed)
+        # Soul sand / cobweb: the 1.8 client slows itself down (soul sand
+        # x0.4, cobweb x0.25). The server must show the block, leave the walk
+        # speed alone and not push a slow player around.
         a.chat(f"/setblock {bx + 4} {by} {bz + 10} 30")
         a.chat(f"/tp V26Alice {bx + 4.5} {by + 0.0} {bz + 10.5}")
         time.sleep(1.3)
+        web = a.blocks.get((bx + 4, by, bz + 10), 0) >> 4
         record(4, "Ralentissement sable des âmes, toile d'araignée",
-               a.walk_speed < 0.05, f"walk_speed={a.walk_speed}")
+               web == 30 and abs(a.walk_speed - 0.1) < 1e-6,
+               f"block={web} walk_speed={a.walk_speed}")
 
         # Piston push
         pxp = bx + 54
