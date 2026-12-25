@@ -2,8 +2,8 @@
 """AURA-Rattle v17: Q/drop, PvP, ender chest, enclume, lait/pomme,
 peche, mort/respawn, sprint, aventure, random tick (canne).
 Serveur frais requis. Usage: python3 test_v17.py <port>"""
-import struct, sys, time
-sys.path.insert(0, ".")
+import os, struct, sys, time
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import test_v4 as t
 
 def dig(c, status, x=0, y=64, z=0):

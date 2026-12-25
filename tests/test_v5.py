@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Tests v5 AURA-Rattle: admin, scoreboard, equipes, commandes vanilla,
 gamerules, worldborder, achievements, plugins, wither, tab completion."""
-import sys, time
-sys.path.insert(0, ".")
+import os, sys, time
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import test_v4 as t
 
 def chat_has(client, mark, needle):

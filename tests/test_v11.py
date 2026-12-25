@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Tests v11-v12: modules w18-w21 branches (gamerule stricte, worldborder
 0x44 action 0, summon Giant 32 kinds, achievement valide, chunks+worms)."""
-import sys, time
-sys.path.insert(0, ".")
+import os, sys, time
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import test_v4 as t
 from test_v5 import chat_has, pkt_has
 def main():

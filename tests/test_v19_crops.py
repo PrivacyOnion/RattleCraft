@@ -5,8 +5,8 @@ A lancer APRES integration de v19-parts/crops-effects-nbt.txt
 NBT nomme doivent echouer, c'est le but).
 Usage: python3 test_v19_crops.py <port>   (serveur frais, offline)
 """
-import struct, sys, time
-sys.path.insert(0, ".")
+import os, struct, sys, time
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import test_v4 as t
 
 
