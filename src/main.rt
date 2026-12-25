@@ -23144,14 +23144,38 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                             if let Some((nx, ny, nz, _nd, ngm)) = admin_player_state(&world, eid) {
                                 if (nx - px).abs() > 0.001 || (ny - py).abs() > 0.001 || (nz - pz).abs() > 0.001 {
                                     px = nx; py = ny; pz = nz;
-                                    let mut payload = Vec::new();
-                                    payload.extend_from_slice(&px.to_be_bytes());
-                                    payload.extend_from_slice(&py.to_be_bytes());
-                                    payload.extend_from_slice(&pz.to_be_bytes());
-                                    payload.extend_from_slice(&pyaw.to_be_bytes());
-                                    payload.extend_from_slice(&ppitch.to_be_bytes());
-                                    payload.push(0);
-                                    let _ = send_packet(&tx, true, 0x08, &payload);
+                                    // admin_exec envoie deja 0x08 pour /tp, /teleport (et /spreadplayers qui delegue a tp).
+                                    if cmd != "/tp" && cmd != "/teleport" && cmd != "/spreadplayers" {
+                                        let mut payload = Vec::new();
+                                        payload.extend_from_slice(&px.to_be_bytes());
+                                        payload.extend_from_slice(&py.to_be_bytes());
+                                        payload.extend_from_slice(&pz.to_be_bytes());
+                                        payload.extend_from_slice(&pyaw.to_be_bytes());
+                                        payload.extend_from_slice(&ppitch.to_be_bytes());
+                                        payload.push(0);
+                                        let _ = send_packet(&tx, true, 0x08, &payload);
+                                    }
+                                    // S1 (rapport 01-structures, re-review PR #60) :
+                                    // resynchroniser pcx/pcz/sent_chunks, streamer les
+                                    // chunks manquants 0x21 et decharger les chunks stale.
+                                    pcx = chunk_coord(px);
+                                    pcz = chunk_coord(pz);
+                                    let vd = { let g = world.lock(); g.view_distance.clamp(2, 7) };
+                                    let mut wanted: HashSet<(i32, i32)> = HashSet::new();
+                                    for cx in (pcx - vd)..=(pcx + vd) {
+                                        for cz in (pcz - vd)..=(pcz + vd) {
+                                            wanted.insert((cx, cz));
+                                            if !sent_chunks.contains(&(cx, cz)) {
+                                                let _ = send_packet(&tx, true, 0x21, &chunk_payload_dim(&world, cx, cz, pdim));
+                                                sent_chunks.insert((cx, cz));
+                                            }
+                                        }
+                                    }
+                                    let stale: Vec<(i32, i32)> = sent_chunks.iter().filter(|c| !wanted.contains(c)).map(|c| *c).collect();
+                                    for (cx, cz) in stale.iter() {
+                                        let _ = send_packet(&tx, true, 0x21, &unload_payload(*cx, *cz));
+                                        sent_chunks.remove(&(*cx, *cz));
+                                    }
                                 }
                                 if ngm != gamemode {
                                     gamemode = ngm;
