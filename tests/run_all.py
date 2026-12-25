@@ -57,6 +57,8 @@ class SuiteSpec:
     # RC-30: a fresh server has no operator, so suites that use admin commands
     # name the players the server must start with as operators.
     ops: Tuple[str, ...] = ()
+    # Suites that time the server run after the others, one at a time.
+    alone: bool = False
 
 
 def _fixture_v16(tmpdir: Path, port: int) -> None:
@@ -285,6 +287,7 @@ SUITES: Tuple[SuiteSpec, ...] = (
         kind="self_managed",
         pass_bin_arg=True,
         notes="RC-24 hostile spawning, caps and despawning (excluded by --fast)",
+        alone=True,
     ),
     SuiteSpec(
         name="test_rc32_atomic_save.py",
@@ -846,7 +849,12 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     # The report keeps the order of SUITES whatever the number of jobs.
     with ThreadPoolExecutor(max_workers=max(1, args.jobs)) as pool:
-        results = list(pool.map(run_one, selected))
+        shared = [s for s in selected if not s.alone]
+        done = dict(zip((s.name for s in shared), pool.map(run_one, shared)))
+    for suite in selected:
+        if suite.alone:
+            done[suite.name] = run_one(suite)
+    results = [done[s.name] for s in selected]
 
     total = len(results)
     passed = sum(1 for r in results if r["status"] == "PASS")

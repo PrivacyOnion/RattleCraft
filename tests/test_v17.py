@@ -82,7 +82,11 @@ def main():
     a.send_chat(f"/tp {bx+3} {by+1} {bz}"); time.sleep(0.5)
     a.send_position(bx + 3.5, by + 1.0, bz + 0.5); time.sleep(0.3)
     a.conn.send_packet(0x09, struct.pack(">h", 2)); time.sleep(0.2)
-    use_air(a, 346); time.sleep(0.4)
+    cast = a.snapshot(); use_air(a, 346)
+    # Vanilla : on ferre quand le flotteur plonge (eclaboussure), pas avant.
+    deadline = time.monotonic() + 50
+    while time.monotonic() < deadline and not any(pid == 0x29 and b"random.splash" in p for pid, p in a.events_since(cast)):
+        time.sleep(0.2)
     mark = a.snapshot(); use_air(a, 346); time.sleep(0.8)
     got = [p for pid, p in a.events_since(mark) if pid in (0x0E, 0x1F)]
     t.step("peche relever: loot/xp", len(got) >= 1, f"{len(got)}")
