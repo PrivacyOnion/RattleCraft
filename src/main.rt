@@ -3,8 +3,11 @@
 // vraie generation de chunks (worldgen w3) + streaming + mouvement diffuse +
 // chat broadcast + pose/casse de blocs diffusees + inventaire creatif +
 // redstone basique (levier -> fil -> lampe) + keepalive + spawn/despawn joueurs.
-// Anti-panic total: aucun unwrap/expect/indexation directe; toute erreur ferme
-// la connexion concernee, jamais le processus (panic = SIGILL dans ce runtime).
+// Anti-panic (audit 03-audit, failles F-1/F-2 corrigees) : aucun
+// unwrap/expect/panic! en code ; les indexations et slices directs sont
+// tous portes par une garde de borne evaluee AVANT l'acces. Toute erreur
+// ferme la connexion concernee, jamais le processus (panic = SIGILL
+// dans ce runtime).
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::{ErrorKind, Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -5409,7 +5412,9 @@ fn craft_table_v9() -> Vec<CraftRecipe> {
     rsh(&mut v, 3, 3, &[rk(4, 0), rk(4, 0), rk(4, 0), rk(4, 0), 0, rk(4, 0), rk(4, 0), rk(331, 0), rk(4, 0)], rk(158, 0), 1);
     rsh(&mut v, 3, 3, &[rk(265, 0), 0, rk(265, 0), rk(265, 0), rk(54, 0), rk(265, 0), 0, rk(265, 0), 0], rk(154, 0), 1);
     rsh(&mut v, 1, 2, &[rk(280, 0), rk(4, 0)], rk(69, 0), 1);
-    rsh(&mut v, 3, 3, &[rk(265, 0), rk(280, 0), rk(265, 0), rk(5, RWILD), rk(5, RWILD), rk(5, RWILD)], rk(131, 0), 2);
+    // Corrige audit F-1 : 6 cellules = 3x2 (et non 3x3, qui debordait
+    // rec.cells[i] dans craft_match_v9 et crashait le serveur).
+    rsh(&mut v, 3, 2, &[rk(265, 0), rk(280, 0), rk(265, 0), rk(5, RWILD), rk(5, RWILD), rk(5, RWILD)], rk(131, 0), 2);
     rsh(&mut v, 3, 2, &[rk(126, RWILD), rk(126, RWILD), rk(126, RWILD), rk(406, 0), rk(406, 0), rk(406, 0)], rk(151, 0), 1);
     rsh(&mut v, 3, 3, &[rk(348, 0), rk(348, 0), rk(348, 0), rk(348, 0), rk(331, 0), rk(348, 0), rk(348, 0), rk(348, 0), rk(348, 0)], rk(123, 0), 1);
     rsh(&mut v, 3, 3, &[rk(289, 0), rk(12, RWILD), rk(289, 0), rk(12, RWILD), rk(289, 0), rk(12, RWILD), rk(289, 0), rk(12, RWILD), rk(289, 0)], rk(46, 0), 1);
@@ -5534,6 +5539,10 @@ fn rshapeless_rec(ings: &Vec<u32>, items: &Vec<u32>, used: u32, idx: usize) -> b
 }
 // Retourne (cle sortie, quantite, index recette) ou (0,0,usize::MAX).
 fn craft_match_v9(table: &Vec<CraftRecipe>, grid: &Vec<u32>, w: usize) -> (u32, u8, usize) {
+    // Garde : la grille doit contenir w*w cases, sinon le trim ci-dessous
+    // indexe hors bornes. Teste sans multiplication (pas de debordement) :
+    // pour w > 0, w > grid.len() / w  <=>  w*w > grid.len().
+    if w == 0 || w > grid.len() / w { return (0, 0, usize::MAX); }
     // Trim des bords vides.
     let mut minx = w; let mut miny = w; let mut maxx = 0usize; let mut maxy = 0usize;
     let mut any = false;
@@ -5556,7 +5565,11 @@ fn craft_match_v9(table: &Vec<CraftRecipe>, grid: &Vec<u32>, w: usize) -> (u32, 
     for r in 0..table.len() {
         let rec = &table[r];
         if rec.shaped {
-            if rec.w as usize != pw || rec.h as usize != ph { continue; }
+            // Les dimensions ET la longueur des cellules doivent correspondre :
+            // sans le test sur rec.cells.len(), une recette declaree w x h avec
+            // moins de w*h cellules provoquait rec.cells[i] hors bornes
+            // (panic = crash serveur, client malveillant).
+            if rec.w as usize != pw || rec.h as usize != ph || rec.cells.len() != pw * ph { continue; }
             let mut ok = true;
             for i in 0..cells.len() {
                 if !rcell_match(rec.cells[i], cells[i]) { ok = false; break; }
@@ -21713,7 +21726,9 @@ fn limb_at(a: &Big, i: usize) -> u64 {
 fn mont_new(n: &Big) -> Mont {
     let k = n.limbs.len();
     // nprime = -n^-1 mod 2^64, iteration de Newton
-    let n0 = n.limbs[0];
+    // Audit O-2 : limb_at au lieu de n.limbs[0] nu — pas de panic si le
+    // modulus est vide (retourne 0 dans ce cas).
+    let n0 = limb_at(n, 0);
     let mut inv: u64 = 1;
     for _ in 0..6 {
         inv = inv.wrapping_mul(2u64.wrapping_sub(n0.wrapping_mul(inv)));
@@ -28209,12 +28224,15 @@ fn v19_slot_enchants(s: &V19Slot) -> Vec<(i16, i16)> {
         let mut i = 0usize;
         let mut cur_id: i32 = -1;
         while i + 5 <= seg.len() {
-            if seg[i] == 2 && seg[i + 1] == 0 && seg[i + 2] == 2
-                && &seg[i + 3..i + 5] == b"id" && i + 7 <= seg.len() {
+            // Audit F-2 : les gardes de bornes doivent précéder les slices et
+            // indexations qu'elles protègent (sinon panic = crash serveur sur
+            // NBT client malveillant, paquet 0x10).
+            if i + 7 <= seg.len() && seg[i] == 2 && seg[i + 1] == 0 && seg[i + 2] == 2
+                && &seg[i + 3..i + 5] == b"id" {
                 cur_id = i16::from_be_bytes([seg[i + 5], seg[i + 6]]) as i32;
                 i += 7;
-            } else if seg[i] == 2 && seg[i + 1] == 0 && seg[i + 2] == 3
-                && &seg[i + 3..i + 6] == b"lvl" && i + 8 <= seg.len() {
+            } else if i + 8 <= seg.len() && seg[i] == 2 && seg[i + 1] == 0 && seg[i + 2] == 3
+                && &seg[i + 3..i + 6] == b"lvl" {
                 let lvl = i16::from_be_bytes([seg[i + 6], seg[i + 7]]);
                 if cur_id >= 0 { out.push((cur_id as i16, lvl)); }
                 cur_id = -1;
