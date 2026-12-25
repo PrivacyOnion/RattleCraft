@@ -1,0 +1,6 @@
+# A balance per player. Breaking a block earns 1 coin, /pay sends 10.
+plugin economy
+requires chat vars
+on block_break do add_balance 1
+command /balance do tell Solde: {balance} pieces.
+command /pay do pay 10

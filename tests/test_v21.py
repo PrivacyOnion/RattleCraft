@@ -20,7 +20,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import test_v4 as t
 
 RESULTS = []
-SUFFIX = str(int(time.time()) % 100000)
+SUFFIX = os.environ.get("RATTLECRAFT_TEST_SUFFIX") or str(int(time.time()) % 100000)
 NAME = "V21" + SUFFIX
 NAME2 = "W21" + SUFFIX
 

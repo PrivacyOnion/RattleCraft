@@ -23,7 +23,10 @@ def use_entity(client, eid):
 
 
 def set_held(client, item, count=64, damage=0):
-    t.creative_set(client, 36, item, count, damage)
+    # The server refuses creative items in survival, so switch for the time of the gift.
+    client.send_chat("/gamemode 1"); time.sleep(0.2)
+    t.creative_set(client, 36, item, count, damage); time.sleep(0.2)
+    client.send_chat("/gamemode 0"); time.sleep(0.2)
     client.conn.send_packet(0x09, struct.pack(">h", 0))
     time.sleep(0.2)
 

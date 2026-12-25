@@ -28,8 +28,10 @@ def main():
     drops = [p for pid, p in a.events_since(mark) if pid == 0x0E]
     t.step("Q jette 1 item (drop objet)", len(drops) >= 1, f"{len(drops)}")
     mark = a.snapshot(); dig(a, 4); time.sleep(0.6)
-    drops = [p for pid, p in a.events_since(mark) if pid == 0x0E]
-    t.step("Ctrl+Q jette la pile (4 drops)", len(drops) >= 4, f"{len(drops)}")
+    # Vanilla drops one entity that carries the whole stack: metadata index 10, slot 264 x4.
+    stack = b"\xaa" + struct.pack(">hB", 264, 4)
+    metas = [p for pid, p in a.events_since(mark) if pid == 0x1C]
+    t.step("Ctrl+Q jette la pile (1 entite x4)", any(stack in p for p in metas), f"{metas}")
 
     # Ender chest: poser bloc, ouvrir, deposer via curseur
     a.send_chat(f"/setblock {bx} {by} {bz} 130"); time.sleep(0.4)
@@ -52,23 +54,25 @@ def main():
         # prendre depuis inventaire bas: slot fenetre = 3 + (36-9)=30
         t.click(a, 8, 30); time.sleep(0.3)
         mark = a.snapshot(); t.click(a, 8, slot); time.sleep(0.5)
-    sets = [p for pid, p in a.events_since(mark) if pid == 0x2F]
-    t.step("enclume resultat reparation (set slot 2)",
-           any(len(p) > 3 and struct.unpack(">h", p[1:3])[0] == 2 for p in sets),
-           f"{sets}")
+    # The result arrives in Window Items (0x30) of the anvil window.
+    wins = [t.slot_items(p) for pid, p in a.events_since(mark) if pid == 0x30 and p[0] == 8]
+    t.step("enclume resultat reparation (slot 2)",
+           any(len(w) > 2 and w[2] and w[2][0] == 276 for w in wins), f"{[w[:3] for w in wins]}")
     a.close_window(8); time.sleep(0.2)
 
     # Lait: retire les effets (paquets 0x1E)
+    # The server refuses creative items in survival, so take the items first.
+    t.creative_set(a, 36, 335, 1); t.creative_set(a, 37, 322, 1)
+    t.creative_set(a, 38, 346, 1); time.sleep(0.2)
     a.send_chat("/gamemode 0"); time.sleep(0.3)
-    t.creative_set(a, 36, 335, 1)
     a.conn.send_packet(0x09, struct.pack(">h", 0)); time.sleep(0.2)
-    mark = a.snapshot(); use_air(a, 335); time.sleep(0.6)
+    mark = a.snapshot(); use_air(a, 335); time.sleep(2.2)  # drinking takes 32 ticks
     removes = [p for pid, p in a.events_since(mark) if pid == 0x1E]
     t.step("lait retire les effets (0x1E x23)", len(removes) >= 20, f"{len(removes)}")
 
     # Pomme doree: effets regen/absorption 0x1D
-    t.creative_set(a, 36, 322, 1)
-    time.sleep(0.2); mark = a.snapshot(); use_air(a, 322); time.sleep(0.6)
+    a.conn.send_packet(0x09, struct.pack(">h", 1))
+    time.sleep(0.2); mark = a.snapshot(); use_air(a, 322); time.sleep(2.2)
     effs = [p for pid, p in a.events_since(mark) if pid == 0x1D]
     t.step("pomme doree effets 0x1D", len(effs) >= 2, f"{len(effs)}")
 
@@ -76,8 +80,7 @@ def main():
     a.send_chat(f"/setblock {bx+3} {by-1} {bz} 9")
     a.send_chat(f"/tp {bx+3} {by+1} {bz}"); time.sleep(0.5)
     a.send_position(bx + 3.5, by + 1.0, bz + 0.5); time.sleep(0.3)
-    t.creative_set(a, 36, 346, 1)
-    a.conn.send_packet(0x09, struct.pack(">h", 0)); time.sleep(0.2)
+    a.conn.send_packet(0x09, struct.pack(">h", 2)); time.sleep(0.2)
     use_air(a, 346); time.sleep(0.4)
     mark = a.snapshot(); use_air(a, 346); time.sleep(0.8)
     got = [p for pid, p in a.events_since(mark) if pid in (0x0E, 0x1F)]
@@ -108,8 +111,12 @@ def main():
     a.send_chat("/gamemode 2"); time.sleep(0.3)
     a.send_chat(f"/setblock {bx+5} {by} {bz} 1"); time.sleep(0.3)
     mark = a.snapshot(); dig(a, 0, bx + 5, by, bz); time.sleep(0.6)
-    changes = [p for pid, p in a.events_since(mark) if pid == 0x23]
-    t.step("aventure: casse refusee", len(changes) == 0, f"{len(changes)}")
+    # Only this block: grass and leaves around the player change on their own (RC-13).
+    # The server may resend the stone itself, but never air.
+    air = [p for pid, p in a.events_since(mark) if pid == 0x23
+           and t.decode_position(struct.unpack(">q", p[:8])[0]) == (bx + 5, by, bz)
+           and t.decode_varint(p, 8)[0] >> 4 == 0]
+    t.step("aventure: casse refusee", not air, f"{len(air)}")
     a.send_chat("/gamemode 1"); time.sleep(0.3)
 
     # Random tick: canne a sucre pres de l'eau pousse (speed force)

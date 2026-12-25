@@ -13,6 +13,7 @@ Uses only the Python standard library.
 from __future__ import annotations
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 import fnmatch
@@ -24,6 +25,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from typing import Callable, Dict, List, Optional, Tuple
 
@@ -35,6 +37,9 @@ PROTECTED_PORT = 25566
 DEFAULT_SUITE_TIMEOUT = 180
 DEFAULT_HEAVY_TIMEOUT = 600
 DEFAULT_STARTUP_TIMEOUT = 20.0
+# Some suites add a suffix to their player names. It is fixed here so that the
+# runner can name those players as operators.
+TEST_SUFFIX = "T1"
 
 
 @dataclass(frozen=True)
@@ -46,8 +51,12 @@ class SuiteSpec:
     phases: Optional[Tuple[Tuple[str, Tuple[str, ...], Dict[str, str]], ...]] = None
     fixture: Optional[Callable[[Path, int], None]] = None
     requires_world_arg: bool = False
+    pass_bin_arg: bool = False
     optional: bool = False
     notes: str = ""
+    # RC-30: a fresh server has no operator, so suites that use admin commands
+    # name the players the server must start with as operators.
+    ops: Tuple[str, ...] = ()
 
 
 def _fixture_v16(tmpdir: Path, port: int) -> None:
@@ -62,6 +71,17 @@ def _fixture_v16(tmpdir: Path, port: int) -> None:
     if not icon_src.is_file():
         raise FileNotFoundError(f"Missing fixture asset: {icon_src}")
     shutil.copy2(icon_src, tmpdir / "server-icon.png")
+
+
+def _fixture_plugins(tmpdir: Path, port: int) -> None:
+    """The example plugins of the repository, so that they are tested too (RC-54)."""
+    shutil.copytree(REPO_ROOT / "plugins", tmpdir / "plugins")
+
+
+def _fixture_quiet(tmpdir: Path, port: int) -> None:
+    """No natural mobs: these suites count spawns and blocks around the player."""
+    (tmpdir / "server.properties").write_text(
+        f"server-port={port}\nspawn-monsters=false\n", encoding="utf-8")
 
 
 def _fixture_v18(tmpdir: Path, port: int) -> None:
@@ -127,38 +147,46 @@ SUITES: Tuple[SuiteSpec, ...] = (
         notes="offline portal parser selftest",
     ),
     # --- Live suites (managed fresh server per suite) ---
-    SuiteSpec(name="test_v2.py", file="test_v2.py", kind="live"),
-    SuiteSpec(name="test_v4.py", file="test_v4.py", kind="live"),
+    SuiteSpec(name="test_v2.py", file="test_v2.py", kind="live", ops=("AliceV2",)),
+    SuiteSpec(name="test_v4.py", file="test_v4.py", kind="live", ops=("AliceV4",)),
     SuiteSpec(
         name="test_v5.py",
         file="test_v5.py",
         kind="live",
-        notes="expects plugins/ (bienvenue, regles) not bundled in repo",
+        ops=("AliceV5",),
+        fixture=_fixture_plugins,
+        notes="fixture: plugins/",
     ),
     SuiteSpec(
         name="test_v8.py",
         file="test_v8.py",
         kind="live",
-        notes="expects plugins/bienvenue.txt not bundled in repo",
+        ops=("AliceV8T1",),
+        fixture=_fixture_plugins,
+        notes="fixture: plugins/",
     ),
     SuiteSpec(
         name="test_v9.py",
         file="test_v9.py",
         kind="live",
-        notes="expects plugins/ (home, economy, kit) not bundled in repo",
+        ops=("V9T1",),
+        fixture=_fixture_plugins,
+        notes="fixture: plugins/",
     ),
     SuiteSpec(
         name="test_v11.py",
         file="test_v11.py",
         kind="live",
-        notes="RC-30: needs --op AliceV11 for admin commands on fresh server",
+        ops=("AliceV11",),
     ),
-    SuiteSpec(name="test_v13.py", file="test_v13.py", kind="live"),
-    SuiteSpec(name="test_v13_entities.py", file="test_v13_entities.py", kind="live"),
+    SuiteSpec(name="test_v13.py", file="test_v13.py", kind="live", ops=("AliceV13",)),
+    SuiteSpec(name="test_v13_entities.py", file="test_v13_entities.py", kind="live", ops=("AliceV13",),
+              fixture=_fixture_quiet),
     SuiteSpec(
         name="test_v15.py",
         file="test_v15.py",
         kind="live",
+        ops=("AliceV15",),
         phases=(
             ("setup", ("setup",), {}),
             ("verify", ("verify",), {}),
@@ -169,46 +197,51 @@ SUITES: Tuple[SuiteSpec, ...] = (
         name="test_v16.py",
         file="test_v16.py",
         kind="live",
+        ops=("AliceV16",),
         fixture=_fixture_v16,
         notes="fixture: server.properties + assets/server-icon.png",
     ),
-    SuiteSpec(name="test_v17.py", file="test_v17.py", kind="live"),
+    SuiteSpec(name="test_v17.py", file="test_v17.py", kind="live", ops=("AliceV17",),
+              fixture=_fixture_quiet),
     SuiteSpec(
         name="test_v18.py",
         file="test_v18.py",
         kind="live",
+        ops=("AliceV18",),
         fixture=_fixture_v18,
         notes="fixture: server.properties resource-pack=https://example.invalid/pack.zip",
     ),
-    SuiteSpec(name="test_v19_crops.py", file="test_v19_crops.py", kind="live"),
-    SuiteSpec(name="test_v19_light.py", file="test_v19_light.py", kind="live"),
-    SuiteSpec(name="test_v19_physics.py", file="test_v19_physics.py", kind="live"),
+    SuiteSpec(name="test_v19_crops.py", file="test_v19_crops.py", kind="live", ops=("AliceV19",)),
+    SuiteSpec(name="test_v19_light.py", file="test_v19_light.py", kind="live", ops=("AliceV19",)),
+    SuiteSpec(name="test_v19_physics.py", file="test_v19_physics.py", kind="live", ops=("AliceV19",)),
     SuiteSpec(
         name="test_v20_anvil.py",
         file="test_v20_anvil.py",
         kind="live",
+        ops=("V20Anvil",),
         requires_world_arg=True,
         notes="passes <port> --world <tmpdir>/world",
     ),
-    SuiteSpec(name="test_v20_portal.py", file="test_v20_portal.py", kind="live"),
-    SuiteSpec(name="test_v21.py", file="test_v21.py", kind="live"),
-    SuiteSpec(name="test_v22.py", file="test_v22.py", kind="live"),
+    SuiteSpec(name="test_v20_portal.py", file="test_v20_portal.py", kind="live", ops=("AliceV20",)),
+    SuiteSpec(name="test_v21.py", file="test_v21.py", kind="live", ops=("V21T1",)),
+    SuiteSpec(name="test_v22.py", file="test_v22.py", kind="live", ops=("V22T1",)),
     SuiteSpec(
         name="test_v23.py",
         file="test_v23.py",
         kind="live",
+        ops=("V23Persist", "V23Dup"),
         phases=(
             ("phase1", (), {"V23_PHASE": "1"}),
             ("phase2", (), {"V23_PHASE": "2"}),
         ),
         notes="two-phase persistence test (V23_PHASE=1/2) with server restart",
     ),
-    SuiteSpec(name="test_1to1_world.py", file="test_1to1_world.py", kind="live"),
-    SuiteSpec(name="test_1to1_world_full.py", file="test_1to1_world_full.py", kind="live"),
-    SuiteSpec(name="test_1to1_gameplay.py", file="test_1to1_gameplay.py", kind="live"),
-    SuiteSpec(name="test_1to1_gameplay_full.py", file="test_1to1_gameplay_full.py", kind="live"),
-    SuiteSpec(name="test_1to1_entities_proto.py", file="test_1to1_entities_proto.py", kind="live"),
-    SuiteSpec(name="test_1to1_entities_full.py", file="test_1to1_entities_full.py", kind="live"),
+    SuiteSpec(name="test_1to1_world.py", file="test_1to1_world.py", kind="live", ops=("TrackAVerifier",)),
+    SuiteSpec(name="test_1to1_world_full.py", file="test_1to1_world_full.py", kind="live", ops=("TrackAV25Full",)),
+    SuiteSpec(name="test_1to1_gameplay.py", file="test_1to1_gameplay.py", kind="live", ops=("TrackBTest",)),
+    SuiteSpec(name="test_1to1_gameplay_full.py", file="test_1to1_gameplay_full.py", kind="live", ops=("TrackB25",)),
+    SuiteSpec(name="test_1to1_entities_proto.py", file="test_1to1_entities_proto.py", kind="live", ops=("TrackC_Alpha",)),
+    SuiteSpec(name="test_1to1_entities_full.py", file="test_1to1_entities_full.py", kind="live", ops=("V25Alice",)),
     # --- Self-managed heavy / specialized suites (excluded by --fast) ---
     SuiteSpec(
         name="test_rc30_ops_closed.py",
@@ -220,13 +253,44 @@ SUITES: Tuple[SuiteSpec, ...] = (
         name="test_rc31_neg_coords.py",
         file="test_rc31_neg_coords.py",
         kind="self_managed",
-        notes="static + self-managed RC-31 4-quadrant live checks; receives RATTLECRAFT_BIN; legacy /op without --op fails under RC-30 (excluded by --fast)",
+        notes="static + self-managed RC-31 4-quadrant live checks; receives RATTLECRAFT_BIN (excluded by --fast)",
     ),
     SuiteSpec(
         name="test_rc33_fuzz_packets.py",
         file="test_rc33_fuzz_packets.py",
         kind="self_managed",
         notes="self-managed RC-33 malformed-packet regressions + fuzzer; receives RATTLECRAFT_BIN (excluded by --fast)",
+    ),
+    SuiteSpec(
+        name="test_rc13_random_tick.py",
+        file="test_rc13_random_tick.py",
+        kind="self_managed",
+        notes="RC-13 random ticks per chunk section (excluded by --fast)",
+    ),
+    SuiteSpec(
+        name="test_rc24_mob_spawn.py",
+        file="test_rc24_mob_spawn.py",
+        kind="self_managed",
+        pass_bin_arg=True,
+        notes="RC-24 hostile spawning, caps and despawning (excluded by --fast)",
+    ),
+    SuiteSpec(
+        name="test_rc32_atomic_save.py",
+        file="test_rc32_atomic_save.py",
+        kind="self_managed",
+        notes="RC-32 atomic saves, checksum and fallback (excluded by --fast)",
+    ),
+    SuiteSpec(
+        name="test_rc41_no_tick_copy.py",
+        file="test_rc41_no_tick_copy.py",
+        kind="self_managed",
+        notes="RC-41 no full edit copy per tick (excluded by --fast)",
+    ),
+    SuiteSpec(
+        name="test_rc42_chunk_edits.py",
+        file="test_rc42_chunk_edits.py",
+        kind="self_managed",
+        notes="RC-42 edits indexed by chunk (excluded by --fast)",
     ),
     SuiteSpec(
         name="test_v26_live_world.py",
@@ -282,8 +346,19 @@ def _resolve_binary(cli_bin: Optional[str]) -> Tuple[Optional[Path], str]:
     )
 
 
+_PORT_LOCK = threading.Lock()
+_PORTS_GIVEN: set = set()
+
+
 def _find_free_port(exclude: Optional[set] = None) -> int:
-    blocked = set(exclude or ())
+    """A free port that no other suite of this run has been given (see --jobs)."""
+    with _PORT_LOCK:
+        port = _pick_free_port(set(exclude or ()) | _PORTS_GIVEN)
+        _PORTS_GIVEN.add(port)
+        return port
+
+
+def _pick_free_port(blocked: set) -> int:
     blocked.add(PROTECTED_PORT)
     for _ in range(64):
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
@@ -348,6 +423,7 @@ def _build_env(
     tests_str = str(TESTS_DIR)
     env["PYTHONPATH"] = f"{tests_str}:{existing_pp}" if existing_pp else tests_str
     env["PYTHONUNBUFFERED"] = "1"
+    env.setdefault("RATTLECRAFT_TEST_SUFFIX", TEST_SUFFIX)
     if clear_bin:
         env.pop("RATTLECRAFT_BIN", None)
     elif bin_path is not None:
@@ -413,6 +489,8 @@ def _run_unit_suite(suite: SuiteSpec, timeout: int) -> Dict:
 def _run_self_managed_suite(suite: SuiteSpec, bin_path: Path, timeout: int) -> Dict:
     script = str(TESTS_DIR / suite.file)
     cmd = [sys.executable, script, *suite.args]
+    if suite.pass_bin_arg:
+        cmd.append(str(bin_path))
     rc, out, dur, timed_out = _run_subprocess(cmd, _build_env(bin_path=bin_path), timeout)
     return {
         "name": suite.name,
@@ -474,7 +552,7 @@ def _run_live_suite(
             server_log = tmpdir / f"server-{phase_name}.log"
             t_phase = time.monotonic()
             server_cmd = [str(bin_path), str(port)]
-            for op in op_args:
+            for op in (*suite.ops, *op_args):
                 server_cmd.extend(["--op", op])
             with open(server_log, "wb") as log_f:
                 proc = subprocess.Popen(
@@ -602,7 +680,7 @@ def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
     parser.add_argument(
         "--fast",
         action="store_true",
-        help="Exclude the 3 heavy self-managed v26 live proof matrices.",
+        help="Exclude the self-managed suites, which start their own servers.",
     )
     parser.add_argument(
         "--json",
@@ -617,6 +695,16 @@ def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
         help=(
             f"Per-suite (or per-phase) timeout in seconds "
             f"(defaults: {DEFAULT_SUITE_TIMEOUT}s, {DEFAULT_HEAVY_TIMEOUT}s for v26 self-managed)."
+        ),
+    )
+    parser.add_argument(
+        "--jobs",
+        "-j",
+        type=int,
+        default=1,
+        help=(
+            "Suites to run at the same time (default: 1). Each has its own server, "
+            "world and port. Suites measure time, so stay at or below half the cores."
         ),
     )
     parser.add_argument(
@@ -679,7 +767,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     timestamp = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     results: List[Dict] = []
 
-    for suite in selected:
+    def run_one(suite: SuiteSpec) -> Dict:
         if suite.kind == "unit":
             tmo = args.timeout if args.timeout is not None else DEFAULT_SUITE_TIMEOUT
             res = _run_unit_suite(suite, tmo)
@@ -691,15 +779,17 @@ def main(argv: Optional[List[str]] = None) -> int:
             tmo = args.timeout if args.timeout is not None else DEFAULT_SUITE_TIMEOUT
             assert bin_path is not None
             res = _run_live_suite(suite, bin_path, tmo, args.startup_timeout, tuple(args.ops))
-
-        results.append(res)
-        status = res["status"]
         dur = res["duration_sec"]
-        if status == "PASS":
+        if res["status"] == "PASS":
             print(f"[PASS] {suite.name} ({dur:.2f}s)", flush=True)
         else:
             extra = "TIMEOUT" if res["timed_out"] else f"exit={res['exit_code']}"
             print(f"[FAIL] {suite.name} ({dur:.2f}s, {extra})", flush=True)
+        return res
+
+    # The report keeps the order of SUITES whatever the number of jobs.
+    with ThreadPoolExecutor(max_workers=max(1, args.jobs)) as pool:
+        results = list(pool.map(run_one, selected))
 
     total = len(results)
     passed = sum(1 for r in results if r["status"] == "PASS")
@@ -715,6 +805,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             "fast": args.fast,
             "filter": args.filter_spec,
             "timeout_sec": args.timeout,
+            "jobs": args.jobs,
             "startup_timeout_sec": args.startup_timeout,
             "python": sys.version.split()[0],
             "total": total,

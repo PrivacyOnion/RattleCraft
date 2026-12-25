@@ -158,7 +158,7 @@ class IsolatedServer:
             f.write(props)
         os.makedirs(os.path.join(self.tmpdir, "plugins"), exist_ok=True)
         self.proc = subprocess.Popen(
-            [bin_path],
+            [bin_path, "--op", "AliceV26"],
             cwd=self.tmpdir,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,

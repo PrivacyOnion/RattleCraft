@@ -317,7 +317,7 @@ def run_live_checks(bin_path):
     log_path = os.path.join(tmpdir, "server.log")
     log_f = open(log_path, "w", encoding="utf-8")
     proc = subprocess.Popen(
-        [bin_path, str(port)],
+        [bin_path, str(port), "--op", "RC31Tester"],
         cwd=tmpdir,
         stdout=log_f,
         stderr=subprocess.STDOUT,

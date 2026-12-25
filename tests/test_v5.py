@@ -31,8 +31,8 @@ def main():
     # plugin bienvenue (hook join ou chat bonjour)
     m = a.snapshot(); a.send_chat("bonjour tout le monde")
     t.step("plugin chat hook", chat_has(a, m, "Salut"))
-    m = a.snapshot(); a.send_chat("/aura")
-    t.step("plugin commande custom /aura", chat_has(a, m, "AURA-Rattle v5"))
+    m = a.snapshot(); a.send_chat("/rattlecraft")
+    t.step("plugin commande custom /rattlecraft", chat_has(a, m, "RattleCraft, un serveur"))
     m = a.snapshot(); a.send_chat("/plugins")
     t.step("/plugins liste", chat_has(a, m, "regles"))
     # admin

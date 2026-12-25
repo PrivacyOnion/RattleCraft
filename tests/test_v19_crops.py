@@ -160,10 +160,12 @@ def main():
 
     # --- Lait : retire un effet actif cote serveur ---
     a.send_chat("/effect AliceV19 speed 60 0"); time.sleep(0.5)
-    a.send_chat("/gamemode 0")
-    t.creative_set(a, 36, 335, 1)
+    # Before survival: the server refuses creative items there.
+    a.send_chat("/gamemode 1"); time.sleep(0.2)
+    t.creative_set(a, 36, 335, 1); time.sleep(0.2)
+    a.send_chat("/gamemode 0"); time.sleep(0.2)
     a.conn.send_packet(0x09, struct.pack(">h", 0)); time.sleep(0.2)
-    mark = a.snapshot(); a.place_block((0, 0, 0), 255, 335); time.sleep(0.6)
+    mark = a.snapshot(); a.place_block((0, 0, 0), 255, 335); time.sleep(2.2)  # 32 ticks
     t.step("lait -> 0x1E vitesse (id 1)",
            1 in removed_effects(a.events_since(mark)),
            f"{removed_effects(a.events_since(mark))}")

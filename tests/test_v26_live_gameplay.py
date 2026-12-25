@@ -335,7 +335,7 @@ def main():
         )
 
     proc = subprocess.Popen(
-        [binary],
+        [binary, "--op", "AliceV26"],
         cwd=tmpdir,
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,

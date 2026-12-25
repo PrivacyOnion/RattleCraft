@@ -18,7 +18,7 @@ from test_v21 import RESULTS, command, run
 
 
 def main():
-    name = "V22" + str(int(time.time()) % 100000)
+    name = "V22" + (os.environ.get("RATTLECRAFT_TEST_SUFFIX") or str(int(time.time()) % 100000))
     a = t.Client(name).login(timeout=10)
     ok = a.wait_until(
         lambda c: c.eid is not None and len(c.chunks) >= 9
