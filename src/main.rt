@@ -3815,7 +3815,30 @@ fn ent_mirror_sync_locked(g: &mut Shared, dim: i32, counter: u64)
                     ent_set_f32(&mut store.z, i as usize, ez as f32);
                 }
             }
-            if walks { y = mob_ground(edits_ref(g, dim), dim, ex, at, ez); }
+            if ent_aquatic(kind as u8) && estate != 4 {
+                // Nage dans l'eau seulement ; hors de l'eau, tombe au sol.
+                let wet = |x: f64, y: f64, z: f64| -> bool {
+                    let (bx, by, bz) = (block_coord(x), y.floor() as i32, block_coord(z));
+                    let state = edits_ref(g, dim).get(&(bx, by, bz)).copied().unwrap_or_else(|| generated_block_dim(dim, bx, by, bz));
+                    matches!(state >> 4, 8 | 9)
+                };
+                if wet(ox, at, oz) {
+                    let lift = if (counter + eid as u64 * 17) % 80 < 40 { 0.06 } else { -0.06 };
+                    let ny = if wet(ox, at + lift + if lift > 0.0 { 0.5 } else { 0.0 }, oz) { at + lift } else { at };
+                    if !wet(ex, ny, ez) { ex = ox; ez = oz; }
+                    y = ny;
+                } else {
+                    ex = ox; ez = oz;
+                    y = mob_ground(edits_ref(g, dim), dim, ox, at, oz);
+                }
+                let store = ent_store_mut(g, dim);
+                let i = store.index_of(eid);
+                if i >= 0 {
+                    ent_set_f32(&mut store.x, i as usize, ex as f32);
+                    ent_set_f32(&mut store.z, i as usize, ez as f32);
+                }
+                y_fix.push((eid, y as f32));
+            } else if walks { y = mob_ground(edits_ref(g, dim), dim, ex, at, ez); }
             else if dim == 0 && estate != 4 && ent_can_fly(kind as u8) {
                 let ground = (overworld_height(block_coord(ex), block_coord(ez)) + 1) as f64;
                 if y < ground + 2.0 { y = ground + 2.0; }
@@ -8485,6 +8508,87 @@ fn rc24_despawn_hostiles(world: &World) {
     }
 }
 
+// Animaux : une tentative par chunk charge toutes les 400 ticks, jusqu'au
+// plafond vanilla (10 creatures, 5 calmars, 15 chauves-souris par joueur).
+fn passive_spawn_tick(world: &World) {
+    let (chunks, players, counts, day) = {
+        let g = world.lock();
+        if !g.spawn_animals || g.gamerules.get("doMobSpawning").map(|v| v == "false").unwrap_or(false) { return; }
+        let players: Vec<(f64, f64, f64)> = g.players.iter()
+            .filter(|p| p.dim == 0 && p.gamemode != 3).map(|p| (p.x, p.y, p.z)).collect();
+        if players.is_empty() { return; }
+        let reach = g.view_distance.clamp(2, 8);
+        let mut set: HashSet<(i32, i32)> = HashSet::new();
+        for p in players.iter() {
+            for dx in -reach..=reach { for dz in -reach..=reach { set.insert((chunk_coord(p.0) + dx, chunk_coord(p.2) + dz)); } }
+        }
+        let chunks: Vec<(i32, i32)> = set.into_iter().filter(|c| g.base_chunk_cache.contains_key(&(0, c.0, c.1))).collect();
+        let mut counts: [i32; 3] = [0, 0, 0];
+        for m in g.mobs.iter() {
+            if m.dim != 0 { continue; }
+            match m.kind { 90 | 91 | 92 | 93 | 95 | 96 | 98 | 100 | 101 => counts[0] += 1, 94 => counts[1] += 1, 65 => counts[2] += 1, _ => {} }
+        }
+        (chunks, players, counts, g.time.rem_euclid(24000) < 12000)
+    };
+    if chunks.is_empty() { return; }
+    let mut counts = counts;
+    let caps: [i32; 3] = [10, 5, 15];
+    let mut spawns: Vec<(i32, f64, f64, f64)> = Vec::new();
+    {
+        let mut g = world.lock();
+        let mut rng = g.world_rng;
+        let start = bridge::world::v25_rng_int(&mut rng, chunks.len() as i32) as usize;
+        let block = |g: &Shared, x: i32, y: i32, z: i32| -> u16 { known_block(g, 0, x, y, z).map(|s| s >> 4).unwrap_or(0) };
+        let far = |x: f64, y: f64, z: f64| -> bool {
+            players.iter().all(|p| (p.0 - x).powi(2) + (p.1 - y).powi(2) + (p.2 - z).powi(2) >= 576.0)
+        };
+        for n in 0..chunks.len() {
+            let c = chunks[(start + n) % chunks.len()];
+            let x = c.0 * 16 + bridge::world::v25_rng_int(&mut rng, 16);
+            let z = c.1 * 16 + bridge::world::v25_rng_int(&mut rng, 16);
+            let mut top = 127;
+            while top > 0 && block(&g, x, top, z) == 0 { top -= 1; }
+            let ground = block(&g, x, top, z);
+            // Surface : herbe, mycelium, sable ou neige au soleil ; sinon l'eau.
+            let (kind, y, group) = match ground {
+                2 if day => ([91, 91, 91, 90, 90, 93, 93, 92][bridge::world::v25_rng_int(&mut rng, 8) as usize], top + 1, 0usize),
+                110 if day => (96, top + 1, 0),
+                12 | 78 | 80 if day => (101, top + 1, 0),
+                8 | 9 => (94, top - bridge::world::v25_rng_int(&mut rng, 3), 1),
+                _ => (0, 0, 0),
+            };
+            if kind != 0 && counts[group] < caps[group] && far(x as f64, y as f64, z as f64)
+                && (group == 1 || (block(&g, x, y, z) == 0 && block(&g, x, y + 1, z) == 0)) {
+                let pack = 1 + bridge::world::v25_rng_int(&mut rng, 4);
+                for i in 0..pack {
+                    let (px, pz) = (x + i % 2, z + i / 2);
+                    let open = if group == 1 { matches!(block(&g, px, y, pz), 8 | 9) }
+                        else { block(&g, px, y, pz) == 0 && block(&g, px, y - 1, pz) == ground };
+                    if !open || counts[group] >= caps[group] { continue; }
+                    counts[group] += 1;
+                    spawns.push((kind, px as f64 + 0.5, y as f64, pz as f64 + 0.5));
+                }
+            }
+            // Chauves-souris : une poche d'air sombre sous un plafond.
+            if counts[2] < caps[2] && top > 8 {
+                for _ in 0..8 {
+                    let y = 2 + bridge::world::v25_rng_int(&mut rng, (top - 4).min(60));
+                    if block(&g, x, y, z) != 0 || block(&g, x, y + 1, z) == 0 { continue; }
+                    let roofed = (y + 1..=top).any(|h| light_opacity(block(&g, x, h, z)) >= 15);
+                    let lit = [(1, 0), (-1, 0), (0, 1), (0, -1)].iter().any(|d| light_emission(block(&g, x + d.0, y, z + d.1)) > 7);
+                    if roofed && !lit && far(x as f64, y as f64, z as f64) {
+                        counts[2] += 1;
+                        spawns.push((65, x as f64 + 0.5, y as f64, z as f64 + 0.5));
+                        break;
+                    }
+                }
+            }
+        }
+        g.world_rng = rng;
+    }
+    for (kind, x, y, z) in spawns { spawn_mob(world, kind, x, y, z, 0); }
+}
+
 fn rc24_hostile_spawn_tick(world: &World, _counter: u64) {
     let to_spawn: Vec<(i32, f64, f64, f64, i32)> = {
         let mut g = world.lock();
@@ -8765,6 +8869,7 @@ fn world_tick(world: World, queue: LogQueue) {
         survival::bobber_tick(&world, counter);
         survival::eye_tick(&world, counter);
         if counter % 20 == 0 { daylight_tick(&world); }
+        if counter % 400 == 200 { passive_spawn_tick(&world); }
         v26_elder_guardian_tick(&world, counter);
         v26_zombie_cure_tick(&world);
         // v26: foudre 0x2C pendant orage (weather == 2) + transformation mobs
@@ -16003,7 +16108,7 @@ fn ent_mob_stats(kind: u8, variant: i32) -> (i32, i32, i32, i32, i32, i32, i32) 
     else if kind == 91 { (8, 90, 130, 230, 16, 0, -1) }    // mouton
     else if kind == 92 { (10, 90, 140, 200, 16, 0, -1) }   // vache
     else if kind == 93 { (4, 40, 70, 250, 16, 0, -1) }     // poule
-    else if kind == 94 { (10, 80, 80, 0, 16, 0, -1) }      // calmar
+    else if kind == 94 { (10, 80, 80, 150, 16, 0, -1) }    // calmar
     else if kind == 95 {                                    // loup
         if variant == 1 { (20, 60, 85, 300, 16, 0, -1) }
         else { (8, 60, 85, 300, 16, 0, -1) }
@@ -16240,7 +16345,7 @@ fn ent_drop_roll(kind: u8, variant: i32, looting: i32, player_kill: bool,
         ent_push_drop(&mut v, 334, 0, ent_rng_range(rng, 0, 2) + bonus); // cuir
     } else if kind == 101 {
         ent_push_drop(&mut v, 415, 0, ent_rng_range(rng, 0, 1) + bonus); // peau lapin
-        ent_push_drop(&mut v, if burning { 417 } else { 416 }, 0, 1);
+        ent_push_drop(&mut v, if burning { 412 } else { 411 }, 0, 1);
         if player_kill && ent_rng_chance_pm(rng, 100 + 100 * loot) {
             ent_push_drop(&mut v, 414, 0, 1); // patte lapin 10 %
         }
@@ -17244,8 +17349,8 @@ impl EntStore {
                     else { ground_y + 3.0 };
                 let cy = ent_get_f32(&self.y, i);
                 ent_set_f32(&mut self.y, i, cy + (hover - cy) * 0.05);
-            } else if ent_aquatic(kind) && env & 1 != 0 {
-                ent_set_f32(&mut self.y, i, ground_y);
+            } else if ent_aquatic(kind) {
+                // nage et chute : la synchro miroir connait les blocs
             } else if kind == 93 {
                 // poule chute lente
                 let cy = ent_get_f32(&self.y, i);
