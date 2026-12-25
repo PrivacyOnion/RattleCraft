@@ -13,6 +13,7 @@ No Java. No dependencies. One 3.5 MB binary.
 [![Protocol 47](https://img.shields.io/badge/protocol-47-0E3B43?style=flat-square&labelColor=FFB81C)](#what-works)
 [![Scoreboard](https://img.shields.io/badge/scoreboard-178%20%2F%20329-0E3B43?style=flat-square&labelColor=FFB81C)](FEATURES.md)
 [![Dependencies](https://img.shields.io/badge/dependencies-0-0E3B43?style=flat-square&labelColor=FFB81C)](#how-it-is-built)
+[![License](https://img.shields.io/badge/license-Apache--2.0-0E3B43?style=flat-square&labelColor=FFB81C)](LICENSE)
 [![Status](https://img.shields.io/badge/status-experimental-FF4F64?style=flat-square&labelColor=0E3B43)](#before-you-host-it)
 
 [**What works**](#what-works) &nbsp;&nbsp; [**Run it**](#run-it) &nbsp;&nbsp; [**Plugins**](docs/PLUGINS.md) &nbsp;&nbsp; [**Roadmap**](ROADMAP.md) &nbsp;&nbsp; [**Contribute**](CONTRIBUTING.md)
@@ -266,6 +267,12 @@ The most useful things you can do right now:
 - **Compare a mechanic with vanilla** and write a test that shows the difference.
 
 One rule matters more than the others: a feature turns green only when a live test proves it behaves like vanilla. Read [CONTRIBUTING.md](CONTRIBUTING.md) first.
+
+<br>
+
+## License
+
+RattleCraft is proposed under the [Apache License 2.0](LICENSE) (the same license as Rattle), pending maintainer confirmation in [#12](https://github.com/PrivacyOnion/RattleCraft/issues/12).
 
 <br>
 
