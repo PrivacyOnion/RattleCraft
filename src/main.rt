@@ -24902,7 +24902,10 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                                 &window_items_payload_nbt(&inventory, &inv_nbt));
                         } else if item == 259 {
                             // Briquet: portail si cadre obsidienne, sinon feu.
-                            if !try_light_portal(&world, pdim, x, y, z)
+                            // RC-20 vanilla 1.8.9: briquet sur TNT amorce
+                            // sans poser de bloc de feu (rapport 02 §4).
+                            if target_id != 46
+                                && !try_light_portal(&world, pdim, x, y, z)
                                 && !try_light_portal(&world, pdim, bx, by, bz) {
                                 set_block_dim(&world, pdim, bx, by, bz, 51 << 4);
                             }
