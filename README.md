@@ -122,14 +122,33 @@ cargo-rattle build --release
 
 Open Minecraft **1.8.9**, choose *Multiplayer*, then *Direct Connect*, and enter `localhost:25565`.
 
-**4. Claim operator rights straight away**
+**4. Grant operator rights**
 
-```
-/op YourName
-```
+A fresh server starts with **no operators** — players have level `0` until you explicitly promote someone. Use any of these three ways:
 
-> [!CAUTION]
-> Until someone runs the first `/op`, **every connected player has full operator rights.** Do this before anyone else can reach the server.
+- **Command line** (repeatable, overrides saved level):
+  ```sh
+  ./target/release/aura_rattle 25565 --op YourName
+  ./target/release/aura_rattle 25565 --op=Alice:4 --op Bob:2
+  ```
+- **`ops.txt`** next to where you start the server (one player per line, optional `:level` from `0` to `4`, default `4`, `#` comments; merged without duplicates and keeps existing operators from `aura-rattle-state.txt`):
+  ```
+  YourName
+  Helper:2
+  ```
+- **Server console** (stdin while the server is running):
+  ```
+  op YourName
+  op Helper 2
+  deop Helper
+  list
+  save-all
+  stop
+  help
+  ```
+
+> [!NOTE]
+> Online-mode authentication is not implemented yet, so anyone can join under any username. Pair operator rights with the whitelist on any shared network.
 
 <details>
 <summary><b>Settings the server reads today</b></summary>
