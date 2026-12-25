@@ -5,8 +5,8 @@ eau slope-seeking (trou a l'est, pas d'ecoulement ouest), torche
 inverseur, comparateur, note block, TNT inerte a la pose puis
 amorcee redstone, explosion rayons (obsidienne survit, pierre cassee).
 Usage: python3 test_v13.py [port]"""
-import struct, sys, time
-sys.path.insert(0, ".")
+import os, struct, sys, time
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import test_v4 as t
 
 X, Y = 300, 100

@@ -27,11 +27,15 @@ import tempfile
 import time
 import zlib
 
+_TESTS_DIR = os.path.dirname(os.path.abspath(__file__))
+if _TESTS_DIR not in sys.path:
+    sys.path.insert(0, _TESTS_DIR)
+from _server_bin import require_server_bin, resolve_server_bin
+
 HOST = "127.0.0.1"
 TIMEOUT = 6.0
-REPO_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-BIN_PATH = os.environ.get("RATTLECRAFT_BIN") or os.path.join(
-    REPO_DIR, "target", "release", "aura_rattle")
+REPO_DIR = os.path.dirname(_TESTS_DIR)
+BIN_PATH = resolve_server_bin()
 PROOF_JSON = "/tmp/v26_proof_entities.json"
 
 
@@ -141,6 +145,7 @@ class IsolatedServer:
         self.proc = None
 
     def start(self):
+        bin_path = require_server_bin()
         props = (
             f"server-port={self.port}\n"
             f"motd=AURA-Rattle v26 Proof\n"
@@ -153,7 +158,7 @@ class IsolatedServer:
             f.write(props)
         os.makedirs(os.path.join(self.tmpdir, "plugins"), exist_ok=True)
         self.proc = subprocess.Popen(
-            [BIN_PATH],
+            [bin_path],
             cwd=self.tmpdir,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
@@ -519,9 +524,7 @@ def run_fuzz_probe(port: int):
 
 
 def main():
-    if not os.path.exists(BIN_PATH):
-        print(f"ERROR: missing binary {BIN_PATH}", file=sys.stderr)
-        return 2
+    require_server_bin()
 
     tmpdir = tempfile.mkdtemp(prefix="aura_v26_proof_")
     port = free_port()

@@ -22,11 +22,14 @@ import time
 import zlib
 from collections import Counter
 
+_TESTS_DIR = os.path.dirname(os.path.abspath(__file__))
+if _TESTS_DIR not in sys.path:
+    sys.path.insert(0, _TESTS_DIR)
+from _server_bin import require_server_bin, resolve_server_bin
+
 HOST = "127.0.0.1"
 PROTOCOL = 47
-BIN_PATH = os.environ.get("RATTLECRAFT_BIN") or os.path.abspath(
-    os.path.join(os.path.dirname(__file__), "..", "target", "release", "aura_rattle")
-)
+BIN_PATH = resolve_server_bin()
 PROOF_PATH = "/tmp/v26_proof_world.json"
 
 PROOFS = {}  # exact FEATURES-RATTLE row name -> {"ok": bool, "category": str, "evidence": str}
@@ -141,9 +144,10 @@ class IsolatedServer:
         self.proc = None
 
     def start(self):
+        bin_path = require_server_bin()
         self.log_f = open(self.log_path, "wb")
         self.proc = subprocess.Popen(
-            [BIN_PATH],
+            [bin_path],
             cwd=self.tmpdir,
             stdout=self.log_f,
             stderr=subprocess.STDOUT,
@@ -630,6 +634,7 @@ class MCClient:
 
 
 def run_all():
+    require_server_bin()
     srv = IsolatedServer({"level-seed": "424242"}).start()
     srv_flat = None
     a = None

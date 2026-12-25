@@ -27,12 +27,15 @@ import sys
 import tempfile
 import time
 
-REPO_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-BINARY = os.environ.get("RATTLECRAFT_BIN") or os.path.join(
-    REPO_DIR, "target", "release", "aura_rattle")
+_TESTS_DIR = os.path.dirname(os.path.abspath(__file__))
+if _TESTS_DIR not in sys.path:
+    sys.path.insert(0, _TESTS_DIR)
+from _server_bin import require_server_bin, resolve_server_bin
+
+REPO_DIR = os.path.dirname(_TESTS_DIR)
+BINARY = resolve_server_bin()
 OUT_JSON = "/tmp/v26_proof_gameplay.json"
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import test_v4 as t
 
 
@@ -317,9 +320,7 @@ def close_window(client, wid):
 
 
 def main():
-    if not os.path.exists(BINARY):
-        print(f"ERROR: binary not found: {BINARY}", file=sys.stderr)
-        sys.exit(2)
+    binary = require_server_bin()
 
     port = find_free_port()
     tmpdir = tempfile.mkdtemp(prefix="aura_v26_gameplay_")
@@ -334,7 +335,7 @@ def main():
         )
 
     proc = subprocess.Popen(
-        [BINARY],
+        [binary],
         cwd=tmpdir,
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,

@@ -15,11 +15,12 @@ item brule dans la lave.
 Non couvert (trop long) : despawn 6000t, timeout falling 600t
 (verifier via state ITEM age=5990 + redemarrage, cf. falling-items.txt §4).
 """
+import os
 import struct
 import sys
 import time
 
-sys.path.insert(0, ".")
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import test_v4 as t
 
 

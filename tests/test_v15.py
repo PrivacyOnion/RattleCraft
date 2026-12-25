@@ -7,11 +7,12 @@ Usage:
   # redemarrer le serveur sur le meme cwd/state
   python3 test_v15.py <port> verify
 """
+import os
 import struct
 import sys
 import time
 
-sys.path.insert(0, ".")
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import test_v4 as t
 from test_v13_entities import parse_spawn, parse_meta, find, summon
 

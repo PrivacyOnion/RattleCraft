@@ -10,11 +10,12 @@ Preuves autorite distinctives vs ancienne IA : metadata variant
 taille 2, bebe reproduction metadata age<0, drops+XPorbe via events,
 despawn >128 blocs. Poursuite/melee/tir/creeper/brulure en regression.
 """
+import os
 import struct
 import sys
 import time
 
-sys.path.insert(0, ".")
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import test_v4 as t
 
 
