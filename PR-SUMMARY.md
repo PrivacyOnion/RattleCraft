@@ -1,10 +1,10 @@
-# 04-perf v2 — `ent_mirror_sync_locked` : fin du O(n²) sur y_fix
+# 05-modding v2 — Commandes plugin : casse normalisée au parsing (RC-52)
 
 ## Changement
-`src/main.rt` : la boucle qui réécrit le Y corrigé dans le store appelait `store.index_of(eid)` (scan linéaire) pour chaque entité corrigée. Remplacé par un `HashMap<i32, usize>` eid→index construit une fois (premier index conservé en cas de doublon, comme `index_of`). Correctif 1 du rapport 05-perf-tick. Aucun changement de gameplay.
+`src/main.rt`, `parse_rule_line` : le nom de `command /X` est lowercasé au parsing. Avant, le dispatch lowercasait la commande tapée mais pas le nom déclaré, donc `command /Kit` ne matchait jamais `/kit` (rapport 07-modding-api §1.2). Le check `builtin_command` voit aussi le nom normalisé (ferme le contournement `/HELP`).
 
-## Risque / limites
-Faible. Ne traite pas les autres goulots du rapport (clone `g.edits` 2×/tick RC-41, boucle mobs O(n²)) : volontairement chirurgical. Gain non mesuré (pas de build dispo) — à mesurer TPS avant/après.
+## Risque
+Faible : les noms déjà en minuscules sont inchangés.
 
 ## Provenance / honnêteté
 - Agent Mistral (mistral-5-nano) lancé comme prévu, mais quota hebdomadaire Vibe épuisé (reset 2027-01-01 11:52 UTC) : aucun changement produit. Correctif minimal fait manuellement en fallback, d'après le rapport d'agent du sujet.
