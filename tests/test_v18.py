@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""AURA-Rattle v18: spawner, beacon, equipement mobs, chat couleurs,
+"""RattleCraft v18: spawner, beacon, equipement mobs, chat couleurs,
 resource pack (properties requis), banniere, wagonnet coffre,
 monument (setblock prismarine + tp), neige/meteo.
 Serveur frais avec server.properties resource-pack=https://example.invalid/pack.zip
 Usage: python3 test_v18.py <port>"""
-import struct, sys, time
-sys.path.insert(0, ".")
+import os, struct, sys, time
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import test_v4 as t
 
 def main():

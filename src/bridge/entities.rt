@@ -1,5 +1,5 @@
 // =====================================================================
-// AURA-Rattle v25 Track C — Pure Rattle 1.8.9 (Protocol 47) Live Bridge
+// RattleCraft v25 Track C — Pure Rattle 1.8.9 (Protocol 47) Live Bridge
 //
 // Subsystems:
 //   0. Wire / binary / safe parsing helpers & exact Java 48-bit LCG
@@ -1946,7 +1946,7 @@ pub fn plugin_mtime_diff(
 //     2. RSA/AES wire encryption & direct Mojang HTTPS auth MUST NOT be
 //        faked or sent unencrypted over the public internet.
 //     3. If an operator explicitly sets `auth-proxy=127.0.0.1:25599` in
-//        `server.properties`, AURA-Rattle speaks plaintext HTTP/1.1 ONLY
+//        `server.properties`, RattleCraft speaks plaintext HTTP/1.1 ONLY
 //        to that localhost TLS-terminating sidecar, which terminates
 //        HTTPS to `sessionserver.mojang.com/session/minecraft/hasJoined`
 //        and returns a minimal normalized JSON payload containing UUID,
@@ -2028,7 +2028,7 @@ pub fn auth_proxy_request_bytes(
         path.push_str(&url_encode_ascii(client_ip.trim()));
     }
     let req = format!(
-        "GET {} HTTP/1.1\r\nHost: {}:{}\r\nUser-Agent: AURA-Rattle-v25/1.0\r\nAccept: application/json\r\nConnection: close\r\n\r\n",
+        "GET {} HTTP/1.1\r\nHost: {}:{}\r\nUser-Agent: RattleCraft/1.0\r\nAccept: application/json\r\nConnection: close\r\n\r\n",
         path, cfg.host, cfg.port
     );
     req.into_bytes()

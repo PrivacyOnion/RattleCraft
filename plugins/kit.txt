@@ -1,0 +1,4 @@
+# A starter kit, once per hour (72000 ticks).
+plugin kit
+requires chat player.give
+command /kit do cooldown kit 72000 ; give 297 8 ; give 272 1 ; give 274 1 ; tell Kit recu.

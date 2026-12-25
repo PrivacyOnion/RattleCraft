@@ -12,9 +12,23 @@
 
 ## Where things stand
 
-RattleCraft v26 covers a remarkable amount of Minecraft. On the scoreboard, 294 of 329 features pass a live test, 28 are waiting for proof and 7 are out of reach for now.
+RattleCraft runs Minecraft 1.8.9. An audit of the scoreboard (RC-11) checked each green line against the test behind it: 177 of the 294 claimed features held up. Today 178 of 329 are proven, 144 wait for a real proof and 7 are out of reach for now. The server did not lose anything, the claim got honest.
 
-Reading the code closely shows that the next step is **not more features**. It is making sure that what exists can be built by others, behaves as claimed, and holds up when something goes wrong.
+The next step is still **not more features**. It is making sure that what exists can be built by others, behaves as claimed, and holds up when something goes wrong.
+
+## Versions
+
+| Version | Theme | Minecraft | State |
+|:--|:--|:--|:--|
+| [**v27**](#v27-foundations) | Foundations | 1.8.9 | **In progress**, 5 of 9 done |
+| [**v28**](#v28-true-to-vanilla) | True to vanilla | 1.8.9 | Started, 4 of 16 done |
+| [**v29**](#v29-hardened) | Hardened | 1.8.9 | Started, 4 of 8 done |
+| [**v30**](#v30-speed) | Speed | 1.8.9 | Started, 4 of 8 done |
+| [**v31**](#v31-yours-to-run) | Yours to run | 1.8.9 | Started |
+| [**v32**](#v32-release-candidate) | Release candidate | 1.8.9 | Not started |
+| [**v33**](#v33-one-server-several-protocols) | One server, several protocols | 1.8.9 | Proposed |
+| [**v34**](#v34-minecraft-1122) | Second version | 1.8.9 and 1.12.2 | Proposed |
+| [**v35**](#v35-minecraft-1211) | Modern version | 1.8.9, 1.12.2 and 1.21.1 | Proposed |
 
 ```mermaid
 flowchart LR
@@ -24,33 +38,21 @@ flowchart LR
     C --> D
     D --> E["<b>v31</b><br>Yours to run"]
     E --> F["<b>v32</b><br>Release candidate"]
+    F --> G["<b>v33</b><br>Protocol layer"]
+    G --> H["<b>v34</b><br>1.12.2"]
+    H --> I["<b>v35</b><br>1.21.1"]
 
     classDef now fill:#FF4F64,stroke:#0E3B43,color:#0E3B43
     classDef next fill:#FFB81C,stroke:#0E3B43,color:#0E3B43
     classDef later fill:#0E3B43,stroke:#0E3B43,color:#FFF6DC
     class A now
-    class B,C next
-    class D,E,F later
+    class B,C,D next
+    class E,F,G,H,I later
 ```
 
-There are no dates. A milestone ends when its finish line is met, and v28 and v29 can move forward side by side.
+There are no dates. A version ends when its finish line is met, and v28 and v29 can move forward side by side.
 
-<br>
-
-## Fix these first
-
-Six findings that matter more than anything else on this page. They come from reading the code at commit `8047c87`, so each one should be reproduced before it is fixed.
-
-| | What happens | Issue |
-|:--|:--|:--|
-| **Build** | A fresh clone cannot be compiled, because the package manifest is missing | RC-01 |
-| **Security** | On a new server, every player is an operator until the first `/op` | RC-30 |
-| **Data loss** | A failed save can overwrite a good one | RC-32 |
-| **Gameplay** | Only zombies spawn at night, and only near the first player | RC-24 |
-| **Gameplay** | Crops near a player grow about 4.5 times too slowly, and not at all further away | RC-13 |
-| **Speed** | Every changed block in the Overworld is copied twice per tick | RC-41 |
-
-There is good news too. Several of the 28 unproven features may already work: the test client never confirms teleports, so it probably looks for structures in chunks it never received (RC-10).
+In the tables below, ✅ is done and tested, 🟡 is partly done, ⬜ is open.
 
 <br>
 
@@ -58,99 +60,124 @@ There is good news too. Several of the 28 unproven features may already work: th
 
 > **Finish line:** a stranger clones the repository, runs one command to build and one to test, and gets the same result as the maintainer.
 
-| Issue | Work | Priority |
-|:--|:--|:--:|
-| RC-01 | Restore the package manifest | P0 |
-| RC-02 | Fix the paths the live tests use | P0 |
-| RC-03 | One command for every suite, on a clean world | P0 |
-| RC-05 | Choose and add a license | P0 |
-| RC-04 | Build and test every pull request | P1 |
-| RC-06 | Finish the rename from AURA-Rattle | P1 |
-| RC-07 | Bring back the 525 unit tests, or stop claiming them | P1 |
-| RC-08 | Bring the missing proofs into the repository | P1 |
-| RC-09 | Make the agent script portable and safer | P2 |
+| Issue | Work | Priority | State |
+|:--|:--|:--:|:--|
+| RC-01 | Restore the package manifest | P0 | ✅ |
+| RC-02 | Fix the paths the live tests use | P0 | ✅ |
+| RC-03 | One command for every suite, on a clean world | P0 | ✅ |
+| RC-05 | Choose and add a license | P0 | ✅ Apache-2.0 |
+| RC-04 | Build and test every pull request | P1 | 🟡 workflow written, never run on GitHub yet |
+| RC-06 | Finish the rename to RattleCraft | P1 | ✅ |
+| RC-07 | Bring back the 525 unit tests, or stop claiming them | P1 | ⬜ |
+| RC-08 | Bring the missing proofs into the repository | P1 | ⬜ |
+| RC-09 | Make the agent script portable and safer | P2 | 🟡 |
 
 ## v28 True to vanilla
 
 > **Finish line:** every green line has a test that a real vanilla 1.8.9 server would also pass.
 
-The scoreboard may drop before it rises. That is the point: a lower number that is true is worth more than 93.6%.
+The scoreboard dropped from 294 to 177 with the [audit](docs/audit-rc11-294-greens.md). That is the point: a lower number that is true is worth more. It lists the 117 lines to prove again.
 
-| Issue | Work | Priority |
-|:--|:--|:--:|
-| RC-10 | Make the test client confirm teleports | P0 |
-| RC-11 | Check that all 294 green lines are really proven | P0 |
-| RC-12 | Correct tests that contradict vanilla | P0 |
-| RC-13 | Random ticks per chunk section | P0 |
-| RC-16 | Decide what "1:1" means for world generation | P0 |
-| RC-21 | Lava damage in the Nether, and burning | P0 |
-| RC-24 | Natural mob spawning | P0 |
-| RC-14 | Ice and snow melt from block light | P1 |
-| RC-15 | Leaves, grass and farmland | P1 |
-| RC-17 | Overworld structures | P1 |
-| RC-18 | Nether fortress and portal travel | P1 |
-| RC-19 | Water flow | P1 |
-| RC-20 | TNT, by hand and by redstone | P1 |
-| RC-22 | Fall damage | P1 |
-| RC-23 | Leave currents and slowdown to the client | P1 |
-| RC-25 | Mob spawners and command blocks | P2 |
+| Issue | Work | Priority | State |
+|:--|:--|:--:|:--|
+| RC-10 | Make the test client confirm teleports | P0 | 🟡 done, results per line not posted |
+| RC-11 | Check that all 294 green lines are really proven | P0 | ✅ |
+| RC-12 | Correct tests that contradict vanilla | P0 | 🟡 |
+| RC-13 | Random ticks per chunk section | P0 | ✅ |
+| RC-16 | Decide what "1:1" means for world generation | P0 | 🟡 needs a decision |
+| RC-21 | Lava damage in the Nether, and burning | P0 | 🟡 burning is missing |
+| RC-24 | Natural mob spawning | P0 | ✅ |
+| RC-14 | Ice and snow melt from block light | P1 | ⬜ |
+| RC-15 | Leaves, grass and farmland | P1 | ⬜ |
+| RC-17 | Overworld structures | P1 | 🟡 found live, not compared |
+| RC-18 | Nether fortress and portal travel | P1 | 🟡 |
+| RC-19 | Water flow | P1 | ✅ |
+| RC-20 | TNT, by hand and by redstone | P1 | 🟡 |
+| RC-22 | Fall damage | P1 | ⬜ |
+| RC-23 | Leave currents and slowdown to the client | P1 | ⬜ |
+| RC-25 | Mob spawners and command blocks | P2 | ⬜ |
 
 ## v29 Hardened
 
 > **Finish line:** a hostile client cannot crash the server, gain rights, duplicate items or damage a world.
 
-| Issue | Work | Priority |
-|:--|:--|:--:|
-| RC-30 | Close operator access on a new server | P0 |
-| RC-31 | Block lookups at negative coordinates | P0 |
-| RC-32 | Saves that cannot destroy a good save | P0 |
-| RC-33 | Survive malformed packets | P0 |
-| RC-34 | Limit what one address can use | P1 |
-| RC-35 | Trust the client less when it moves | P1 |
-| RC-36 | Rule out item duplication | P1 |
-| RC-37 | Write the audit report | P2 |
+| Issue | Work | Priority | State |
+|:--|:--|:--:|:--|
+| RC-30 | Close operator access on a new server | P0 | ✅ |
+| RC-31 | Block lookups at negative coordinates | P0 | ✅ |
+| RC-32 | Saves that cannot destroy a good save | P0 | ✅ |
+| RC-33 | Survive malformed packets | P0 | ✅ |
+| RC-34 | Limit what one address can use | P1 | ⬜ |
+| RC-35 | Trust the client less when it moves | P1 | ⬜ |
+| RC-36 | Rule out item duplication | P1 | ⬜ |
+| RC-37 | Write the audit report | P2 | ⬜ |
 
 ## v30 Speed
 
 > **Finish line:** 100 moving players for 30 minutes at 20 ticks per second, with 99% of ticks under 50 ms.
 
-Measure first, then change.
+Measure first, then change. Arriving in a new area went from 1,340 to 100 ms for 25 chunks, and the first login from 1,555 to 51 ms. With 25 players and 100,000 changed blocks, the median tick went from 25.3 to 4.5 ms, and ticks over 50 ms from 34 of 125 to none of 180 (4 cores). With 100 players standing still it is 11.2 ms, with 1 tick of 174 over 50 ms (8 second run). Moving players are not measured yet, that is RC-45.
 
-| Issue | Work | Priority |
-|:--|:--|:--:|
-| RC-40 | A benchmark anyone can repeat | P0 |
-| RC-41 | Stop copying every changed block on every tick | P0 |
-| RC-42 | Store changed blocks by chunk | P0 |
-| RC-43 | Split the single world lock | P1 |
-| RC-44 | First login under 200 ms | P1 |
-| RC-45 | 100 players at 20 ticks per second | P1 |
-| RC-46 | Split `main.rt` into modules | P1 |
-| RC-47 | Connect or remove unused rule functions | P2 |
+| Issue | Work | Priority | State |
+|:--|:--|:--:|:--|
+| RC-40 | A benchmark anyone can repeat | P0 | ✅ |
+| RC-41 | Stop copying every changed block on every tick | P0 | ✅ |
+| RC-42 | Store changed blocks by chunk | P0 | ✅ |
+| RC-43 | Split the single world lock | P1 | ⬜ |
+| RC-44 | First login under 200 ms | P1 | ✅ 51 ms |
+| RC-45 | 100 players at 20 ticks per second | P1 | ⬜ |
+| RC-46 | Split `main.rt` into modules | P1 | 🟡 rules and bridges are out |
+| RC-47 | Connect or remove unused rule functions | P2 | ⬜ |
 
 ## v31 Yours to run
 
 > **Finish line:** someone who has run a vanilla server can run this one without reading the source.
 
-| Issue | Work | Priority |
-|:--|:--|:--:|
-| RC-50 | Every vanilla `server.properties` key | P1 |
-| RC-51 | Every kind of world seed | P1 |
-| RC-52 | Stable plugin API, version 1 | P1 |
-| RC-55 | Hosting guide | P1 |
-| RC-53 | Plugin variables survive a restart | P2 |
-| RC-54 | Example plugins that are tested | P2 |
+| Issue | Work | Priority | State |
+|:--|:--|:--:|:--|
+| RC-50 | Every vanilla `server.properties` key | P1 | 🟡 |
+| RC-51 | Every kind of world seed | P1 | ⬜ |
+| RC-52 | Stable plugin API, version 1 | P1 | 🟡 |
+| RC-55 | Hosting guide | P1 | ⬜ |
+| RC-53 | Plugin variables survive a restart | P2 | ⬜ |
+| RC-54 | Example plugins that are tested | P2 | ✅ |
 
 ## v32 Release candidate
 
 > **Finish line:** two people play from the first night to the dragon with the official client, and nothing blocks them.
 
-| Issue | Work | Priority |
-|:--|:--|:--:|
-| RC-60 | Play through with the real client | P0 |
-| RC-61 | A scoreboard people can read | P1 |
-| RC-62 | Downloadable releases | P1 |
-| RC-63 | Prepare the Rattle language reports | P2 |
-| RC-64 | Plan online mode and newer protocols | P2 |
+| Issue | Work | Priority | State |
+|:--|:--|:--:|:--|
+| RC-60 | Play through with the real client | P0 | ⬜ |
+| RC-61 | A scoreboard people can read | P1 | ⬜ |
+| RC-62 | Downloadable releases | P1 | ⬜ |
+| RC-63 | Prepare the Rattle language reports | P2 | ⬜ |
+| RC-64 | Plan online mode and newer protocols | P2 | ⬜ |
+
+## v33 One server, several protocols
+
+> **Finish line:** nothing changes for a 1.8.9 player, but the game rules no longer know which protocol a player speaks.
+
+Today packet numbers, block numbers and item formats of protocol 47 are written directly in the game code. This has to change before a second version is possible. The items of v33 to v35 are proposals: they have no issue yet, and RC-64 decides on them.
+
+| Work | Why |
+|:--|:--|
+| Read the version in the handshake and pick the matching protocol | A wrong client gets a clear message instead of a broken login |
+| One module per protocol for reading and writing packets | `src/protocol/v47.rt` first, taken out of `main.rt` |
+| Internal names for blocks and items, with a table per version | Block numbers changed completely in Minecraft 1.13 |
+| Every live suite runs once per protocol | No version may break another |
+
+## v34 Minecraft 1.12.2
+
+> **Finish line:** a 1.8.9 player and a 1.12.2 player build in the same world.
+
+Protocol 340. It is the closest useful step, because it still uses the old block numbers. Blocks that 1.8.9 does not know are shown as the nearest one it does.
+
+## v35 Minecraft 1.21.1
+
+> **Finish line:** the official 1.21.1 client joins, builds and saves.
+
+Protocol 767. It adds a configuration phase at login, registries, named block states, and worlds from -64 to 319. World saves need a new format with a tested migration.
 
 <br>
 
@@ -159,7 +186,6 @@ Measure first, then change.
 | | Why |
 |:--|:--|
 | **Account login, encryption, signed capes** | They need TLS, which the Rattle standard library does not have. Encryption is never switched on without it. |
-| **Minecraft 1.21.1** | Worth doing, after 1.8.9 is finished. |
 | **Shield, elytra, grindstone** | They do not exist in 1.8.9. They should leave the scoreboard rather than stay red forever. |
 
 <br>

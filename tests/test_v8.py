@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Faux client Minecraft 1.8.9 (protocole 47) - tests du serveur AURA-Rattle v8.
+Faux client Minecraft 1.8.9 (protocole 47) - tests du serveur RattleCraft v8.
 
 Usage : python3 test_v8.py [port]        (defaut : 25566)
 
@@ -49,7 +49,7 @@ import time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import test_v4 as t
 
-SUFFIX = str(int(time.time()) % 10000)
+SUFFIX = os.environ.get("RATTLECRAFT_TEST_SUFFIX") or str(int(time.time()) % 10000)
 NAME_A = "AliceV8" + SUFFIX[-2:]
 NAME_B = "BobV8" + SUFFIX[-2:]
 OBJECTIVE = "v8obj" + SUFFIX          # <= 16 caracteres
@@ -638,7 +638,7 @@ def test_zombie_loot():
 
 
 def main():
-    print(f"Tests AURA-Rattle v8 sur {t.HOST}:{t.PORT} (protocole 47)")
+    print(f"Tests RattleCraft v8 sur {t.HOST}:{t.PORT} (protocole 47)")
     try:
         run("statut protocole 47", test_status)
         run("ping/pong", test_ping)

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-AURA-Rattle v24 Track C — Protocol 47 (Minecraft 1.8.9) Test Suite
+RattleCraft v24 Track C — Protocol 47 (Minecraft 1.8.9) Test Suite
 Tests: status ping, offline login, Player List 0x38 (Add/Remove),
 two-player visibility & 0x18 Teleport (>2 blocks), chat broadcast,
 Client Settings 0x15, Resource Pack Status 0x19, Keepalive 0x00,

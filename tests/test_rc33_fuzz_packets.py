@@ -192,14 +192,13 @@ def resolve_binary() -> str:
         return env_bin
     repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     candidates = [
-        os.path.join(repo_root, "target", "release", "aura-rattle"),
-        os.path.join(repo_root, "target", "release", "aura_rattle"),
+        os.path.join(repo_root, "target", "release", "rattlecraft"),
     ]
     for c in candidates:
         if os.path.isfile(c):
             return c
     raise FileNotFoundError(
-        "No RattleCraft binary found. Set RATTLECRAFT_BIN or build target/release/aura-rattle / aura_rattle."
+        "No RattleCraft binary found. Set RATTLECRAFT_BIN or build target/release/rattlecraft."
     )
 
 

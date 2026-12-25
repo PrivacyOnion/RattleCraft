@@ -25,13 +25,13 @@ def main():
     with open(SRC, encoding="utf-8") as f:
         src = f.read()
     checks = [
-        ("all three dimension edit maps are snapshotted",
-         "let edits_ow = g.edits.clone();" in src
-         and "let edits_ne = g.edits_nether.clone();" in src
-         and "let edits_end = g.edits_end.clone();" in src),
+        ("all three dimension edit maps are borrowed, not copied (RC-41)",
+         "let edits_ow = &gr.edits;" in src
+         and "let edits_ne = &gr.edits_nether;" in src
+         and "let edits_end = &gr.edits_end;" in src),
         ("lookup selects the player's dimension",
-         "let edits_dim = if pl.dim == -1 { &edits_ne }"
-         " else if pl.dim == 1 { &edits_end } else { &edits_ow };" in src),
+         "let edits_dim = if pl.dim == -1 { edits_ne }"
+         " else if pl.dim == 1 { edits_end } else { edits_ow };" in src),
         ("generation fallback is dimension-aware (lava + drowning)",
          src.count("generated_block_dim(pl.dim,") == 2),
         ("old Overworld-only lookup is gone",

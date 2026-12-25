@@ -1,5 +1,5 @@
 // ============================================================================
-// AURA-Rattle v24 — Track A: Worldgen, Dimensions, Physics, Redstone, Blocks,
+// RattleCraft v24 — Track A: Worldgen, Dimensions, Physics, Redstone, Blocks,
 // Weather & Day/Night Cycle (Minecraft 1.8.9, protocol 47)
 // Pure standalone Rattle Foundation module (zero crate:: dependencies).
 // Anti-panic invariants: #[derive(Drop)] on every struct/enum, zero .unwrap(),

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-AURA-Rattle v25 — Comprehensive Track A Protocol 47 (Minecraft 1.8.9) Test Suite.
+RattleCraft v25 — Comprehensive Track A Protocol 47 (Minecraft 1.8.9) Test Suite.
 
 Usage: python3 test_1to1_world_full.py <port>
 NOTE: Refuses port 25566 (protected live port).

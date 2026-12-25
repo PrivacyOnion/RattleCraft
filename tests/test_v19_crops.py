@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""AURA-Rattle v19 B : cultures 1.8.9, effets joueur serveur, NBT slot.
+"""RattleCraft v19 B : cultures 1.8.9, effets joueur serveur, NBT slot.
 A lancer APRES integration de v19-parts/crops-effects-nbt.txt
 (avant integration : plantation/bonemeal/drops carotte/effets tickes/
 NBT nomme doivent echouer, c'est le but).
 Usage: python3 test_v19_crops.py <port>   (serveur frais, offline)
 """
-import struct, sys, time
-sys.path.insert(0, ".")
+import os, struct, sys, time
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import test_v4 as t
 
 
@@ -160,10 +160,12 @@ def main():
 
     # --- Lait : retire un effet actif cote serveur ---
     a.send_chat("/effect AliceV19 speed 60 0"); time.sleep(0.5)
-    a.send_chat("/gamemode 0")
-    t.creative_set(a, 36, 335, 1)
+    # Before survival: the server refuses creative items there.
+    a.send_chat("/gamemode 1"); time.sleep(0.2)
+    t.creative_set(a, 36, 335, 1); time.sleep(0.2)
+    a.send_chat("/gamemode 0"); time.sleep(0.2)
     a.conn.send_packet(0x09, struct.pack(">h", 0)); time.sleep(0.2)
-    mark = a.snapshot(); a.place_block((0, 0, 0), 255, 335); time.sleep(0.6)
+    mark = a.snapshot(); a.place_block((0, 0, 0), 255, 335); time.sleep(2.2)  # 32 ticks
     t.step("lait -> 0x1E vitesse (id 1)",
            1 in removed_effects(a.events_since(mark)),
            f"{removed_effects(a.events_since(mark))}")

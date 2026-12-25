@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Tests AURA-Rattle v9: recettes 366 w13, plugins home/economie/cooldown, pvar fix."""
+"""Tests RattleCraft v9: recettes 366 w13, plugins home/economie/cooldown, pvar fix."""
 import os, struct, sys, time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import test_v4 as t
 
-SUFFIX = str(int(time.time()) % 100000)
+SUFFIX = os.environ.get("RATTLECRAFT_TEST_SUFFIX") or str(int(time.time()) % 100000)
 NAME = "V9" + SUFFIX
 RESULTS = []
 def run(name, fn):

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""AURA-Rattle v15: interactions entites, commerce par entite,
+"""RattleCraft v15: interactions entites, commerce par entite,
 cache chunks (relogin), persistance M2/VILL apres restart.
 
 Usage:
@@ -7,11 +7,12 @@ Usage:
   # redemarrer le serveur sur le meme cwd/state
   python3 test_v15.py <port> verify
 """
+import os
 import struct
 import sys
 import time
 
-sys.path.insert(0, ".")
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import test_v4 as t
 from test_v13_entities import parse_spawn, parse_meta, find, summon
 
@@ -22,7 +23,10 @@ def use_entity(client, eid):
 
 
 def set_held(client, item, count=64, damage=0):
-    t.creative_set(client, 36, item, count, damage)
+    # The server refuses creative items in survival, so switch for the time of the gift.
+    client.send_chat("/gamemode 1"); time.sleep(0.2)
+    t.creative_set(client, 36, item, count, damage); time.sleep(0.2)
+    client.send_chat("/gamemode 0"); time.sleep(0.2)
     client.conn.send_packet(0x09, struct.pack(">h", 0))
     time.sleep(0.2)
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""AURA-Rattle v20-A : liaison portails + boussole/horloge + grottes
+"""RattleCraft v20-A : liaison portails + boussole/horloge + grottes
 Nether (faux client Minecraft 1.8.9, protocole 47).
 
 A lancer APRES integration de v20-parts/portal-nether.txt, sur un
@@ -30,6 +30,7 @@ Couvre :
     (2401,70,2400) -> destination (300,70,300) : arrivee sur le
     plus proche des deux, pas de creation au point theorique.
 """
+import os
 import struct
 import sys
 import time
@@ -51,7 +52,7 @@ elif int(sys.argv[1]) == 25566:
     print("refus: 25566 = serveur partage, utiliser un port dedie")
     sys.exit(2)
 
-sys.path.insert(0, ".")
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import test_v4 as t
 
 

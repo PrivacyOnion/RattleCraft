@@ -1,5 +1,5 @@
 // ============================================================================
-// AURA-Rattle v25 — Track A World Bridge (Minecraft 1.8.9, protocol 47)
+// RattleCraft v25 — Track A World Bridge (Minecraft 1.8.9, protocol 47)
 // Pure standalone Rattle Foundation module (ZERO crate:: dependencies).
 // Covers: 256-height chunk fill & fast BFS lighting, 11-structure live
 // dispatcher (incl. Desert Well finder), Anvil 256 section pack/unpack,

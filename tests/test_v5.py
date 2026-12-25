@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Tests v5 AURA-Rattle: admin, scoreboard, equipes, commandes vanilla,
+"""Tests v5 RattleCraft: admin, scoreboard, equipes, commandes vanilla,
 gamerules, worldborder, achievements, plugins, wither, tab completion."""
-import sys, time
-sys.path.insert(0, ".")
+import os, sys, time
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import test_v4 as t
 
 def chat_has(client, mark, needle):
@@ -31,8 +31,8 @@ def main():
     # plugin bienvenue (hook join ou chat bonjour)
     m = a.snapshot(); a.send_chat("bonjour tout le monde")
     t.step("plugin chat hook", chat_has(a, m, "Salut"))
-    m = a.snapshot(); a.send_chat("/aura")
-    t.step("plugin commande custom /aura", chat_has(a, m, "AURA-Rattle v5"))
+    m = a.snapshot(); a.send_chat("/rattlecraft")
+    t.step("plugin commande custom /rattlecraft", chat_has(a, m, "RattleCraft, un serveur"))
     m = a.snapshot(); a.send_chat("/plugins")
     t.step("/plugins liste", chat_has(a, m, "regles"))
     # admin

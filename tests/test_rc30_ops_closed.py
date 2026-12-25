@@ -6,13 +6,13 @@ Checks both static invariants in src/main.rt and live protocol 47 behavior:
   b) Server with --op Admin (and --op=Helper:2): Admin/Helper have expected
      levels, /op Bob promotes Bob, Stranger stays denied.
   c) Server with ops.txt: FileOp / LowOp get configured levels; comments ignored.
-  d) Server with preexisting aura-rattle-state.txt (AO PersistedOp 4):
+  d) Server with preexisting rattlecraft-state.txt (AO PersistedOp 4):
      existing operator is preserved and merged with ops.txt without override.
   e) Server stdin console: `op ConsoleOp` grants op live (0x1A = 28),
      `deop ConsoleOp` revokes it live (0x1A = 24), `stop` exits cleanly.
 
 Usage:
-    RATTLECRAFT_BIN=$PWD/target/release/aura_rattle python3 tests/test_rc30_ops_closed.py
+    RATTLECRAFT_BIN=$PWD/target/release/rattlecraft python3 tests/test_rc30_ops_closed.py
 """
 import json
 import os
@@ -30,7 +30,7 @@ REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 MAIN_RT = os.path.join(REPO_ROOT, "src", "main.rt")
 BIN_PATH = os.environ.get(
     "RATTLECRAFT_BIN",
-    os.path.join(REPO_ROOT, "target", "release", "aura_rattle"),
+    os.path.join(REPO_ROOT, "target", "release", "rattlecraft"),
 )
 
 RESULTS = []
@@ -519,10 +519,10 @@ def run_live_tests():
             for cl in (fop, lop, stranger):
                 cl.close()
 
-    # (d) Preexisting aura-rattle-state.txt preserves existing ops over ops.txt
+    # (d) Preexisting rattlecraft-state.txt preserves existing ops over ops.txt
     state_txt = "AO PersistedOp 4\n"
     ops_txt = "PersistedOp:2\nMergedOp:4\n"
-    with TempServer(files={"aura-rattle-state.txt": state_txt, "ops.txt": ops_txt}) as srv:
+    with TempServer(files={"rattlecraft-state.txt": state_txt, "ops.txt": ops_txt}) as srv:
         pop = MiniClient(srv.port, "PersistedOp")
         mop = MiniClient(srv.port, "MergedOp")
         stranger = MiniClient(srv.port, "Stranger")

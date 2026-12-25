@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""AURA-Rattle v22: modes vanilla construction/affichage.
+"""RattleCraft v22: modes vanilla construction/affichage.
 
 Instance fraiche dediee uniquement:
     python3 test_v22.py <port != 25566>
@@ -18,7 +18,7 @@ from test_v21 import RESULTS, command, run
 
 
 def main():
-    name = "V22" + str(int(time.time()) % 100000)
+    name = "V22" + (os.environ.get("RATTLECRAFT_TEST_SUFFIX") or str(int(time.time()) % 100000))
     a = t.Client(name).login(timeout=10)
     ok = a.wait_until(
         lambda c: c.eid is not None and len(c.chunks) >= 9

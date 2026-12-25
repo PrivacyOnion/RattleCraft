@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""AURA-Rattle v21: commandes branchees + restauration joueur.
+"""RattleCraft v21: commandes branchees + restauration joueur.
 
 Instance fraiche dediee uniquement:
     python3 test_v21.py <port != 25566>
@@ -20,7 +20,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import test_v4 as t
 
 RESULTS = []
-SUFFIX = str(int(time.time()) % 100000)
+SUFFIX = os.environ.get("RATTLECRAFT_TEST_SUFFIX") or str(int(time.time()) % 100000)
 NAME = "V21" + SUFFIX
 NAME2 = "W21" + SUFFIX
 

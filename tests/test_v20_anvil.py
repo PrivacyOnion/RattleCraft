@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""AURA-Rattle v20-B : Anvil partiel + generique de fin + capes.
+"""RattleCraft v20-B : Anvil partiel + generique de fin + capes.
 
 Hors-ligne (defaut, aucun serveur) :
     python3 test_v20_anvil.py --selftest
@@ -492,7 +492,7 @@ def live(port, world_dir):
         mark = client.snapshot()
         client.send_chat("/export-anvil")
         ack = t.wait_pkt(client, mark, 0x02, 20.0,
-                         lambda p: "Anvil" in t.chat_text(p))
+                         lambda p: "Anvil" in t.chat_text(t.parse_string(p)[0]))
         step("/export-anvil ack chat", ack,
              "commande absente si FAIL (module non integre ?)")
         if world_dir:

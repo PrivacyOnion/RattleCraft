@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""AURA-Rattle v19-A: lumiere ponctuelle + village/portes (faux client 1.8.9).
+"""RattleCraft v19-A: lumiere ponctuelle + village/portes (faux client 1.8.9).
 
 A lancer APRES integration de v19-parts/light-village.txt, sur un
 serveur FRAIS dedie (jamais le serveur partage) :
@@ -21,6 +21,7 @@ Couvre :
     (Spawn Mob 0x0F type 120, metadata age < 0) sous ~40 s.
     Cap vanilla : pop 2 < 35% de 6 portes = 2.1, donc 1 bebe max.
 """
+import os
 import struct
 import sys
 import time
@@ -28,7 +29,7 @@ import time
 SELFTEST = "--selftest" in sys.argv
 if SELFTEST:
     sys.argv = [sys.argv[0]]  # test_v4 lit le port dans argv[1]
-sys.path.insert(0, ".")
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import test_v4 as t
 
 

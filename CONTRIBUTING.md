@@ -1,13 +1,35 @@
 # Contributing
 
 RattleCraft is a Minecraft 1.8.9 (protocol 47, offline-mode) server written
-only in [Rattle Foundation](https://github.com/rattle-foundation/rattle).
+only in [Rattle](https://github.com/rattle-foundation/rattle).
 
-Rules:
-- A feature is only marked green in FEATURES.md when a live protocol test
+## Rules
+
+- A feature is only marked green in `FEATURES.md` when a live protocol test
   proves vanilla-identical behaviour. No fake greens.
-- Snapshot sources before every version bump.
 - Keep the server dependency-free and fast: measure, don't guess.
-- Language problems go to docs/RATTLE-LANGUAGE-ISSUES.md first.
+- Language problems go to `docs/RATTLE-LANGUAGE-ISSUES.md` first.
+
+## Where things go
+
+| Path | Put here |
+|:--|:--|
+| `src/rules/` | Vanilla rules as plain functions, without network or shared state |
+| `src/bridge/` | Code that applies those rules to the running server |
+| `src/main.rt` | Network, tick loop, saving, commands. Prefer the two folders above for new code |
+| `tests/` | One Python file per suite, registered in `tests/run_all.py` |
+| `plugins/` | Example plugins, each used by a test |
+| `docs/history/` | Old notes. Do not update them |
+
+## Before you open a pull request
+
+```sh
+cargo-rattle build --release
+python3 tests/run_all.py -j 4
+```
+
+Name the issue in the title, for example `RC-19: water flow`. Update
+`FEATURES.md`, `ROADMAP.md` and `CHANGELOG.md` in the same pull request when
+they change.
 
 Not affiliated with Mojang or Microsoft. Minecraft is a trademark of Mojang AB.

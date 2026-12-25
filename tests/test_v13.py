@@ -5,8 +5,8 @@ eau slope-seeking (trou a l'est, pas d'ecoulement ouest), torche
 inverseur, comparateur, note block, TNT inerte a la pose puis
 amorcee redstone, explosion rayons (obsidienne survit, pierre cassee).
 Usage: python3 test_v13.py [port]"""
-import struct, sys, time
-sys.path.insert(0, ".")
+import os, struct, sys, time
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import test_v4 as t
 
 X, Y = 300, 100
@@ -197,9 +197,13 @@ def main():
     sb(a, X, Y, z, 23, 5)
     t.creative_set(a, 36, 262, 64); time.sleep(0.3)
     t.click(a, 0, 36); time.sleep(0.3)
+    m = a.snapshot()
     a.place_block((X, Y, z), 1, -1); time.sleep(0.5)
-    t.click(a, 1, 0); time.sleep(0.5)
-    a.close_window(1); time.sleep(0.3)
+    # The server chooses the window id: read it from Open Window (0x2D).
+    opened = [pl[0] for pid, pl in a.events_since(m) if pid == 0x2D]
+    wid = opened[-1] if opened else 1
+    t.click(a, wid, 0); time.sleep(0.5)
+    a.close_window(wid); time.sleep(0.3)
     m = a.snapshot()
     sb(a, X - 1, Y, z, 152)
     time.sleep(2.0)

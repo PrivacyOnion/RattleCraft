@@ -16,6 +16,7 @@ import struct
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import _server_bin as sb
 import test_v26_live_world as world
 
 
@@ -55,18 +56,25 @@ def main():
 
     # RC-02: binary paths point at <repo>/target, never tests/target.
     repo = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    override = os.environ.get("RATTLECRAFT_BIN", "").strip()
+    expected_candidates = {
+        os.path.join(repo, "target", "release", name)
+        for name in (sb.BIN_NAME,)
+    }
+
+    def _valid_bin_path(value):
+        if override:
+            return value == os.path.abspath(override)
+        return value in expected_candidates and value == sb.resolve_server_bin()
+
     checks.append(("world BIN_PATH is repo-root target",
-                   world.BIN_PATH == os.path.join(
-                       repo, "target", "release", "aura_rattle")
-                   or os.environ.get("RATTLECRAFT_BIN") == world.BIN_PATH))
+                   _valid_bin_path(world.BIN_PATH)))
     for mod_name, attr in (("test_v26_live_gameplay", "BINARY"),
                            ("test_v26_live_entities", "BIN_PATH")):
         mod = __import__(mod_name)
         value = getattr(mod, attr)
         checks.append((f"{mod_name} {attr} is repo-root target",
-                       value == os.path.join(
-                           repo, "target", "release", "aura_rattle")
-                       or os.environ.get("RATTLECRAFT_BIN") == value))
+                       _valid_bin_path(value)))
 
     failed = 0
     for name, ok in checks:

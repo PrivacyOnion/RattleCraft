@@ -27,7 +27,7 @@ Live checks run when RATTLECRAFT_BIN points to a compiled server binary:
 Run static only:
     python3 tests/test_rc31_neg_coords.py
 Run static + live:
-    RATTLECRAFT_BIN=$PWD/target/release/aura_rattle python3 tests/test_rc31_neg_coords.py
+    RATTLECRAFT_BIN=$PWD/target/release/rattlecraft python3 tests/test_rc31_neg_coords.py
 """
 import math
 import os
@@ -317,7 +317,7 @@ def run_live_checks(bin_path):
     log_path = os.path.join(tmpdir, "server.log")
     log_f = open(log_path, "w", encoding="utf-8")
     proc = subprocess.Popen(
-        [bin_path, str(port)],
+        [bin_path, str(port), "--op", "RC31Tester"],
         cwd=tmpdir,
         stdout=log_f,
         stderr=subprocess.STDOUT,

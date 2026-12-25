@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""AURA-Rattle v16: server.properties, favicon, seed, actionbar,
+"""RattleCraft v16: server.properties, favicon, seed, actionbar,
 /inventaire, jukebox. Serveur frais requis avec, dans son cwd:
   server.properties: server-port=<port>, motd=Serveur Test V16,
                      max-players=7, level-seed=123456789
@@ -7,11 +7,12 @@
 Usage: python3 test_v16.py <port>
 """
 import json
+import os
 import struct
 import sys
 import time
 
-sys.path.insert(0, ".")
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import test_v4 as t
 
 
@@ -45,10 +46,10 @@ def main():
     mark = a.snapshot()
     a.send_chat("/title @a actionbar Bonjour action")
     time.sleep(0.5)
-    titles = [p for pid, p in a.events_since(mark) if pid == 0x45]
-    t.step("/title actionbar 0x45 action2",
-           bool(titles) and titles[-1][0] == 2
-           and b"Bonjour action" in titles[-1], f"{titles}")
+    # Protocol 47 has no actionbar title: it is Chat Message (0x02), position 2.
+    bars = [p for pid, p in a.events_since(mark)
+            if pid == 0x02 and p[-1] == 2 and b"Bonjour action" in p]
+    t.step("/title actionbar -> chat 0x02 position 2", bool(bars), f"{bars}")
     mark = a.snapshot()
     a.send_chat("/inventaire")
     time.sleep(0.5)

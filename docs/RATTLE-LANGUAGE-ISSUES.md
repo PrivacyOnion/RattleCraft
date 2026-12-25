@@ -1,4 +1,4 @@
-# AURA-Rattle v2 — problèmes candidats pour issues GitHub (rattle-foundation/rattle)
+# RattleCraft (ex AURA-Rattle v2) — problèmes candidats pour issues GitHub (rattle-foundation/rattle)
 
 > **NE RIEN POSTER.** Ce fichier est une liste de candidats préparée à partir de
 > `REPORT.md`, `REPORT-w1.md` … `REPORT-w4.md`, `BENCH-CLEAN.md` et des sondes de

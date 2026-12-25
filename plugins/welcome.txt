@@ -1,0 +1,6 @@
+# Greets players and answers a simple command.
+plugin welcome
+requires chat
+on join do tell Bienvenue {player} ! Tape /rattlecraft pour en savoir plus.
+on chat if msg contains bonjour do tell Salut {player} !
+command /rattlecraft do tell RattleCraft, un serveur Minecraft 1.8.9 en Rattle.

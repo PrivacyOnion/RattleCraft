@@ -1,4 +1,31 @@
-# AURA Plugins — API (w17, variante B)
+# Plugins RattleCraft
+
+## Un plugin en cinq minutes
+
+1. Crée `plugins/bonjour.txt` à côté du serveur :
+
+   ```
+   plugin bonjour
+   requires chat player.give
+   on join do tell Bienvenue {player} !
+   command /pain do give 297 3 ; tell Bon appetit
+   ```
+
+2. Lance le serveur. La ligne `[plugins] N plugins, N regles, 0 erreurs`
+   confirme le chargement ; sinon la ligne fautive est indiquée.
+3. Connecte-toi et tape `/pain`.
+4. Modifie le fichier : il est rechargé tout seul, sans redémarrage.
+
+Exemples fournis dans `plugins/` :
+
+| Fichier | Rôle |
+|---|---|
+| `00_protect_spawn.txt` | seuls les opérateurs construisent au spawn |
+| `economy.txt` | pièces gagnées en minant, `/balance`, `/pay` |
+| `home.txt` | `/sethome`, `/home` |
+| `kit.txt` | `/kit`, une fois par heure |
+| `welcome.txt` | message d'accueil, `/rattlecraft` |
+
 
 Plugins = fichiers texte `plugins/*.aura` (ou `.txt`), une règle par
 ligne, rechargés à chaud quand le mtime (ou la taille) change. Aucune
@@ -23,7 +50,10 @@ every 1200 do broadcast Rappel: /kit est disponible
 - Ordre d'exécution : fichiers triés par nom, règles dans l'ordre du
   fichier. `stop` arrête le plugin courant pour cet événement,
   `cancel` annule l'événement côté serveur (chat non diffusé, bloc
-  non cassé/posé) sans empêcher les autres plugins de réagir.
+  non cassé/posé) sans empêcher les autres plugins de réagir. Une
+  règle qui ne doit pas s'appliquer à un événement déjà refusé ajoute
+  `if notcancelled`. Un plugin qui protège doit donc passer en premier :
+  préfixe son fichier par `00_`.
 
 ## Événements
 
@@ -43,12 +73,13 @@ every 1200 do broadcast Rappel: /kit est disponible
 
 ```
 op | notop
+notcancelled                                (aucune règle précédente n'a annulé)
 player==Nom | player!=Nom
 msg contains mot | msg starts /prefixe      (insensible à la casse)
 block==46 | block!=7 | item==267 | dim==-1 | gamemode==0
 health<5 | x>-17 | x<17 | y>=64 | z<=100    (== != < > <= >=)
 var:compteur>=10                            (variable du plugin)
-perm:aura.vip                               (node du joueur, op = tout)
+perm:rattlecraft.vip                               (node du joueur, op = tout)
 arg1==maison                                (argument de commande)
 chance:25                                   (% déterministe tick+joueur)
 ```
@@ -78,7 +109,7 @@ Placeholders dans les textes : `{player} {msg} {x} {y} {z} {dim}
 ## Commandes custom
 
 ```
-command /pet perm aura.pet do spawn 95 ~+2 ~ ~ ; tell Un loup !
+command /pet perm rattlecraft.pet do spawn 95 ~+2 ~ ~ ; tell Un loup !
 ```
 
 - `perm <node>` optionnel : joueur sans le node (et non-op) reçoit

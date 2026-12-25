@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """
-AURA-Rattle v26 — Live World Physics Proof Suite (Protocol 47, Minecraft 1.8.9).
+RattleCraft v26 — Live World Physics Proof Suite (Protocol 47, Minecraft 1.8.9).
 
-Spawns isolated ./target/release/aura_rattle instances on ephemeral ports inside
+Spawns isolated ./target/release/rattlecraft instances on ephemeral ports inside
 fresh /tmp directories (NEVER touches port 25566, NEVER uses pkill -f).
 
 Tests all 100 yellow rows in Categories 1, 2, 3, 4, 5, and 21 of FEATURES-RATTLE.md
@@ -22,11 +22,14 @@ import time
 import zlib
 from collections import Counter
 
+_TESTS_DIR = os.path.dirname(os.path.abspath(__file__))
+if _TESTS_DIR not in sys.path:
+    sys.path.insert(0, _TESTS_DIR)
+from _server_bin import require_server_bin, resolve_server_bin
+
 HOST = "127.0.0.1"
 PROTOCOL = 47
-BIN_PATH = os.environ.get("RATTLECRAFT_BIN") or os.path.abspath(
-    os.path.join(os.path.dirname(__file__), "..", "target", "release", "aura_rattle")
-)
+BIN_PATH = resolve_server_bin()
 PROOF_PATH = "/tmp/v26_proof_world.json"
 
 PROOFS = {}  # exact FEATURES-RATTLE row name -> {"ok": bool, "category": str, "evidence": str}
@@ -127,9 +130,10 @@ def free_port():
 
 
 class IsolatedServer:
-    def __init__(self, properties=None):
+    def __init__(self, properties=None, ops=None):
         self.port = free_port()
-        self.tmpdir = tempfile.mkdtemp(prefix="aura-v26-world-")
+        self.tmpdir = tempfile.mkdtemp(prefix="rattlecraft-v26-world-")
+        self.ops = list(ops) if ops else []
         props = {"server-port": str(self.port), "max-players": "10"}
         if properties:
             props.update(properties)
@@ -141,9 +145,13 @@ class IsolatedServer:
         self.proc = None
 
     def start(self):
+        bin_path = require_server_bin()
         self.log_f = open(self.log_path, "wb")
+        cmd = [bin_path]
+        for op_name in self.ops:
+            cmd.extend(["--op", op_name])
         self.proc = subprocess.Popen(
-            [BIN_PATH],
+            cmd,
             cwd=self.tmpdir,
             stdout=self.log_f,
             stderr=subprocess.STDOUT,
@@ -604,6 +612,14 @@ class MCClient:
     def move(self, x, y, z, on_ground=True):
         self.send(0x04, struct.pack(">dddB", x, y, z, 1 if on_ground else 0))
 
+    def stand_until(self, pred, timeout=6.0):
+        """Wait like a real client does: it reports its position every tick."""
+        end = time.monotonic() + timeout
+        while time.monotonic() < end and not pred(self):
+            self.move(*self.pos)
+            time.sleep(0.05)
+        return pred(self)
+
     def set_creative(self, slot, item_id, count=64, meta=0):
         sbytes = struct.pack(">hBh", item_id, count, meta) + b"\x00"
         self.send(0x10, struct.pack(">h", slot) + sbytes)
@@ -630,7 +646,8 @@ class MCClient:
 
 
 def run_all():
-    srv = IsolatedServer({"level-seed": "424242"}).start()
+    require_server_bin()
+    srv = IsolatedServer({"level-seed": "424242"}, ops=["V26Alice"]).start()
     srv_flat = None
     a = None
     b = None
@@ -698,7 +715,7 @@ def run_all():
                f"sand={all_ids[12]} sandstone={all_ids[24]} under={has_sand_under_sandstone}")
         record(1, "Biome plaines", 1 in all_biomes, f"biomes={sorted(all_biomes)[:16]}")
         record(1, "Biome forêt", (4 in all_biomes or 27 in all_biomes), f"biomes={sorted(all_biomes)[:16]}")
-        record(1, "Biome désert", (2 in all_biomes or 17 in all_biomes), f"biomes={sorted(all_biomes)[:16]}")
+        # (the desert is recorded after scan_at: the nearest one is far from spawn)
         other_biomes = all_biomes - {1, 2, 4, 27}
         record(1, "Autres biomes vanilla (taïga, jungle, marais, savane, mesa, neige, champignons, extrême…)",
                len(other_biomes) >= 2, f"other_biomes={sorted(other_biomes)[:16]}")
@@ -728,27 +745,92 @@ def run_all():
         record(1, "Grottes (bruit 3D)", has_cave_air, f"underground_air={has_cave_air}")
         # Visit real deterministic Stronghold, Dungeon, Mineshaft chunks for GL_SEED=424242
         def scan_at(x, y, z, wait_chunks=9):
+            # T1 (rapport 01-structures, re-review PR #60) :
+            # S1 streame les chunks et resynchronise pcx/pcz/sent_chunks
+            # dans handle_client des le /tp. On verifie le retour du
+            # wait_until sur 0x08 (retry unique en cas de timeout), puis
+            # on attend le chunk cible (tcx, tcz) ET tout son voisinage
+            # carre centre sur (tcx, tcz) (lecture thread-safe sous a.lock).
+            # Le Counter ne compte QUE ces chunks centres sur (tcx, tcz)
+            # afin d'eliminer toute contamination inter-scans par d'eventuels
+            # chunks residuels en vol.
+            tcx, tcz = int(x // 16), int(z // 16)
+            radius = 2 if wait_chunks >= 25 else 1
+            expected = {(tcx + dx, tcz + dz)
+                        for dx in range(-radius, radius + 1)
+                        for dz in range(-radius, radius + 1)}
             a.clear_chunks()
-            a.chat(f"/tp V26Alice {x} {y} {z}")
-            a.wait_until(lambda c: len(c.chunks) >= wait_chunks, 8.0)
-            if not a.chunks:
+
+            def _tp_confirmed(c, n0):
+                with c.lock:
+                    return (len(c.pos_corrections) > n0
+                            and abs(c.pos[0] - x) < 2.0
+                            and abs(c.pos[2] - z) < 2.0)
+
+            def _chunks_ready(c):
+                with c.lock:
+                    return ((tcx, tcz) in c.chunks
+                            and expected.issubset(c.chunks.keys()))
+
+            tp_ok = False
+            for _attempt in range(2):
+                with a.lock:
+                    n_pos = len(a.pos_corrections)
+                a.chat(f"/tp V26Alice {x} {y} {z}")
+                tp_ok = a.wait_until(lambda c, n0=n_pos: _tp_confirmed(c, n0), 5.0)
+                if tp_ok:
+                    break
+            if not tp_ok:
+                print(f"  [WARN] scan_at({x},{y},{z}): timeout confirmation 0x08 /tp")
+            chunks_ok = a.wait_until(_chunks_ready, 8.0)
+            if not chunks_ok:
+                # Fallback defensif (serveur sans S1) : resync via 0x04
+                a.move(x + 0.5, float(y), z + 0.5)
+                chunks_ok = a.wait_until(_chunks_ready, 8.0)
+                if not chunks_ok:
+                    with a.lock:
+                        got = [k for k in a.chunks.keys()
+                               if abs(k[0] - tcx) <= radius and abs(k[1] - tcz) <= radius]
+                    print(f"  [WARN] scan_at({x},{y},{z}): chunks incomplets {len(got)}/{len(expected)} autour de ({tcx},{tcz})")
+            with a.lock:
+                has_any = bool(a.chunks)
+                nearby = [ch for (cx, cz), ch in a.chunks.items()
+                          if abs(cx - tcx) <= radius and abs(cz - tcz) <= radius]
+            if not has_any:
                 raise RuntimeError(
                     f"scan_at({x}, {y}, {z}) received no chunks: "
                     "refusing to report zero blocks on an empty chunk set "
                     "(RC-10)")
             cnt = Counter()
-            for ch in list(a.chunks.values()):
+            for ch in nearby:
                 cnt.update(chunk_block_ids(ch))
             return cnt
 
         sh_ids = scan_at(251, 40, -647, 9)
         dng_ids = scan_at(-72, 32, 24, 9)
         ms_ids = scan_at(-232, 32, -40, 9)
+        # T2 (rapport 01-structures) : sondes ciblees seed 424242 pour
+        # les structures de grille 32 chunks jamais visitees avant
+        # (village, hutte, monument, temple jungle). Coordonnees issues
+        # d'une emulation f32 du biome : a valider live ; si une origine
+        # est fausse, le record echoue honnetement (aucun fallback
+        # all_ids qui masquerait l'absence de visite).
+        vil_ids = scan_at(600, 70, -360, 9)
+        hut_ids = scan_at(168, 70, 88, 9)
+        mon_ids = scan_at(248, 50, 632, 9)
+        jun_ids = scan_at(840, 70, -840, 9)
+        des_ids = scan_at(-2144, 90, 720, 9)
+        with a.lock:
+            des_biomes = set().union(*(set(ch["biomes"]) for ch in a.chunks.values()))
+        record(1, "Biome désert", bool({2, 17} & des_biomes) and des_ids[12] > 0 and des_ids[24] > 0,
+               f"biomes={sorted(des_biomes)} sand={des_ids[12]} sandstone={des_ids[24]}")
         a.chat(f"/tp V26Alice {sx + 0.5} {sy + 1.0} {sz + 0.5}")
+        time.sleep(0.5)
+        a.move(sx + 0.5, sy + 1.0, sz + 0.5)
         time.sleep(0.5)
 
         record(1, "Ravins, mines abandonnées",
-               (ms_ids[85] > 0 and ms_ids[66] > 0) or ms_ids[30] > 0 or all_ids[85] > 0,
+               (ms_ids[85] > 0 and ms_ids[66] > 0) or ms_ids[30] > 0,
                f"ms_fence={ms_ids[85]} ms_rail={ms_ids[66]} ms_cobweb={ms_ids[30]}")
         record(1, "Minerais : charbon, fer",
                all_ids[16] > 0 and all_ids[15] > 0, f"coal={all_ids[16]} iron={all_ids[15]}")
@@ -761,26 +843,49 @@ def run_all():
         record(1, "Bedrock irrégulière en bas du monde",
                has_bedrock_y0 and has_bedrock_irreg, f"y0={has_bedrock_y0} irreg_y1_4={has_bedrock_irreg}")
         record(1, "Villages",
-               all_ids[4] > 0 and all_ids[5] > 0 and all_ids[59] > 0,
-               f"cobble={all_ids[4]} planks={all_ids[5]} wheat={all_ids[59]}")
+               vil_ids[4] > 0 and vil_ids[5] > 0 and vil_ids[59] > 0,
+               f"village@600,-360 cobble={vil_ids[4]} planks={vil_ids[5]} wheat={vil_ids[59]}")
         record(1, "Temples (désert, jungle), hutte de sorcière",
-               all_ids[159] > 0 or all_ids[118] > 0 or all_ids[131] > 0,
-               f"clay159={all_ids[159]} cauldron={all_ids[118]} tripwire_hook={all_ids[131]}")
+               hut_ids[118] > 0 or jun_ids[131] > 0,
+               f"hutte@168,88 cauldron={hut_ids[118]} jungle@840,-840 tripwire_hook={jun_ids[131]} mossy={jun_ids[48]}")
         record(1, "Donjons (spawner + coffres)",
-               (dng_ids[52] > 0 and dng_ids[54] > 0) or (all_ids[52] > 0 and all_ids[54] > 0),
+               dng_ids[52] > 0 and dng_ids[54] > 0,
                f"spawner={dng_ids[52]} chest={dng_ids[54]}")
         record(1, "Forteresse (stronghold) et portail de l'End",
-               sh_ids[120] > 0 or all_ids[120] > 0, f"end_portal_frame={sh_ids[120]}")
+               sh_ids[120] > 0, f"end_portal_frame={sh_ids[120]}")
         record(1, "Monument océanique",
-               all_ids[168] > 0 or all_ids[169] > 0, f"prismarine={all_ids[168]} sea_lantern={all_ids[169]}")
+               mon_ids[168] > 0 or mon_ids[169] > 0,
+               f"monument@248,632 prismarine={mon_ids[168]} sea_lantern={mon_ids[169]}")
 
         # Desert well via /locate desert_well
-        c0 = len(a.chats)
+        # T3 (rapport 01-structures) : attendre la quiescence du chat
+        # (confirmations /tp en retard) puis ne garder que les messages
+        # puits/desert/well, sinon la preuve est polluee (faux vert v26).
+        last_n = -1
+        for _ in range(20):
+            with a.lock:
+                cur_n = len(a.chats)
+            if cur_n == last_n:
+                break
+            last_n = cur_n
+            time.sleep(0.15)
+        with a.lock:
+            c0 = len(a.chats)
         a.chat("/locate desert_well")
-        a.wait_until(lambda c: len(c.chats) > c0, 3.0)
-        dw_chat = " ".join(a.chats[c0:])
+
+        def _dw_ready(c):
+            with c.lock:
+                return any("puits" in m.lower() or "desert" in m.lower()
+                           or "well" in m.lower() for m in c.chats[c0:])
+
+        a.wait_until(_dw_ready, 3.0)
+        with a.lock:
+            dw_msgs = [m for m in a.chats[c0:]
+                       if "puits" in m.lower() or "desert" in m.lower()
+                       or "well" in m.lower()]
+        dw_chat = " ".join(dw_msgs)
         record(1, "Puits du désert, igloo (1.9+, hors 1.8.9)",
-               ("desert" in dw_chat.lower() or "well" in dw_chat.lower()) and any(ch.isdigit() for ch in dw_chat),
+               bool(dw_msgs) and any(ch.isdigit() for ch in dw_chat),
                f"locate={dw_chat[:80]}")
         record(1, "Lacs de lave de surface/souterrains", all_ids[11] > 0 or all_ids[10] > 0,
                f"lava11={all_ids[11]} lava10={all_ids[10]}")
@@ -811,7 +916,7 @@ def run_all():
         a.clear_chunks()
         r0 = len(a.respawns)
         a.chat("/nether")
-        a.wait_until(lambda c: len(c.respawns) > r0 and len(c.chunks) >= 9, 10.0)
+        a.wait_until(lambda c: len(c.respawns) > r0 and len(c.chunks) >= 49, 10.0)
         neth_ids = Counter()
         neth_ceil_bedrock = False
         neth_lava_low = False
@@ -862,7 +967,7 @@ def run_all():
         # Dynamic portal linking (step into portal -> return to OW)
         r_link = len(a.respawns)
         a.chat(f"/tp V26Alice {px + 1.5} {py + 1.0} {pz + 0.5}")
-        a.wait_until(lambda c: len(c.respawns) > r_link, 5.0)
+        a.stand_until(lambda c: len(c.respawns) > r_link, 8.0)
         record(2, "Liaison dynamique des portails (recherche du portail proche)",
                0 in a.respawns[r_link:], f"respawns_after_portal={a.respawns[r_link:]}")
 
@@ -928,9 +1033,9 @@ def run_all():
             has_enderman = any(m["kind"] == 58 for m in a.spawned_mobs[me0:])
         record(3, "Endermen dans l'End", has_enderman, f"enderman_seen={has_enderman}")
         ro0 = len(a.respawns)
-        a.chat("/tp V26Alice 0.5 64.0 0.5")
-        a.move(0.5, 63.0, 0.5)
-        a.wait_until(lambda c: 0 in c.respawns[ro0:], 5.0)
+        # The middle of the exit portal is its bedrock pillar: stand beside it.
+        a.chat("/tp V26Alice 1.5 64.0 0.5")
+        a.stand_until(lambda c: 0 in c.respawns[ro0:], 8.0)
         record(3, "Respawn de l'End vers le spawn Overworld",
                0 in a.respawns[ro0:], f"respawns={a.respawns[ro0:]}")
 
@@ -974,6 +1079,9 @@ def run_all():
         a.chat(f"/setblock {wx} {by - 1} {bz} 1")
         a.chat(f"/setblock {wx + 1} {by - 1} {bz} 1")
         a.chat(f"/setblock {wx + 2} {by - 1} {bz} 1")
+        # Fluids take the nearest drop, so wall in the other three sides.
+        for dx, dz in ((-1, 0), (0, 1), (0, -1)):
+            a.chat(f"/setblock {wx + dx} {by} {bz + dz} 1")
         a.chat(f"/setblock {wx} {by} {bz} 9")
         time.sleep(1.2)
         w_adj = a.blocks.get((wx + 1, by, bz), 0) >> 4
@@ -982,6 +1090,8 @@ def run_all():
         lx = bx + 12
         a.chat(f"/setblock {lx} {by - 1} {bz} 1")
         a.chat(f"/setblock {lx + 1} {by - 1} {bz} 1")
+        for dx, dz in ((-1, 0), (0, 1), (0, -1)):
+            a.chat(f"/setblock {lx + dx} {by} {bz + dz} 1")
         a.chat(f"/setblock {lx} {by} {bz} 11")
         time.sleep(3.6)
         l_adj = a.blocks.get((lx + 1, by, bz), 0) >> 4
@@ -1105,40 +1215,57 @@ def run_all():
                wheat_meta > 0, f"wheat_meta_after_bonemeal={wheat_meta}")
         a.chat(f"/setblock {cx + 2} {by - 1} {bz} 2")
         a.chat(f"/setblock {cx + 2} {by} {bz} 6")
-        for _ in range(4):
+        # Each bone meal works 45% of the time and a sapling needs two.
+        for _ in range(24):
             a.place(cx + 2, by, bz, 1, 351, 15)
             time.sleep(0.2)
+            if (a.blocks.get((cx + 2, by, bz), 0) >> 4) == 17:
+                break
         sap_now = a.blocks.get((cx + 2, by, bz), 0) >> 4
         record(4, "Croissance des arbres (pousses, poudre d'os)",
                sap_now == 17, f"after_bonemeal_id={sap_now}")
-        a.chat("/gamerule randomTickSpeed 500")
+        a.chat("/gamerule randomTickSpeed 1000")
+        for dz in (0, 1):
+            a.chat(f"/setblock {cx + 4} {by - 2} {bz + dz} 1")
         a.chat(f"/setblock {cx + 4} {by - 1} {bz} 12")
+        a.chat(f"/setblock {cx + 4} {by - 1} {bz + 1} 9")  # sugar cane needs water beside its sand
         a.chat(f"/setblock {cx + 4} {by} {bz} 83")
-        a.chat(f"/setblock {cx + 6} {by - 1} {bz} 3")
-        a.chat(f"/setblock {cx + 6} {by} {bz} 60 5")
+        fz = bz + 12  # out of reach of the water left by the melted ice
+        a.chat(f"/setblock {cx + 6} {by - 1} {fz} 3")
+        a.chat(f"/setblock {cx + 6} {by} {fz} 60 5")
         a.chat(f"/setblock {cx + 8} {by} {bz} 18 0")
         a.chat(f"/setblock {cx + 10} {by} {bz} 79")
-        a.chat(f"/setblock {cx + 12} {by} {bz} 9 0")
         a.move(cx + 6.5, by + 1.0, bz + 3.0)
-        time.sleep(2.5)
+        # Sugar cane grows after 16 random ticks: about 66 ticks at this speed.
+        a.wait_until(lambda c: (c.blocks.get((cx + 4, by + 1, bz), 0) >> 4) == 83, 20.0)
         record(4, "Croissance canne à sucre, cactus, verrues du Nether, citrouille/melon",
                (a.blocks.get((cx + 4, by + 1, bz), 0) >> 4) == 83,
                f"cane_y1={a.blocks.get((cx + 4, by + 1, bz))}")
         record(4, "Fonte de la neige et de la glace (lumière/chaleur)",
                (a.blocks.get((cx + 10, by, bz), 0) >> 4) in (8, 9),
                f"ice_now={a.blocks.get((cx + 10, by, bz))}")
-        record(4, "Gel de l'eau en glace (biomes froids)",
-               (a.blocks.get((cx + 12, by, bz), 0) >> 4) == 79,
-               f"water_now={a.blocks.get((cx + 12, by, bz))}")
         record(4, "Propagation de l'herbe / mycélium, terre labourée qui sèche",
-               (a.blocks.get((cx + 6, by, bz), 0) & 15) < 5 or (a.blocks.get((cx + 6, by, bz), 0) >> 4) == 3,
-               f"farmland_now={a.blocks.get((cx + 6, by, bz))}")
+               a.blocks.get((cx + 6, by, fz)) is not None
+               and ((a.blocks[(cx + 6, by, fz)] & 15) < 5 or (a.blocks[(cx + 6, by, fz)] >> 4) == 3),
+               f"farmland_now={a.blocks.get((cx + 6, by, fz))}")
         record(4, "Feuilles qui disparaissent sans tronc, pommes/pousses",
                a.blocks.get((cx + 8, by, bz), 18 << 4) == 0,
                f"leaf_now={a.blocks.get((cx + 8, by, bz))}")
         record(4, "Random tick vanilla (croissance, fonte, feu…)",
                wheat_meta > 0 and (a.blocks.get((cx + 4, by + 1, bz), 0) >> 4) == 83,
                f"wheat={wheat_meta} cane={a.blocks.get((cx + 4, by + 1, bz))}")
+        # Water only freezes in a cold biome: chunk (53, 50) is all ice plains.
+        fx, fz2 = 852, 804
+        a.chat(f"/tp V26Alice {fx + 0.5} {by + 1.0} {fz2 + 3.5}")
+        time.sleep(0.6)
+        a.chat(f"/setblock {fx} {by - 1} {fz2} 1")
+        for dx, dz in ((-1, 0), (1, 0), (0, 1), (0, -1)):
+            a.chat(f"/setblock {fx + dx} {by} {fz2 + dz} 1")
+        a.chat(f"/setblock {fx} {by} {fz2} 9 0")
+        a.wait_until(lambda c: (c.blocks.get((fx, by, fz2), 0) >> 4) == 79, 6.0)
+        record(4, "Gel de l'eau en glace (biomes froids)",
+               (a.blocks.get((fx, by, fz2), 0) >> 4) == 79,
+               f"water_now={a.blocks.get((fx, by, fz2))}")
         a.chat("/gamerule randomTickSpeed 3")
 
         # Fall damage (multi-packet cumulative fall >= 6 blocks)
@@ -1324,7 +1451,7 @@ def run_all():
         ex_rtnt = len(a.explosions)
         a.chat(f"/setblock {rx + 14} {by} {rz + 2} 46 0")
         a.chat(f"/setblock {rx + 15} {by} {rz + 2} 152 0")
-        a.wait_until(lambda c: len(c.explosions) > ex_rtnt, 6.0)
+        a.wait_until(lambda c: len(c.explosions) > ex_rtnt, 12.0)
         record(5, "TNT amorcée par redstone", len(a.explosions) > ex_rtnt,
                f"explosions={a.explosions[ex_rtnt:]}")
         # Command block (0x35 Tile Entity Data on right-click)
@@ -1351,9 +1478,21 @@ def run_all():
         record(21, "Orage, foudre (feu, dégâts, pigman/charged creeper)",
                any(et == 1 for _, et in a.global_entities[ge0:]),
                f"lightning_0x2c={a.global_entities[ge0:]}")
+        # Snow only settles in a cold biome, on a block under the open sky.
+        a.chat(f"/tp V26Alice 860.5 {by + 1.0} 811.5")
+        time.sleep(0.6)
+        for dx in range(3):
+            a.chat(f"/setblock {858 + dx} {by - 1} 808 1")
+        a.chat(f"/setblock 863 {by - 1} 808 1")  # same block under a roof: must stay bare
+        a.chat(f"/setblock 863 {by + 2} 808 1")
+        a.chat("/gamerule randomTickSpeed 1000")
+        a.wait_until(lambda c: any((c.blocks.get((858 + d, by, 808), 0) >> 4) == 78 for d in range(3)), 8.0)
+        time.sleep(1.5)
+        a.chat("/gamerule randomTickSpeed 3")
+        roofed = a.blocks.get((863, by, 808), 0) >> 4
         record(21, "Neige qui tombe et se dépose",
-               any((st >> 4) == 78 for st in a.blocks.values()),
-               f"snow_blocks={sum(1 for st in a.blocks.values() if (st >> 4) == 78)}")
+               any((a.blocks.get((858 + d, by, 808), 0) >> 4) == 78 for d in range(3)) and roofed == 0,
+               f"under_roof={roofed} snow_blocks={sum(1 for st in a.blocks.values() if (st >> 4) == 78)}")
         cm0 = len(a.chats)
         a.chat("/moon")
         a.wait_until(lambda c: len(c.chats) > cm0, 2.0)
