@@ -37,9 +37,10 @@ def main():
         ("old Overworld-only lookup is gone",
          "edits_c" not in src
          and "if pl.dim == 0 { generated_block(pl.x" not in src),
-        ("lava feet coords are floored, not truncated",
-         "edits_dim.get(&(pl.x.floor() as i32, pl.y.floor() as i32,"
-         " pl.z.floor() as i32))" in src),
+        ("lava feet coords are floored via block_coord, not truncated",
+         "edits_dim.get(&(block_coord(pl.x), block_coord(pl.y),"
+         " block_coord(pl.z)))" in src
+         and "v.floor().clamp(-30000000.0, 30000000.0) as i32" in src),
         ("Fire Resistance (effect 12) blocks lava damage",
          "let fire_res = pl.effects.iter().any(|e| e.id == 12"
          " && e.duration > 0);" in src

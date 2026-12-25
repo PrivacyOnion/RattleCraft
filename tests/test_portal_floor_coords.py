@@ -25,17 +25,22 @@ def main():
     with open(SRC, encoding="utf-8") as f:
         src = f.read()
     checks = [
-        ("portal feet/head use floored block coords",
-         "let feet = block_at_dim(&world, pdim, bx, by, bz);" in src
+        ("portal feet/head use floored block coords via block_coord",
+         "let bx = block_coord(px);" in src
+         and "let by = block_coord(py);" in src
+         and "let bz = block_coord(pz);" in src
+         and "let feet = block_at_dim(&world, pdim, bx, by, bz);" in src
          and "let feet2 = block_at_dim(&world, pdim, bx, by + 1, bz);" in src
-         and "let bx = px.floor() as i32;" in src),
+         and "v.floor().clamp(-30000000.0, 30000000.0) as i32" in src),
         ("old truncating portal lookup is gone",
          "block_at_dim(&world, pdim, px as i32, py as i32, pz as i32)" not in src),
         ("End portal triggers from head block too",
          src.count("(feet >> 4 == 119 || feet2 >> 4 == 119)") == 2),
-        ("chunk centres floor before div_euclid",
-         "(x.floor() as i32).div_euclid(16)" in src
-         and "(px.floor() as i32).div_euclid(16)" in src
+        ("chunk centres floor before div_euclid via chunk_coord",
+         "fn chunk_coord(v: f64) -> i32" in src
+         and "b.div_euclid(16)" in src
+         and "let ncx = chunk_coord(px);" in src
+         and "pcx = chunk_coord(px);" in src
          and "pcx = (px as i32).div_euclid(16)" not in src
          and "let ncx = (px as i32).div_euclid(16)" not in src),
         # The math the fix relies on, for the record:

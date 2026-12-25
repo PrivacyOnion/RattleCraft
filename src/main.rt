@@ -35,6 +35,31 @@ fn varint_len(v: u32) -> u8
     else { 5 }
 }
 
+// ---------- Coordonnees bloc / chunk (RC-31) ----------
+// Conversion position flottante -> bloc/chunk par arrondi vers -infini.
+// Evite la troncature vers zero de `as i32` (ex: -0.5 -> bloc -1, pas 0).
+#[total]
+fn chunk_from_block(b: i32) -> i32
+    requires { -30000000 ≤ b }
+    requires { b ≤ 30000000 }
+    ensures { -1875000 ≤ result }
+    ensures { result ≤ 1875000 }
+{
+    b.div_euclid(16)
+}
+
+fn block_coord(v: f64) -> i32
+    ensures { -30000000 ≤ result }
+    ensures { result ≤ 30000000 }
+{
+    if !v.is_finite() { 0 }
+    else { v.floor().clamp(-30000000.0, 30000000.0) as i32 }
+}
+
+fn chunk_coord(v: f64) -> i32 {
+    chunk_from_block(block_coord(v))
+}
+
 fn write_varint(out: &mut Vec<u8>, mut v: u32) {
     for _ in 0..5 {
         if v < 128 {
@@ -3095,7 +3120,7 @@ fn send_world_entities(tx: &Arc<Mutex<TcpStream>>, world: &World, dim: i32) {
         }
         let mut d: Vec<(i32, i16, i16, i32, i32, i32)> = Vec::new();
         for drop in g.drops.iter() {
-            if drop.dim == dim { d.push((drop.eid, drop.item, drop.meta, drop.x as i32, drop.y as i32, drop.z as i32)); }
+            if drop.dim == dim { d.push((drop.eid, drop.item, drop.meta, block_coord(drop.x), block_coord(drop.y), block_coord(drop.z))); }
         }
         let mut v: Vec<(i32, i32, f64, f64, f64)> = Vec::new();
         for veh in g.vehicles.iter() {
@@ -3510,7 +3535,7 @@ fn ent_mirror_sync_locked(g: &mut Shared, dim: i32, counter: u64)
         let (eid, kind, ex, ey, ez, ehp, estate, etimer, eage, elove) = *e;
         let mut y = ey;
         if dim == 0 && estate != 4 {
-            let ground = (overworld_height(ex as i32, ez as i32) + 1) as f64;
+            let ground = (overworld_height(block_coord(ex), block_coord(ez)) + 1) as f64;
             if ent_can_fly(kind as u8) {
                 if y < ground + 2.0 { y = ground + 2.0; }
             } else if ent_aquatic(kind as u8) {
@@ -3572,7 +3597,7 @@ fn ent_tick_dim_locked(g: &mut Shared, dim: i32,
     let next_eid = g.next_eid;
     let ground_y: f32 = if dim == -1 { 52.0 }
         else if dim == 1 { 64.0 }
-        else { (overworld_height(px as i32, pz as i32) + 1) as f32 };
+        else { (overworld_height(block_coord(px), block_coord(pz)) + 1) as f32 };
     let light: i32 = if dim != 0 { 7 }
         else if world_time >= 13000 && world_time < 23000 { 4 }
         else { 15 };
@@ -3985,7 +4010,7 @@ fn ent_apply_events(world: &World, events: Vec<(i32, i32, i32, i32, i32)>) {
             3 => {
                 // Explosion creeper : rayon fixe main (puissance a/10,
                 // charge 6 non distinguee, ecart documente).
-                explode(world, dim, mx as i32, my as i32, mz as i32);
+                explode(world, dim, block_coord(mx), block_coord(my), block_coord(mz));
             }
             4 => {
                 // Drop : a = item*256+meta, b = nombre.
@@ -3994,7 +4019,7 @@ fn ent_apply_events(world: &World, events: Vec<(i32, i32, i32, i32, i32)>) {
                 let n = b.clamp(0, 64);
                 for _ in 0..n {
                     spawn_drop_meta(world, item, meta,
-                                    mx as i32, my as i32, mz as i32, dim);
+                                    block_coord(mx), block_coord(my), block_coord(mz), dim);
                 }
             }
             5 => {
@@ -4056,8 +4081,8 @@ fn ent_apply_events(world: &World, events: Vec<(i32, i32, i32, i32, i32)>) {
                               &teleport_payload(eid, mx, my, mz, 0.0, 0.0));
             }
             11 => {
-                spawn_drop_meta(world, 344, 0, mx as i32, my as i32,
-                                mz as i32, dim);
+                spawn_drop_meta(world, 344, 0, block_coord(mx), block_coord(my),
+                                block_coord(mz), dim);
             }
             12 => {
                 broadcast_dim(world, dim, -1, 0x2A,
@@ -4130,13 +4155,13 @@ fn ent_apply_events(world: &World, events: Vec<(i32, i32, i32, i32, i32)>) {
             21 => {
                 // Traite : item a en drop (inventaire joueur inaccessible
                 // ici, ecart ; interaction non branchee en v13).
-                spawn_drop_meta(world, a as i16, 0, mx as i32, my as i32,
-                                mz as i32, dim);
+                spawn_drop_meta(world, a as i16, 0, block_coord(mx), block_coord(my),
+                                block_coord(mz), dim);
             }
             22 | 23 | 25 | 26 => {
                 if code == 25 {
-                    spawn_drop_meta(world, 38, 0, mx as i32, my as i32,
-                                    mz as i32, dim);
+                    spawn_drop_meta(world, 38, 0, block_coord(mx), block_coord(my),
+                                    block_coord(mz), dim);
                 } else {
                     broadcast_dim(world, dim, -1, 0x2A,
                                   &particle_payload(8, mx, my + 1.0, mz, 6));
@@ -6387,7 +6412,7 @@ fn projectile_tick(world: &World) {
     let mut final_dead: Vec<(i32, i32)> = Vec::new();
     ent_apply_events(world, ent_events);
     for (eid, x, y, z, dim) in moves.iter() {
-        let b = block_at_dim(world, *dim, *x as i32, *y as i32, *z as i32);
+        let b = block_at_dim(world, *dim, block_coord(*x), block_coord(*y), block_coord(*z));
         if is_solid_id(b >> 4) {
             final_dead.push((*eid, *dim));
             let mut g = world.lock();
@@ -6402,7 +6427,7 @@ fn projectile_tick(world: &World) {
         if *kind == 66 || *kind == 166 {
             wither_skull_impact(world, *dim, *x, *y, *z, *kind == 166);
         } else if *kind == 63 {
-            explode(world, *dim, *x as i32, *y as i32, *z as i32);
+            explode(world, *dim, block_coord(*x), block_coord(*y), block_coord(*z));
         } else if *kind == 65 && *owner > 0 {
             // Perle: teleportation du lanceur, 5 degats vanilla
             let tx = {
@@ -6912,7 +6937,7 @@ fn crystal_destroy(world: &World, eid: i32) -> bool {
     match pos {
         Some((x, y, z, dim)) => {
             broadcast_dim(world, dim, -1, 0x13, &destroy_payload(eid));
-            explode(world, dim, x as i32, y as i32, z as i32);
+            explode(world, dim, block_coord(x), block_coord(y), block_coord(z));
             true
         }
         None => false,
@@ -7021,9 +7046,9 @@ fn spawn_wither_skull(world: &World, x: f64, y: f64, z: f64,
 
 fn wither_skull_impact(world: &World, dim: i32, x: f64, y: f64, z: f64, blue: bool) {
     // Bleu: plus destructeur (2 explosions decalees), normal: explosion simple.
-    explode(world, dim, x as i32, y as i32, z as i32);
+    explode(world, dim, block_coord(x), block_coord(y), block_coord(z));
     if blue {
-        explode(world, dim, x as i32, y as i32 + 1, z as i32);
+        explode(world, dim, block_coord(x), block_coord(y) + 1, block_coord(z));
     }
     // Effet wither (id 20, 10 s) sur les joueurs survie proches.
     // Paquet effet par joueur concerne (eid dans le payload).
@@ -7156,12 +7181,12 @@ fn wither_dragon_tick(world: &World, counter: u64) {
                 v25_entities_bridge::wither_live_step(wst, *boss_eid, nearest.is_some(), blue_roll)
             };
             if wres.did_spawn_explosion {
-                explode_with_power(world, dim, x as i32, y as i32 + 1, z as i32, 7.0, false);
+                explode_with_power(world, dim, block_coord(x), block_coord(y) + 1, block_coord(z), 7.0, false);
                 broadcast_dim(world, dim, -1, 0x29,
                     &sound_payload("mob.wither.spawn", x, y, z, 1.0, 63));
             }
             if wres.drop_nether_star {
-                spawn_drop(world, 399, x as i32, y as i32, z as i32, dim);
+                spawn_drop(world, 399, block_coord(x), block_coord(y), block_coord(z), dim);
             }
             if counter % 10 == 0 {
                 broadcast_dim(world, dim, -1, 0x1C, &wres.metadata_0x1c);
@@ -7207,7 +7232,7 @@ fn wither_dragon_tick(world: &World, counter: u64) {
                     for bx in -1..=1i32 {
                         for by in 0..=2i32 {
                             for bz in -1..=1i32 {
-                                let (px, py, pz) = (x as i32 + bx, y as i32 + by, z as i32 + bz);
+                                let (px, py, pz) = (block_coord(x) + bx, block_coord(y) + by, block_coord(z) + bz);
                                 let bid = block_at_dim(world, dim, px, py, pz) >> 4;
                                 if bid != 0 && bid != 7 && bid != 90 && bid != 119
                                     && bid != 120 && bid != 137
@@ -7350,7 +7375,7 @@ fn wither_dragon_tick(world: &World, counter: u64) {
             }
         }
         if boom {
-            explode(world, dim, x as i32, y as i32 + 1, z as i32);
+            explode(world, dim, block_coord(x), block_coord(y) + 1, block_coord(z));
         }
         for s in shots.iter() {
             spawn_wither_skull(world, s.0, s.1, s.2, s.3, s.4, s.5, dim, *boss_eid, s.6);
@@ -7593,9 +7618,9 @@ fn cart_tick(world: &World, counter: u64) {
         let live_input = if input_age <= 10 { input as f64 } else { 0.0 };
 
         // Rail sous le wagonnet (bloc courant ou juste en dessous).
-        let bx = x.floor() as i32;
-        let bz = z.floor() as i32;
-        let mut rail_y = y.floor() as i32;
+        let bx = block_coord(x);
+        let bz = block_coord(z);
+        let mut rail_y = block_coord(y);
         let mut rail = block_at_dim(world, dim, bx, rail_y, bz);
         if !is_rail_id(rail >> 4) {
             rail_y -= 1;
@@ -7729,7 +7754,7 @@ fn cart_tick(world: &World, counter: u64) {
             x += vx;
             y += vy;
             z += vz;
-            let below = block_at_dim(world, dim, x.floor() as i32, y.floor() as i32 - 1, z.floor() as i32);
+            let below = block_at_dim(world, dim, block_coord(x), block_coord(y) - 1, block_coord(z));
             if is_solid_id(below >> 4) && vy < 0.0 {
                 y = y.floor();
                 vy = 0.0;
@@ -7854,9 +7879,9 @@ fn horse_steer_input(world: &World, player_eid: i32, sideways: f32,
 
 // Sol sous (x,z) autour de y: plus haut bloc solide dans [y-4, y+1], -1 si aucun.
 fn ground_below(world: &World, dim: i32, x: f64, y: f64, z: f64) -> i32 {
-    let bx = x.floor() as i32;
-    let bz = z.floor() as i32;
-    let top = y.floor() as i32 + 1;
+    let bx = block_coord(x);
+    let bz = block_coord(z);
+    let top = block_coord(y) + 1;
     let mut yy = top;
     while yy >= top - 6 && yy >= 0 {
         if is_solid_id(block_at_dim(world, dim, bx, yy, bz) >> 4) {
@@ -8189,9 +8214,9 @@ fn v17_random_tick(world: &World, counter: u64) {
         for s in 0..speed {
             let h = hash2i(counter as i32, (pi as i32) * 131 + s * 17,
                           0x17A11CE);
-            let x = *px as i32 + ((h % 33) as i32) - 16;
-            let z = *pz as i32 + (((h >> 8) % 33) as i32) - 16;
-            let y = *py as i32 + (((h >> 16) % 17) as i32) - 8;
+            let x = block_coord(*px) + ((h % 33) as i32) - 16;
+            let z = block_coord(*pz) + (((h >> 8) % 33) as i32) - 16;
+            let y = block_coord(*py) + (((h >> 16) % 17) as i32) - 8;
             if y < 1 || y > 254 { continue; }
             let state = block_at_dim(world, *dim, x, y, z);
             {
@@ -8321,7 +8346,7 @@ fn v17_player_environment(world: &World, counter: u64) {
     };
     let (time, weather) = { let g = world.lock(); (g.time, g.weather) };
     for (eid, tx, x, y, z, dim, gamemode, sprinting) in snap.iter() {
-        let bx = x.floor() as i32; let by = y.floor() as i32; let bz = z.floor() as i32;
+        let bx = block_coord(*x); let by = block_coord(*y); let bz = block_coord(*z);
         let feet = block_at_dim(world, *dim, bx, by, bz) >> 4;
         let head = block_at_dim(world, *dim, bx, by + 1, bz) >> 4;
         if *gamemode == 0 {
@@ -8572,7 +8597,7 @@ fn v18_tripwire_tick(world: &World, counter: u64) {
     };
     for (x, y, z, dim) in wires.iter() {
         for (px, py, pz, pdim) in players.iter() {
-            if pdim == dim && (*px as i32) == *x && (*py as i32) == *y && (*pz as i32) == *z {
+            if pdim == dim && block_coord(*px) == *x && block_coord(*py) == *y && block_coord(*pz) == *z {
                 broadcast_dim(world, *dim, -1, 0x29,
                     &sound_payload("random.click", *x as f64, *y as f64, *z as f64, 0.5, 140));
                 redstone_v3(world, *dim, *x, *y, *z);
@@ -8673,7 +8698,7 @@ fn world_tick(world: World, queue: LogQueue) {
                     if let Some((px_l, pz_l)) = target_pos {
                         let rx = px_l + ((v25_world_bridge::v25_rng_int(&mut g.world_rng, 25) - 12) as f64);
                         let rz = pz_l + ((v25_world_bridge::v25_rng_int(&mut g.world_rng, 25) - 12) as f64);
-                        let ry = overworld_height(rx as i32, rz as i32) as f64 + 1.0;
+                        let ry = overworld_height(block_coord(rx), block_coord(rz)) as f64 + 1.0;
                         let leid = g.next_eid;
                         g.next_eid = g.next_eid.wrapping_add(1);
                         g.lightning_cooldown = 8;
@@ -8685,8 +8710,8 @@ fn world_tick(world: World, queue: LogQueue) {
                 let pkt = v25_world_bridge::weather_lightning_packet_0x2c(leid, lx, ly, lz);
                 broadcast_dim(&world, ldim, -1, 0x2C, &pkt);
                 broadcast_dim(&world, ldim, -1, 0x29, &sound_payload("ambient.weather.thunder", lx, ly, lz, 100.0, 80));
-                if block_at_dim(&world, ldim, lx as i32, ly as i32, lz as i32) == 0 {
-                    set_block_dim(&world, ldim, lx as i32, ly as i32, lz as i32, 51 << 4);
+                if block_at_dim(&world, ldim, block_coord(lx), block_coord(ly), block_coord(lz)) == 0 {
+                    set_block_dim(&world, ldim, block_coord(lx), block_coord(ly), block_coord(lz), 51 << 4);
                 }
                 let mut g = world.lock();
                 let mut charged_ids: Vec<i32> = Vec::new();
@@ -8794,9 +8819,9 @@ fn world_tick(world: World, queue: LogQueue) {
                     }
                     let edits_dim = if pl.dim == -1 { &edits_ne } else if pl.dim == 1 { &edits_end } else { &edits_ow };
                     // v26 Noyade: v24_world::drowning_air_tick + metadata 0x1C index 1 Air
-                    let head = match edits_dim.get(&(pl.x.floor() as i32, pl.y.floor() as i32 + 1, pl.z.floor() as i32)) {
+                    let head = match edits_dim.get(&(block_coord(pl.x), block_coord(pl.y) + 1, block_coord(pl.z))) {
                         Some(v) => *v,
-                        None => generated_block_dim(pl.dim, pl.x.floor() as i32, pl.y.floor() as i32 + 1, pl.z.floor() as i32),
+                        None => generated_block_dim(pl.dim, block_coord(pl.x), block_coord(pl.y) + 1, block_coord(pl.z)),
                     };
                     let helmet = match pl.armor.get(0) { Some(v) => *v, None => (-1, 0, 0, 0) };
                     let helmet_nbt = match pl.armor_nbt.get(0) { Some(v) => v.clone(), None => Vec::new() };
@@ -8819,9 +8844,9 @@ fn world_tick(world: World, queue: LogQueue) {
                     }
                     // Lave/feu: degats (RC-21: bloc lu dans la dimension du
                     // joueur, coordonnees floor, Fire Resistance = effet 12)
-                    let feet = match edits_dim.get(&(pl.x.floor() as i32, pl.y.floor() as i32, pl.z.floor() as i32)) {
+                    let feet = match edits_dim.get(&(block_coord(pl.x), block_coord(pl.y), block_coord(pl.z))) {
                         Some(v) => *v,
-                        None => generated_block_dim(pl.dim, pl.x.floor() as i32, pl.y.floor() as i32, pl.z.floor() as i32),
+                        None => generated_block_dim(pl.dim, block_coord(pl.x), block_coord(pl.y), block_coord(pl.z)),
                     };
                     let fire_res = pl.effects.iter().any(|e| e.id == 12 && e.duration > 0);
                     if (feet >> 4 == 10 || feet >> 4 == 11) && !fire_res && counter % 10 == 0 && pl.health > 0.0 {
@@ -8872,8 +8897,8 @@ fn world_tick(world: World, queue: LogQueue) {
                                 mob.z += dz / dist * 0.10;
                             }
                             if mob.dim == 0 {
-                                mob.y = (overworld_height(mob.x as i32,
-                                         mob.z as i32) + 1) as f64;
+                                mob.y = (overworld_height(block_coord(mob.x),
+                                         block_coord(mob.z)) + 1) as f64;
                             }
                             if counter % 2 == 0 {
                                 moves.push((mob.eid, mob.x, mob.y, mob.z,
@@ -8925,7 +8950,7 @@ fn world_tick(world: World, queue: LogQueue) {
                             // Pathfinding A* borne, recalcule toutes les 2 s
                             if mob.dim == 0 && dist > 3.0 && mob.repath <= 0 {
                                 mob.repath = 40;
-                                mob.path = astar_path(&edits_snapshot, 0, mob.x as i32, mob.y as i32, mob.z as i32, *px as i32, *py2 as i32, *pz as i32);
+                                mob.path = astar_path(&edits_snapshot, 0, block_coord(mob.x), block_coord(mob.y), block_coord(mob.z), block_coord(*px), block_coord(*py2), block_coord(*pz));
                             }
                             if let Some(wp) = mob.path.get(1) {
                                 if dist > 2.5 { tx = wp.0; tz = wp.2; }
@@ -8948,7 +8973,7 @@ fn world_tick(world: World, queue: LogQueue) {
                                     speed = 0.0;
                                     if mob.fuse >= 30 {
                                         mob.hp = 0;
-                                        booms.push((mob.x as i32, mob.y as i32, mob.z as i32, mob.dim));
+                                        booms.push((block_coord(mob.x), block_coord(mob.y), block_coord(mob.z), mob.dim));
                                     }
                                 } else if mob.fuse > 0 { mob.fuse -= 1; }
                             }
@@ -8975,7 +9000,7 @@ fn world_tick(world: World, queue: LogQueue) {
                         mob.z += dz / dist * speed;
                     }
                     let ground = if mob.dim == 0 {
-                        (overworld_height(mob.x as i32, mob.z as i32) + 1) as f64
+                        (overworld_height(block_coord(mob.x), block_coord(mob.z)) + 1) as f64
                     } else if mob.dim == 1 {
                         64.0
                     } else {
@@ -9076,7 +9101,7 @@ fn world_tick(world: World, queue: LogQueue) {
             };
             for (litem, lcount, lmeta) in loot_list.iter() {
                 for _ in 0..*lcount {
-                    spawn_drop_meta(&world, *litem, *lmeta, *x as i32, *y as i32, *z as i32, *dim);
+                    spawn_drop_meta(&world, *litem, *lmeta, block_coord(*x), block_coord(*y), block_coord(*z), *dim);
                 }
             }
             boss_on_mob_death(&world, *eid, *kind);
@@ -9239,8 +9264,8 @@ fn send_dimension(tx: &Arc<Mutex<TcpStream>>, world: &World, eid: i32, dim: i32,
     payload.extend_from_slice(&0.1f32.to_be_bytes());
     let _ = send_packet(tx, true, 0x39, &payload);
     sent_chunks.clear();
-    let ccx = (x.floor() as i32).div_euclid(16);
-    let ccz = (z.floor() as i32).div_euclid(16);
+    let ccx = chunk_coord(x);
+    let ccz = chunk_coord(z);
     let vd = { let g = world.lock(); g.view_distance.clamp(2, 7) };
     for cx in (ccx - vd)..=(ccx + vd) {
         for cz in (ccz - vd)..=(ccz + vd) {
@@ -11963,7 +11988,7 @@ fn admin_exec(world: &World, ctx: &CmdCtx,
                         let ok = match (dx, dy, dz, want) {
                             (Some(dx), Some(dy), Some(dz), Some(want)) => {
                                 let state = block_at_dim(world, t.dim,
-                                    dx as i32, dy as i32, dz as i32);
+                                    block_coord(dx), block_coord(dy), block_coord(dz));
                                 (state >> 4) == want
                                     && (data < 0
                                         || (state & 15) as i32 == data)
@@ -12242,7 +12267,7 @@ fn admin_exec(world: &World, ctx: &CmdCtx,
                 (Some(x), Some(y), Some(z), Some(id))
                     if meta < 16 && (mode == "replace"
                         || mode == "destroy" || mode == "keep") => {
-                    let (bx, by, bz) = (x as i32, y as i32, z as i32);
+                    let (bx, by, bz) = (block_coord(x), block_coord(y), block_coord(z));
                     let old = block_at_dim(world, ctx.dim, bx, by, bz);
                     if mode == "keep" && old >> 4 != 0 {
                         (0, format!(
@@ -12304,12 +12329,12 @@ fn admin_exec(world: &World, ctx: &CmdCtx,
                     && (mode == "replace" || mode == "destroy"
                         || mode == "keep" || mode == "hollow"
                         || mode == "outline") => {
-                    let (minx, maxx) = ((x1 as i32).min(x2 as i32),
-                        (x1 as i32).max(x2 as i32));
-                    let (miny, maxy) = ((y1 as i32).min(y2 as i32),
-                        (y1 as i32).max(y2 as i32));
-                    let (minz, maxz) = ((z1 as i32).min(z2 as i32),
-                        (z1 as i32).max(z2 as i32));
+                    let (minx, maxx) = (block_coord(x1).min(block_coord(x2)),
+                        block_coord(x1).max(block_coord(x2)));
+                    let (miny, maxy) = (block_coord(y1).min(block_coord(y2)),
+                        block_coord(y1).max(block_coord(y2)));
+                    let (minz, maxz) = (block_coord(z1).min(block_coord(z2)),
+                        block_coord(z1).max(block_coord(z2)));
                     let volume = (maxx as i64 - minx as i64 + 1)
                         * (maxy as i64 - miny as i64 + 1)
                         * (maxz as i64 - minz as i64 + 1);
@@ -12381,7 +12406,7 @@ fn admin_exec(world: &World, ctx: &CmdCtx,
                 let base = if i % 3 == 2 { ctx.y }
                     else if i % 3 == 1 { ctx.x } else { ctx.z };
                 match admin_coord(&arg(i), base) {
-                    Some(v) => coords.push(v as i32),
+                    Some(v) => coords.push(block_coord(v)),
                     None => { valid = false; coords.push(0); }
                 }
             }
@@ -12739,8 +12764,8 @@ fn admin_exec(world: &World, ctx: &CmdCtx,
             } else {
                 for t in targets.iter() {
                     for _ in 0..count {
-                        spawn_drop(world, item, t.x as i32, t.y as i32,
-                            t.z as i32, t.dim);
+                        spawn_drop(world, item, block_coord(t.x), block_coord(t.y),
+                            block_coord(t.z), t.dim);
                     }
                 }
                 (targets.len() as i32,
@@ -12866,8 +12891,8 @@ fn admin_exec(world: &World, ctx: &CmdCtx,
                             seed);
                         let mut n = 0;
                         for (pname, x, z) in positions.iter() {
-                            let bx = x.floor() as i32;
-                            let bz = z.floor() as i32;
+                            let bx = block_coord(*x);
+                            let bz = block_coord(*z);
                             // Sol: plus haut bloc solide sous y=127,
                             // sinon hauteur de generation.
                             let mut by = overworld_height(bx, bz) + 1;
@@ -13000,7 +13025,7 @@ fn admin_exec(world: &World, ctx: &CmdCtx,
             } else { None };
             match (coords, patch) {
                 ((Some(x), Some(y), Some(z)), Some(patch)) => {
-                    let key = (x as i32, y as i32, z as i32, ctx.dim);
+                    let key = (block_coord(x), block_coord(y), block_coord(z), ctx.dim);
                     let merged = {
                         let mut g = world.lock();
                         let existing = match g.block_data.get(&key) {
@@ -13113,7 +13138,7 @@ fn admin_exec(world: &World, ctx: &CmdCtx,
                 ((Some(x), Some(y), Some(z)), Some(want))
                     if data >= -1 => {
                     let state = block_at_dim(world, ctx.dim,
-                        x as i32, y as i32, z as i32);
+                        block_coord(x), block_coord(y), block_coord(z));
                     let ok = (state >> 4) == want
                         && (data < 0 || (state & 15) as i32 == data);
                     (if ok { 1 } else { 0 }, format!(
@@ -13139,7 +13164,7 @@ fn admin_exec(world: &World, ctx: &CmdCtx,
                 } else {
                     ctx.z
                 }) {
-                    Some(v) => coords.push(v as i32),
+                    Some(v) => coords.push(block_coord(v)),
                     None => { valid = false; coords.push(0); }
                 }
             }
@@ -22914,8 +22939,8 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
     // Chunks 5x5
     let mut sent_chunks: HashSet<(i32, i32)> = HashSet::new();
     let mut sent: i32 = 0;
-    let join_cx = (join_x.floor() as i32).div_euclid(16);
-    let join_cz = (join_z.floor() as i32).div_euclid(16);
+    let join_cx = chunk_coord(join_x);
+    let join_cz = chunk_coord(join_z);
     let join_vd = { let g = world.lock(); g.view_distance.clamp(2, 7) };
     for cx in (join_cx - join_vd)..=(join_cx + join_vd) {
         for cz in (join_cz - join_vd)..=(join_cz + join_vd) {
@@ -23246,7 +23271,7 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                         let phase = v25_world_bridge::weather_moon_phase(time_now);
                         let names: [&str; 8] = ["pleine lune", "gibbeuse decroissante", "dernier quartier", "croissant decroissant", "nouvelle lune", "croissant croissant", "premier quartier", "gibbeuse croissante"];
                         let nm = match names.get(phase as usize) { Some(v) => *v, None => "pleine lune" };
-                        let slime = v25_world_bridge::weather_is_slime_chunk((px as i32).div_euclid(16), (pz as i32).div_euclid(16), world_seed());
+                        let slime = v25_world_bridge::weather_is_slime_chunk(chunk_coord(px), chunk_coord(pz), world_seed());
                         let _ = send_packet(&tx, true, 0x02, &chat_payload(&format!("Phase de lune: {} ({}/8, slime_chunk={})", nm, phase, slime)));
                     } else if cmd == "/weather" {
                         let w = if arg(1) == "rain" || arg(1) == "pluie" { 1 } else if arg(1) == "thunder" || arg(1) == "orage" { 2 } else { 0 };
@@ -23326,8 +23351,8 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                             px = 8.5; pz = 8.5;
                             py = (overworld_height(8, 8) + 1) as f64;
                         }
-                        pcx = (px.floor() as i32).div_euclid(16);
-                        pcz = (pz.floor() as i32).div_euclid(16);
+                        pcx = chunk_coord(px);
+                        pcz = chunk_coord(pz);
                         portal_cool = 4;
                         send_dimension(&tx, &world, eid, pdim, px, py, pz, pyaw, ppitch, gamemode, &mut sent_chunks);
                     } else if cmd == "/summon" {
@@ -23404,9 +23429,9 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                         }
                         let _ = send_packet(&tx, true, 0x02, &chat_payload(&format!("Difficulte: {}", d)));
                     } else if cmd == "/setworldspawn" {
-                        let sx = arg(1).parse::<i32>().unwrap_or(px as i32);
-                        let sy = arg(2).parse::<i32>().unwrap_or(py as i32);
-                        let sz = arg(3).parse::<i32>().unwrap_or(pz as i32);
+                        let sx = arg(1).parse::<i32>().unwrap_or(block_coord(px));
+                        let sy = arg(2).parse::<i32>().unwrap_or(block_coord(py));
+                        let sz = arg(3).parse::<i32>().unwrap_or(block_coord(pz));
                         v20_set_world_spawn(&world, sx, sy, sz);
                         let _ = send_packet(&tx, true, 0x02, &chat_payload(&format!("Spawn monde defini en {},{},{}", sx, sy, sz)));
                     } else if cmd == "/export-anvil" {
@@ -23425,16 +23450,16 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                         if parts.len() >= 4 {
                             let a1 = arg(1).parse::<i32>();
                             if a1.is_ok() {
-                                coords = Some((a1.unwrap_or(px as i32),
-                                    arg(2).parse::<i32>().unwrap_or(py as i32),
-                                    arg(3).parse::<i32>().unwrap_or(pz as i32)));
+                                coords = Some((a1.unwrap_or(block_coord(px)),
+                                    arg(2).parse::<i32>().unwrap_or(block_coord(py)),
+                                    arg(3).parse::<i32>().unwrap_or(block_coord(pz))));
                             } else {
                                 target_name = arg(1).to_string();
                                 if parts.len() >= 5 {
                                     coords = Some((
-                                        arg(2).parse::<i32>().unwrap_or(px as i32),
-                                        arg(3).parse::<i32>().unwrap_or(py as i32),
-                                        arg(4).parse::<i32>().unwrap_or(pz as i32)));
+                                        arg(2).parse::<i32>().unwrap_or(block_coord(px)),
+                                        arg(3).parse::<i32>().unwrap_or(block_coord(py)),
+                                        arg(4).parse::<i32>().unwrap_or(block_coord(pz))));
                                 }
                             }
                         } else if parts.len() == 2 {
@@ -23442,8 +23467,8 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                         }
                         let (sx, sy, sz) = match coords {
                             Some(v) => v,
-                            None => (px.floor() as i32, py.floor() as i32,
-                                     pz.floor() as i32),
+                            None => (block_coord(px), block_coord(py),
+                                     block_coord(pz)),
                         };
                         if target_name == name {
                             spawn_dim = pdim; spawn_x = sx;
@@ -23851,10 +23876,10 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                         let stored = parts[1..].join(" ");
                         {
                             let mut g = world.lock();
-                            g.cmdblocks.insert((pdim, px as i32, py as i32, pz as i32), stored.clone());
+                            g.cmdblocks.insert((pdim, block_coord(px), block_coord(py), block_coord(pz)), stored.clone());
                             g.dirty = true;
                         }
-                        set_block_dim(&world, pdim, px as i32, py as i32, pz as i32, 137 << 4);
+                        set_block_dim(&world, pdim, block_coord(px), block_coord(py), block_coord(pz), 137 << 4);
                         let _ = send_packet(&tx, true, 0x02, &chat_payload(&format!("Command block: {}", stored)));
                     } else if cmd == "/plugins" {
                         if arg(1) == "reload" {
@@ -24018,7 +24043,7 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                         ac_state.air_ticks = 0;
                     }
                     let in_liq = {
-                        let bid = block_at_dim(&world, pdim, req_x.floor() as i32, req_y.floor() as i32, req_z.floor() as i32) >> 4;
+                        let bid = block_at_dim(&world, pdim, block_coord(req_x), block_coord(req_y), block_coord(req_z)) >> 4;
                         bid == 8 || bid == 9 || bid == 10 || bid == 11 || bid == 65 || bid == 106
                     };
                     let verdict = v25_entities_bridge::movement_anticheat_step(
@@ -24077,8 +24102,8 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                     if py < last_y {
                         fall_dist += last_y - py;
                     }
-                    let landing_id = block_at_dim(&world, pdim, px.floor() as i32, (py - 0.1).floor() as i32, pz.floor() as i32) >> 4;
-                    let feet_id = block_at_dim(&world, pdim, px.floor() as i32, py.floor() as i32, pz.floor() as i32) >> 4;
+                    let landing_id = block_at_dim(&world, pdim, block_coord(px), block_coord(py - 0.1), block_coord(pz)) >> 4;
+                    let feet_id = block_at_dim(&world, pdim, block_coord(px), block_coord(py), block_coord(pz)) >> 4;
                     if feet_id == 8 || feet_id == 9 || feet_id == 30 || feet_id == 65 || feet_id == 106 {
                         fall_dist = 0.0;
                     } else if on_ground_pkt && fall_dist > 0.0 {
@@ -24129,9 +24154,9 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                     }
                     // Portail nether (liaison dynamique v20) / end
                     if portal_cool > 0 { portal_cool -= 1; }
-                    let bx = px.floor() as i32;
-                    let by = py.floor() as i32;
-                    let bz = pz.floor() as i32;
+                    let bx = block_coord(px);
+                    let by = block_coord(py);
+                    let bz = block_coord(pz);
                     let feet = block_at_dim(&world, pdim, bx, by, bz);
                     let feet2 = block_at_dim(&world, pdim, bx, by + 1, bz);
                     let in_portal = if feet >> 4 == 90 { Some(feet & 15) } else if feet2 >> 4 == 90 { Some(feet2 & 15) } else { None };
@@ -24146,7 +24171,7 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                                 portal_charge = 0;
                                 let (target, nx, ny, nz) = v20_portal_travel(&world, pdim, px, py, pz, src_meta);
                                 pdim = target; px = nx; py = ny; pz = nz;
-                                pcx = (px.floor() as i32).div_euclid(16); pcz = (pz.floor() as i32).div_euclid(16);
+                                pcx = chunk_coord(px); pcz = chunk_coord(pz);
                                 portal_cool = V20_PORTAL_COOL;
                                 send_dimension(&tx, &world, eid, pdim, px, py, pz, pyaw, ppitch, gamemode, &mut sent_chunks);
                             }
@@ -24165,14 +24190,14 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                             }
                             let spawn = { let g = world.lock(); g.world_spawn };
                             pdim = 0; px = spawn.0 as f64 + 0.5; py = spawn.1 as f64; pz = spawn.2 as f64 + 0.5;
-                            pcx = (px.floor() as i32).div_euclid(16); pcz = (pz.floor() as i32).div_euclid(16);
+                            pcx = chunk_coord(px); pcz = chunk_coord(pz);
                             portal_cool = V20_PORTAL_COOL;
                             send_dimension(&tx, &world, eid, pdim, px, py, pz, pyaw, ppitch, gamemode, &mut sent_chunks);
                         }
                     }
                     // Streaming de chunks
-                    let ncx = (px.floor() as i32).div_euclid(16);
-                    let ncz = (pz.floor() as i32).div_euclid(16);
+                    let ncx = chunk_coord(px);
+                    let ncz = chunk_coord(pz);
                     if ncx != pcx || ncz != pcz {
                         pcx = ncx;
                         pcz = ncz;
@@ -24249,7 +24274,7 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                                 let helmet_dig = match inventory.get(5) { Some(s) => *s, None => (-1, 0, 0, 0) };
                                 let helmet_nbt_dig = match inv_nbt.get(5) { Some(v) => v.clone(), None => Vec::new() };
                                 let aqua = ench_level_of(helmet_dig, &helmet_nbt_dig, 6) > 0;
-                                let eye_block = block_at_dim(&world, pdim, px.floor() as i32, (py + 1.62).floor() as i32, pz.floor() as i32) >> 4;
+                                let eye_block = block_at_dim(&world, pdim, block_coord(px), block_coord(py + 1.62), block_coord(pz)) >> 4;
                                 let in_water = (eye_block == 8 || eye_block == 9) && !aqua;
                                 let required = mech_break_seconds(held_item, bid, eff, 0, 0, in_water, true);
                                 // Tolerance reseau 10%
@@ -24434,7 +24459,7 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                             }
                             let mut water_near = false;
                             for dx in -3..=3i32 { for dz in -3..=3i32 { for dy in -2..=0i32 {
-                                let bid = block_at_dim(&world, pdim, px as i32 + dx, py as i32 + dy, pz as i32 + dz) >> 4;
+                                let bid = block_at_dim(&world, pdim, block_coord(px) + dx, block_coord(py) + dy, block_coord(pz) + dz) >> 4;
                                 if bid == 8 || bid == 9 { water_near = true; }
                             } } }
                             if water_near {
@@ -24444,7 +24469,7 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                                 let lure = ench_level_of(rod_slot, &rod_nbt, 62);
                                 let mut rng = hash2i(eid, (px * 10.0) as i32, (pz * 10.0) as u64 ^ (xp_total as u64));
                                 let loot = v25_gameplay_bridge::fishing_loot_live(luck, lure, &mut rng);
-                                spawn_drop_meta(&world, loot.item_id, loot.item_meta, px as i32, py as i32 + 1, pz as i32, pdim);
+                                spawn_drop_meta(&world, loot.item_id, loot.item_meta, block_coord(px), block_coord(py) + 1, block_coord(pz), pdim);
                                 xp_add_points(&mut xp_level, &mut xp_progress, &mut xp_total, loot.xp);
                                 let _ = send_packet(&tx, true, 0x1F, &experience_payload_full(xp_level, xp_progress, xp_total));
                                 let first_orb_eid = {
@@ -24476,10 +24501,10 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                         let held_meta_pre = held_slot.2;
                         if item == 395 {
                             // v26 carte vierge -> carte remplie 358 + 0x34 (128x128)
-                            let map_id = ((hash2i(px as i32, pz as i32, 0x34_0001) & 0x7FFF) as i32).max(1);
+                            let map_id = ((hash2i(block_coord(px), block_coord(pz), 0x34_0001) & 0x7FFF) as i32).max(1);
                             let mut colors: Vec<u8> = Vec::with_capacity(128 * 128);
-                            let cx0 = (px.floor() as i32) - 64;
-                            let cz0 = (pz.floor() as i32) - 64;
+                            let cx0 = block_coord(px) - 64;
+                            let cz0 = block_coord(pz) - 64;
                             for mz in 0..128i32 {
                                 for mx in 0..128i32 {
                                     let h = overworld_height(cx0 + mx, cz0 + mz);
@@ -24538,7 +24563,7 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                                 let _peid = spawn_projectile(&world, 73, px, py + 1.6, pz, -yaw_r.sin() * pitch_r.cos() * 0.8, -pitch_r.sin() * 0.8 + 0.2, yaw_r.cos() * pitch_r.cos() * 0.8, pdim, eid);
                                 let mut ep = Vec::new();
                                 ep.extend_from_slice(&2002i32.to_be_bytes());
-                                ep.extend_from_slice(&encode_pos(px.floor() as i32, py.floor() as i32, pz.floor() as i32).to_be_bytes());
+                                ep.extend_from_slice(&encode_pos(block_coord(px), block_coord(py), block_coord(pz)).to_be_bytes());
                                 ep.extend_from_slice(&(dmgv as i32).to_be_bytes());
                                 ep.push(0);
                                 broadcast_dim(&world, pdim, -1, 0x28, &ep);
@@ -26731,8 +26756,8 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                         }
                     }
                     dead_handled = false;
-                    pcx = (px.floor() as i32).div_euclid(16);
-                    pcz = (pz.floor() as i32).div_euclid(16);
+                    pcx = chunk_coord(px);
+                    pcz = chunk_coord(pz);
                     send_dimension(&tx, &world, eid, pdim, px, py, pz, pyaw, ppitch, gamemode, &mut sent_chunks);
                     let _ = send_packet(&tx, true, 0x06, &health_payload(20.0, 20));
                     let e = plugin_snapshot(&world, "respawn", &name, 8, py as i64, 8, 0);
@@ -29355,8 +29380,8 @@ fn v19_try_start_falling(world: &World, dim: i32, x: i32, y: i32,
 // ---- atterrissage ----
 fn v19_land(world: &World, f: &FallEnt, land_y: i32) {
     // land_y = case ou le bloc se pose (dessus du support).
-    let bx = f.x.floor() as i32;
-    let bz = f.z.floor() as i32;
+    let bx = block_coord(f.x);
+    let bz = block_coord(f.z);
     let cell = block_at_dim(world, f.dim, bx, land_y, bz);
     let id = f.state >> 4;
     let mut state = f.state;
@@ -29446,8 +29471,8 @@ fn v19_falling_tick(world: &World) {
         let mut f = v19_fall_copy(f0);
         f.fall_time += 1;
         // Toile d'araignee / eau : freinage fort approx.
-        let here = block_at_dim(world, f.dim, f.x.floor() as i32,
-                                f.y.floor() as i32, f.z.floor() as i32);
+        let here = block_at_dim(world, f.dim, block_coord(f.x),
+                                block_coord(f.y), block_coord(f.z));
         let here_id = here >> 4;
         if here_id == 30 {
             f.vx *= 0.25; f.vy *= 0.05; f.vz *= 0.25;
@@ -29463,11 +29488,11 @@ fn v19_falling_tick(world: &World) {
             if v19_anvil_hurt(world, &f) { f.hurt_done = true; }
         }
         // Balayage vertical (vy terminal ~-1.96 : anti-tunnel).
-        let bx = f.x.floor() as i32;
-        let bz = f.z.floor() as i32;
+        let bx = block_coord(f.x);
+        let bz = block_coord(f.z);
         let mut land: Option<i32> = None;
-        let mut yy = prev_y.floor() as i32;
-        let y_end = f.y.floor() as i32;
+        let mut yy = block_coord(prev_y);
+        let y_end = block_coord(f.y);
         while yy >= y_end && yy > -64 {
             let cell = block_at_dim(world, f.dim, bx, yy, bz);
             let top = v19_support_top(cell);
@@ -29536,9 +29561,9 @@ fn v19_item_tick(world: &World, counter: u64) {
             dead.push((d.eid, d.dim, false, d.x, d.y, d.z));
             continue;
         }
-        let bx = d.x.floor() as i32;
-        let by = d.y.floor() as i32;
-        let bz = d.z.floor() as i32;
+        let bx = block_coord(d.x);
+        let by = block_coord(d.y);
+        let bz = block_coord(d.z);
         let here = block_at_dim(world, d.dim, bx, by, bz);
         let here_id = here >> 4;
         // Feu/lave/cactus : l'item brule (sante 5, 1/tick approx).
@@ -29573,12 +29598,12 @@ fn v19_item_tick(world: &World, counter: u64) {
             let nx = d.x + d.vx;
             let nz = d.z + d.vz;
             if v19_support_top(block_at_dim(world, d.dim,
-                    nx.floor() as i32, by, bz)) >= 1.0
+                    block_coord(nx), by, bz)) >= 1.0
                 && d.y < by as f64 + 1.0 {
                 d.vx = 0.0;
             } else { d.x = nx; }
             if v19_support_top(block_at_dim(world, d.dim,
-                    bx, by, nz.floor() as i32)) >= 1.0
+                    bx, by, block_coord(nz))) >= 1.0
                 && d.y < by as f64 + 1.0 {
                 d.vz = 0.0;
             } else { d.z = nz; }
@@ -29587,11 +29612,11 @@ fn v19_item_tick(world: &World, counter: u64) {
             // Sol : balayage des cases traversees (item 0.25 de haut).
             d.on_ground = false;
             if d.vy <= 0.0 {
-                let mut yy = prev_y.floor() as i32;
-                let y_end = d.y.floor() as i32;
+                let mut yy = block_coord(prev_y);
+                let y_end = block_coord(d.y);
                 while yy >= y_end && yy > -64 {
                     let cell = block_at_dim(world, d.dim,
-                        d.x.floor() as i32, yy, d.z.floor() as i32);
+                        block_coord(d.x), yy, block_coord(d.z));
                     let top = v19_support_top(cell);
                     if top > 0.0 && d.y <= yy as f64 + top {
                         d.y = yy as f64 + top;
@@ -30391,7 +30416,7 @@ fn v19_village_tick(world: &World, counter: u64) {
     }
     if counter % 200 == 0 {
         let (doors, center, _radius) = v19_valid_doors_near(
-            world, vdim, vx as i32, vy as i32, vz as i32, 64);
+            world, vdim, block_coord(vx), block_coord(vy), block_coord(vz), 64);
         let ndoors = doors.len() as i32;
         // Reproduction vanilla : 2 adultes volontaires, pop < 35% portes.
         if adults.len() >= 2 && ndoors > 0 && pop * 100 < ndoors * 35 {
@@ -30440,10 +30465,10 @@ fn v19_village_tick(world: &World, counter: u64) {
     // 1/7000 par tick. Le scan portes chaque tick serait trop cher :
     // tirage d'abord (hash deterministe), scan seulement si tire.
     if pop >= 10 && golems < (pop / 10) as usize {
-        let roll = hash2i(counter as i32, vx as i32, 0x601E) % 7000;
+        let roll = hash2i(counter as i32, block_coord(vx), 0x601E) % 7000;
         if roll == 0 {
             let (doors, center, _r) = v19_valid_doors_near(
-                world, vdim, vx as i32, vy as i32, vz as i32, 64);
+                world, vdim, block_coord(vx), block_coord(vy), block_coord(vz), 64);
             if doors.len() >= 21 {
                 // 10 tentatives dans 16x16x6 autour du centre.
                 let mut attempt: i32 = 0;
@@ -30674,8 +30699,8 @@ fn v20_find_existing_portal(world: &World, dim: i32,
                             tx: f64, ty: f64, tz: f64)
     -> Option<(i32, i32, i32, u16)>
 {
-    let cx = tx.floor() as i32;
-    let cz = tz.floor() as i32;
+    let cx = block_coord(tx);
+    let cz = block_coord(tz);
     let mut best: Option<(i32, i32, i32, u16)> = None;
     let mut best_d2: f64 = -1.0;
     {
@@ -30850,8 +30875,8 @@ fn v20_build_portal_frame(world: &World, dim: i32,
 fn v20_create_portal(world: &World, dim: i32,
                      tx: f64, ty: f64, tz: f64,
                      src_axis: i32) -> (f64, f64, f64) {
-    let cx = tx.floor() as i32;
-    let cz = tz.floor() as i32;
+    let cx = block_coord(tx);
+    let cz = block_coord(tz);
     let half = V20_PORTAL_CREATE + 4;
     let grid = v20_snapshot_region(world, dim, cx, cz, half);
     for pass in 0..2i32 {
@@ -30898,7 +30923,7 @@ fn v20_create_portal(world: &World, dim: i32,
         }
     }
     // Force : destination exacte, y contraint, plateforme.
-    let iy = (ty.floor() as i32).clamp(70, 118);
+    let iy = block_coord(ty).clamp(70, 118);
     let (ix, iz) = if src_axis == 0 { (cx - 1, cz) }
                    else { (cx, cz - 1) };
     v20_build_portal_frame(world, dim, ix, iy, iz, src_axis, true);
@@ -31807,8 +31832,8 @@ fn v20_chunk_nbt(world: &World, dim: i32, cx: i32, cz: i32) -> Vec<u8> {
         // (kind, x, y, z, hp, eid)
         let mut mobs: Vec<(i32, f64, f64, f64, i32, i32)> = Vec::new();
         for m in g.mobs.iter() {
-            if m.dim == dim && (m.x as i32).div_euclid(16) == cx
-                && (m.z as i32).div_euclid(16) == cz && m.hp > 0
+            if m.dim == dim && chunk_coord(m.x) == cx
+                && chunk_coord(m.z) == cz && m.hp > 0
                 && !v20_entity_id_name(m.kind).is_empty() {
                 mobs.push((m.kind, m.x, m.y, m.z, m.hp, m.eid));
             }
@@ -32212,14 +32237,14 @@ fn v20_anvil_export(world: &World, root: &str, now_ms: i64) -> String {
             }
             for m in g.mobs.iter() {
                 if m.dim == *dim {
-                    add(&mut chunks, (m.x as i32).div_euclid(16),
-                        (m.z as i32).div_euclid(16));
+                    add(&mut chunks, chunk_coord(m.x),
+                        chunk_coord(m.z));
                 }
             }
             for p in g.players.iter() {
                 if p.dim == *dim {
-                    add(&mut chunks, (p.x as i32).div_euclid(16),
-                        (p.z as i32).div_euclid(16));
+                    add(&mut chunks, chunk_coord(p.x),
+                        chunk_coord(p.z));
                 }
             }
         }
