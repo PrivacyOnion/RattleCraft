@@ -3634,29 +3634,44 @@ fn ent_mirror_sync_locked(g: &mut Shared, dim: i32, counter: u64)
     for e in entries.iter() {
         let (eid, kind, ex, ey, ez, ehp, estate, etimer, eage, elove) = *e;
         let mut y = ey;
+        let mut ow_ground: f64 = 0.0;
+        let is_ow_ground_mob = dim == 0 && estate != 4
+            && !ent_can_fly(kind as u8) && !ent_aquatic(kind as u8);
         if dim == 0 && estate != 4 {
             let ground = (overworld_height(block_coord(ex), block_coord(ez)) + 1) as f64;
+            ow_ground = ground;
             if ent_can_fly(kind as u8) {
                 if y < ground + 2.0 { y = ground + 2.0; }
             } else if ent_aquatic(kind as u8) {
                 // nage : y du store conserve
             } else {
                 y = ground;
-                y_fix.push((eid, y as f32));
             }
         }
         for m in g.mobs.iter_mut() {
             if m.eid == eid && m.dim == dim {
+                let mut my_y = y;
+                if is_ow_ground_mob {
+                    // RC-24: preserve cave mob Y underground instead of snapping to surface
+                    if m.y < ow_ground - 0.5 {
+                        my_y = m.y;
+                    }
+                    y_fix.push((eid, my_y as f32));
+                } else if (dim == -1 || dim == 1) && estate != 4 && !ent_can_fly(kind as u8) {
+                    // RC-24: preserve Nether/End spawn Y instead of snapping to fixed ground_y
+                    my_y = m.y;
+                    y_fix.push((eid, my_y as f32));
+                }
                 m.kind = kind;
                 m.x = ex;
-                m.y = y;
+                m.y = my_y;
                 m.z = ez;
                 m.hp = if estate == 4 { 0 } else { ehp };
                 m.age = eage;
                 m.love = elove;
                 m.fuse = if estate == 3 { etimer } else { 0 };
                 if counter % 2 == 0 && estate != 4 {
-                    moves.push((eid, ex, y, ez, dim));
+                    moves.push((eid, ex, my_y, ez, dim));
                 }
             }
         }
@@ -3716,6 +3731,10 @@ fn ent_tick_dim_locked(g: &mut Shared, dim: i32,
     for (eid, ex, ey, ez) in positions.iter() {
         envs.push((*eid, ent_env_bits(dim, *ex, *ey, *ez, &g.edits)));
     }
+    let dim_players: Vec<(f32, f32, f32)> = players.iter()
+        .filter(|p| p.3 == dim && p.4 != 3)
+        .map(|p| (p.0 as f32, p.1 as f32, p.2 as f32))
+        .collect();
     let (evs, new_next) = {
         let store = ent_store_mut(g, dim);
         for (eid, env) in envs.iter() {
@@ -3724,7 +3743,7 @@ fn ent_tick_dim_locked(g: &mut Shared, dim: i32,
         }
         store.next_eid = next_eid;
         store.tick(px as f32, py as f32, pz as f32, alive, creative,
-                   difficulty, ground_y, light, world_time);
+                   difficulty, ground_y, light, world_time, &dim_players);
         let evs = store.take_events();
         (evs, store.next_eid)
     };
@@ -9008,6 +9027,563 @@ fn v18_equipment_payload(eid: i32, slot: i16, item: i16) -> Vec<u8> {
     p
 }
 
+// ---------- RC-24: Vanilla 1.8.9 hostile mob spawning & despawning ----------
+const RC24_CHUNK_RADIUS: i32 = 8; // 17x17 = 289 chunks per isolated player -> cap 70
+const RC24_SPAWN_MIN_D2: f64 = 576.0; // 24.0^2
+const RC24_SPAWN_MAX_D2: f64 = 16384.0; // 128.0^2
+const RC24_DESPAWN_IMMEDIATE_D2: f64 = 16384.0; // 128.0^2
+const RC24_DESPAWN_RANDOM_D2: f64 = 1024.0; // 32.0^2
+
+fn rc24_is_spawn_monster(kind: i32) -> bool {
+    kind == 52 || kind == 57 || kind == 58 || ent_mob_category(kind as u8, 0) == 2
+}
+
+fn rc24_is_spawn_floor(id: u16) -> bool {
+    light_opacity(id) >= 15
+        && id != 7    // bedrock
+        && id != 10   // flowing lava
+        && id != 11   // still lava
+        && id != 52   // mob spawner
+        && id != 54   // chest
+        && id != 89   // glowstone (transparent in vanilla 1.8.9)
+}
+
+fn rc24_is_clear_space(id: u16) -> bool {
+    !is_solid_id(id)
+        && id != 8 && id != 9   // water
+        && id != 10 && id != 11 // lava
+}
+
+fn rc24_required_headroom(kind: i32) -> i32 {
+    if kind == 52 { 1 }       // spider
+    else if kind == 58 { 3 }  // enderman
+    else if kind == 56 { 4 }  // ghast
+    else { 2 }
+}
+
+fn rc24_block_at_locked(dim: i32, edits: &ChunkEdits,
+                        x: i32, y: i32, z: i32) -> u16 {
+    match edits.get(&(x, y, z)) {
+        Some(v) => *v,
+        None => generated_block_dim(dim, x, y, z),
+    }
+}
+
+fn rc24_fast_block_ow(edits: &ChunkEdits,
+                      x: i32, y: i32, z: i32, surf: i32) -> u16 {
+    if let Some(&v) = edits.get(&(x, y, z)) {
+        return v;
+    }
+    if y < 0 || y > 127 { return 0; }
+    if y > surf {
+        return if y <= 63 { 9 << 4 } else { 0 };
+    }
+    if y == 0 { return 7 << 4; }
+    if y < 5 {
+        let r = hash2i(x.wrapping_mul(7).wrapping_add(y), z.wrapping_mul(11), 31337) % 100;
+        if r < (100 - y * 22) as u64 { return 7 << 4; }
+    }
+    let carved = carve_block(x, y, z, surf);
+    if carved >= 0 { return carved as u16; }
+    1 << 4
+}
+
+fn rc24_block_at_fast(dim: i32, edits: &ChunkEdits,
+                      x: i32, y: i32, z: i32, surf: i32) -> u16 {
+    if dim == 0 {
+        rc24_fast_block_ow(edits, x, y, z, surf)
+    } else {
+        rc24_block_at_locked(dim, edits, x, y, z)
+    }
+}
+
+fn rc24_sky_darkening(time: i64, weather: i32) -> i32 {
+    let day_time = time.rem_euclid(24000) as i32;
+    let mut dark = if day_time <= 12000 {
+        0
+    } else if day_time <= 13000 {
+        (day_time - 12000) * 8 / 1000
+    } else if day_time <= 13500 {
+        8 + (day_time - 13000) * 3 / 500
+    } else if day_time <= 22500 {
+        11
+    } else {
+        (24000 - day_time) * 11 / 1500
+    };
+    if weather == 2 && dark < 10 {
+        dark = 10;
+    }
+    dark.clamp(0, 11)
+}
+
+fn rc24_has_los(dim: i32, edits: &ChunkEdits,
+                x0: i32, y0: i32, z0: i32, x1: i32, y1: i32, z1: i32) -> bool {
+    let dx = (x1 - x0).abs();
+    let dy = (y1 - y0).abs();
+    let dz = (z1 - z0).abs();
+    let steps = dx.max(dy).max(dz);
+    if steps <= 1 { return true; }
+    let mut s = 1;
+    while s < steps {
+        let t = (s as f32) / (steps as f32);
+        let mx = x0 + (((x1 - x0) as f32) * t).round() as i32;
+        let my = y0 + (((y1 - y0) as f32) * t).round() as i32;
+        let mz = z0 + (((z1 - z0) as f32) * t).round() as i32;
+        if (mx != x0 || my != y0 || mz != z0) && (mx != x1 || my != y1 || mz != z1) {
+            let st = if dim == 0 {
+                let s_m = overworld_height(mx, mz);
+                rc24_fast_block_ow(edits, mx, my, mz, s_m)
+            } else {
+                rc24_block_at_locked(dim, edits, mx, my, mz)
+            };
+            if light_opacity(st >> 4) >= 15 { return false; }
+        }
+        s += 1;
+    }
+    true
+}
+
+fn rc24_block_light_above_7(dim: i32, edits: &ChunkEdits,
+                            light_sources: &Vec<(i32, i32, i32, i32)>,
+                            x: i32, y: i32, z: i32, surf: i32) -> bool {
+    // Immediate neighbors catch natural lava/torch/fire/glowstone right next to spawn.
+    if y <= 12 || dim != 0 {
+        let offsets: [(i32, i32, i32); 7] = [
+            (0, 0, 0), (1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0), (0, 0, 1), (0, 0, -1)
+        ];
+        for (ox, oy, oz) in offsets.iter() {
+            let s_o = if dim == 0 && (*ox != 0 || *oz != 0) {
+                overworld_height(x + ox, z + oz)
+            } else {
+                surf
+            };
+            let st = rc24_block_at_fast(dim, edits, x + ox, y + oy, z + oz, s_o);
+            let em = light_emission(st >> 4) as i32;
+            let dist = ox.abs() + oy.abs() + oz.abs();
+            if em - dist > 7 { return true; }
+        }
+    }
+    // Check player-placed/edited light sources with occlusion.
+    for (lx, ly, lz, em) in light_sources.iter() {
+        let d = (x - *lx).abs() + (y - *ly).abs() + (z - *lz).abs();
+        if *em - d > 7 && rc24_has_los(dim, edits, x, y, z, *lx, *ly, *lz) {
+            return true;
+        }
+    }
+    false
+}
+
+fn rc24_sky_light_at(dim: i32, edits: &ChunkEdits,
+                     opaque_roof: &HashMap<(i32, i32), i32>,
+                     x: i32, y: i32, z: i32, surf: i32, sky_dark: i32) -> i32 {
+    if dim != 0 { return 0; }
+    if let Some(&ry) = opaque_roof.get(&(x, z)) {
+        if ry >= y { return 0; }
+    }
+    if y > surf {
+        return (15 - sky_dark).max(0);
+    }
+    let mut sky: i32 = 15;
+    let mut yy = y;
+    while yy <= surf {
+        let st = rc24_fast_block_ow(edits, x, yy, z, surf);
+        let op = light_opacity(st >> 4) as i32;
+        if op > 0 {
+            sky -= op;
+            if sky <= 0 { return 0; }
+        }
+        yy += 1;
+    }
+    (sky - sky_dark).max(0)
+}
+
+fn rc24_pick_monster_kind(dim: i32, rng: &mut u64) -> i32 {
+    if dim == -1 {
+        // Vanilla 1.8.9 Nether weights: Pigman 100, Ghast 50, Magma Cube 1
+        let r = v25_world_bridge::v25_rng_int(rng, 151);
+        if r < 100 { 57 }
+        else if r < 150 { 56 }
+        else { 62 }
+    } else if dim == 1 {
+        // Vanilla 1.8.9 End: Enderman 10
+        58
+    } else {
+        // Vanilla 1.8.9 Overworld weights: Spider 100, Zombie 100, Skeleton 100,
+        // Creeper 100, Enderman 10, Witch 5 (total 415)
+        let r = v25_world_bridge::v25_rng_int(rng, 415);
+        if r < 100 { 52 }
+        else if r < 200 { 54 }
+        else if r < 300 { 51 }
+        else if r < 400 { 50 }
+        else if r < 410 { 58 }
+        else { 66 }
+    }
+}
+
+fn rc24_space_and_floor_ok(dim: i32, edits: &ChunkEdits,
+                           x: i32, y: i32, z: i32, kind: i32, surf: i32) -> bool {
+    if y < 2 || y > 124 { return false; }
+    let floor_id = rc24_block_at_fast(dim, edits, x, y - 1, z, surf) >> 4;
+    if !rc24_is_spawn_floor(floor_id) { return false; }
+    let req_h = rc24_required_headroom(kind);
+    let mut dy = 0;
+    while dy < req_h {
+        if y + dy > 126 { return false; }
+        let id = rc24_block_at_fast(dim, edits, x, y + dy, z, surf) >> 4;
+        if !rc24_is_clear_space(id) { return false; }
+        dy += 1;
+    }
+    true
+}
+
+fn rc24_dist_ok(players: &Vec<(f64, f64, f64)>, sx: f64, sy: f64, sz: f64) -> bool {
+    let mut any_in_range = false;
+    for (px, py, pz) in players.iter() {
+        let dx = sx - *px;
+        let dy = sy - *py;
+        let dz = sz - *pz;
+        let d2 = dx * dx + dy * dy + dz * dz;
+        if d2 < RC24_SPAWN_MIN_D2 { return false; }
+        if d2 <= RC24_SPAWN_MAX_D2 { any_in_range = true; }
+    }
+    any_in_range
+}
+
+fn rc24_pick_candidate_y(dim: i32, edits: &ChunkEdits,
+                         opaque_roof: &HashMap<(i32, i32), i32>,
+                         bx: i32, bz: i32, sky_dark: i32, kind: i32,
+                         surf0: i32, rng: &mut u64) -> Option<i32> {
+    if dim == 0 {
+        let surf = surf0;
+        let roof = opaque_roof.get(&(bx, bz)).copied();
+        let can_surface_spawn = sky_dark >= 8 || match roof {
+            Some(ry) => ry >= surf + 1,
+            None => false,
+        };
+        if can_surface_spawn && (v25_world_bridge::v25_rng_int(rng, 2) == 0 || surf <= 10) {
+            let sy = surf + 1;
+            if rc24_space_and_floor_ok(0, edits, bx, sy, bz, kind, surf) {
+                return Some(sy);
+            }
+        }
+        // Check directly under any edited opaque roof (player-built darkrooms above or below ground).
+        if let Some(ry) = roof {
+            let mut off = 2;
+            while off <= 6 {
+                let cy = ry - off;
+                if cy >= 5 && rc24_space_and_floor_ok(0, edits, bx, cy, bz, kind, surf) {
+                    return Some(cy);
+                }
+                off += 1;
+            }
+        }
+        // Probe underground caves (6..surf).
+        if surf > 8 {
+            let span = surf - 6;
+            let mut tries = 0;
+            while tries < 6 {
+                let cy = 6 + v25_world_bridge::v25_rng_int(rng, span);
+                if rc24_space_and_floor_ok(0, edits, bx, cy, bz, kind, surf) {
+                    return Some(cy);
+                }
+                tries += 1;
+            }
+        }
+        // Fall back to surface at night if no cave hit.
+        if can_surface_spawn {
+            let sy = surf + 1;
+            if rc24_space_and_floor_ok(0, edits, bx, sy, bz, kind, surf) {
+                return Some(sy);
+            }
+        }
+        None
+    } else if dim == -1 {
+        // Try primary generated Nether floor first (when above lava sea level 31).
+        let n = fbm(bx as f32 / 34.0, bz as f32 / 34.0, 131, 3);
+        let floor_y = 28 + (n * 22.0) as i32;
+        if floor_y >= 31 && v25_world_bridge::v25_rng_int(rng, 4) != 0 {
+            let fy = floor_y + 1;
+            if rc24_space_and_floor_ok(-1, edits, bx, fy, bz, kind, 0) {
+                return Some(fy);
+            }
+        }
+        let mut tries = 0;
+        while tries < 4 {
+            let cy = 32 + v25_world_bridge::v25_rng_int(rng, 84);
+            if rc24_space_and_floor_ok(-1, edits, bx, cy, bz, kind, 0) {
+                return Some(cy);
+            }
+            tries += 1;
+        }
+        None
+    } else {
+        // End main island (matches generated_block_end radius ~90).
+        let d2 = (bx as i64).wrapping_mul(bx as i64).wrapping_add((bz as i64).wrapping_mul(bz as i64));
+        if d2 <= 8100 {
+            let h = 62 - ((d2 / 900) as i32).clamp(0, 14) + (fbm(bx as f32 / 26.0, bz as f32 / 26.0, 149, 2) * 4.0) as i32;
+            let ey = h + 1;
+            if rc24_space_and_floor_ok(1, edits, bx, ey, bz, kind, 0) {
+                return Some(ey);
+            }
+        }
+        None
+    }
+}
+
+fn rc24_despawn_hostiles(world: &World) {
+    let to_despawn: Vec<(i32, i32)> = {
+        let mut g = world.lock();
+        let difficulty = g.difficulty;
+        let mut p_ow: Vec<(f64, f64, f64)> = Vec::new();
+        let mut p_ne: Vec<(f64, f64, f64)> = Vec::new();
+        let mut p_en: Vec<(f64, f64, f64)> = Vec::new();
+        for p in g.players.iter() {
+            if p.gamemode == 3 { continue; }
+            if p.dim == -1 { p_ne.push((p.x, p.y, p.z)); }
+            else if p.dim == 1 { p_en.push((p.x, p.y, p.z)); }
+            else { p_ow.push((p.x, p.y, p.z)); }
+        }
+        let mut rng = g.world_rng;
+        let mut persistent_eids: HashSet<i32> = HashSet::new();
+        for d in [-1i32, 0, 1].iter() {
+            let store = ent_store_mut(&mut g, *d);
+            let mut i = 0usize;
+            while i < store.len() {
+                let fl = ent_get_i32(&store.flags, i);
+                if fl & 128 != 0 || fl & 1 != 0 {
+                    persistent_eids.insert(ent_get_i32(&store.eid, i));
+                }
+                i += 1;
+            }
+        }
+        let mut out: Vec<(i32, i32)> = Vec::new();
+        let mut dead_set: HashSet<i32> = HashSet::new();
+        for m in g.mobs.iter() {
+            if m.kind == 63 || m.kind == 64 || !rc24_is_spawn_monster(m.kind) {
+                continue;
+            }
+            if persistent_eids.contains(&m.eid) {
+                continue;
+            }
+            if difficulty <= 0 {
+                out.push((m.eid, m.dim));
+                dead_set.insert(m.eid);
+                continue;
+            }
+            let plist = if m.dim == -1 { &p_ne } else if m.dim == 1 { &p_en } else { &p_ow };
+            if plist.is_empty() {
+                continue;
+            }
+            let mut min_d2: f64 = 1.0e30;
+            for (px, py, pz) in plist.iter() {
+                let dx = m.x - *px;
+                let dy = m.y - *py;
+                let dz = m.z - *pz;
+                let d2 = dx * dx + dy * dy + dz * dz;
+                if d2 < min_d2 { min_d2 = d2; }
+            }
+            if min_d2 > RC24_DESPAWN_IMMEDIATE_D2 {
+                out.push((m.eid, m.dim));
+                dead_set.insert(m.eid);
+            } else if min_d2 > RC24_DESPAWN_RANDOM_D2 && m.age > 600
+                && v25_world_bridge::v25_rng_int(&mut rng, 800) == 0 {
+                out.push((m.eid, m.dim));
+                dead_set.insert(m.eid);
+            }
+        }
+        g.world_rng = rng;
+        if !dead_set.is_empty() {
+            g.mobs.retain(|m| !dead_set.contains(&m.eid));
+            let mut touched_dims: [bool; 3] = [false, false, false];
+            for (_, d) in out.iter() {
+                if *d == -1 { touched_dims[0] = true; }
+                else if *d == 1 { touched_dims[2] = true; }
+                else { touched_dims[1] = true; }
+            }
+            for (idx_d, d) in [-1i32, 0, 1].iter().enumerate() {
+                if !touched_dims[idx_d] { continue; }
+                let store = ent_store_mut(&mut g, *d);
+                let mut i = 0usize;
+                while i < store.len() {
+                    let eid = ent_get_i32(&store.eid, i);
+                    if dead_set.contains(&eid) {
+                        ent_set_u8(&mut store.state, i, 4);
+                    }
+                    i += 1;
+                }
+                store.compact();
+            }
+        }
+        out
+    };
+    for (eid, dim) in to_despawn.iter() {
+        broadcast_dim(world, *dim, -1, 0x13, &destroy_payload(*eid));
+    }
+}
+
+fn rc24_hostile_spawn_tick(world: &World, _counter: u64) {
+    let to_spawn: Vec<(i32, f64, f64, f64, i32)> = {
+        let mut g = world.lock();
+        if !g.spawn_monsters || g.difficulty <= 0 {
+            return;
+        }
+        let do_mob_spawning = match g.gamerules.get("doMobSpawning") {
+            Some(v) => v == "true",
+            None => true,
+        };
+        if !do_mob_spawning {
+            return;
+        }
+        let sky_dark = rc24_sky_darkening(g.time, g.weather);
+        let mut p_ow: Vec<(f64, f64, f64)> = Vec::new();
+        let mut p_ne: Vec<(f64, f64, f64)> = Vec::new();
+        let mut p_en: Vec<(f64, f64, f64)> = Vec::new();
+        for p in g.players.iter() {
+            if p.gamemode == 3 { continue; }
+            if p.dim == -1 { p_ne.push((p.x, p.y, p.z)); }
+            else if p.dim == 1 { p_en.push((p.x, p.y, p.z)); }
+            else { p_ow.push((p.x, p.y, p.z)); }
+        }
+        let mut h_counts: [i32; 3] = [0, 0, 0];
+        for m in g.mobs.iter() {
+            if rc24_is_spawn_monster(m.kind) {
+                if m.dim == -1 { h_counts[0] += 1; }
+                else if m.dim == 1 { h_counts[2] += 1; }
+                else { h_counts[1] += 1; }
+            }
+        }
+        let mut rng = g.world_rng;
+        let mut spawns: Vec<(i32, f64, f64, f64, i32)> = Vec::new();
+        for (dim_idx, dim) in [0i32, -1, 1].iter().enumerate() {
+            let dim = *dim;
+            let plist = if dim == -1 { &p_ne } else if dim == 1 { &p_en } else { &p_ow };
+            if plist.is_empty() { continue; }
+            let mut eligible_set: HashSet<(i32, i32)> = HashSet::new();
+            for (px, _py, pz) in plist.iter() {
+                let pcx = chunk_coord(*px);
+                let pcz = chunk_coord(*pz);
+                let mut dx = -RC24_CHUNK_RADIUS;
+                while dx <= RC24_CHUNK_RADIUS {
+                    let mut dz = -RC24_CHUNK_RADIUS;
+                    while dz <= RC24_CHUNK_RADIUS {
+                        eligible_set.insert((pcx + dx, pcz + dz));
+                        dz += 1;
+                    }
+                    dx += 1;
+                }
+            }
+            let eligible_len = eligible_set.len();
+            if eligible_len == 0 { continue; }
+            let cap = (70 * (eligible_len as i32)) / 289;
+            let h_slot = if dim == -1 { 0 } else if dim == 1 { 2 } else { 1 };
+            let mut hostiles = h_counts[h_slot];
+            if hostiles >= cap { continue; }
+            let eligible_chunks: Vec<(i32, i32)> = eligible_set.into_iter().collect();
+            let edits = edits_ref(&g, dim);
+            let mut light_sources: Vec<(i32, i32, i32, i32)> = Vec::new();
+            let mut opaque_roof: HashMap<(i32, i32), i32> = HashMap::new();
+            // RC-42: only edits that can influence a spawn matter. A pack can walk
+            // 15 blocks out of its chunk and light reaches 14 more, so 2 chunks of margin.
+            let mut scan_set: HashSet<(i32, i32)> = HashSet::new();
+            if !edits.is_empty() {
+                let r = RC24_CHUNK_RADIUS + 2;
+                for (px, _py, pz) in plist.iter() {
+                    let pcx = chunk_coord(*px);
+                    let pcz = chunk_coord(*pz);
+                    for dx in -r..=r {
+                        for dz in -r..=r {
+                            scan_set.insert((pcx + dx, pcz + dz));
+                        }
+                    }
+                }
+            }
+            for (scx, scz) in scan_set.iter() {
+                let bucket = match edits.chunk(*scx, *scz) {
+                    Some(b) => b,
+                    None => continue,
+                };
+                for (pos, state) in bucket.iter() {
+                    let id = *state >> 4;
+                    let em = light_emission(id) as i32;
+                    if em > 0 {
+                        light_sources.push((pos.0, pos.1, pos.2, em));
+                    }
+                    if dim == 0 && light_opacity(id) >= 15 {
+                        let col = (pos.0, pos.2);
+                        match opaque_roof.get(&col) {
+                            Some(&prev) => {
+                                if pos.1 > prev { opaque_roof.insert(col, pos.1); }
+                            }
+                            None => { opaque_roof.insert(col, pos.1); }
+                        }
+                    }
+                }
+            }
+            let _ = dim_idx;
+            let attempts: usize = if eligible_len < 12 { eligible_len } else { 12 };
+            let mut att = 0usize;
+            while att < attempts && hostiles < cap {
+                att += 1;
+                let ci = v25_world_bridge::v25_rng_int(&mut rng, eligible_len as i32) as usize;
+                let (cx, cz) = match eligible_chunks.get(ci) {
+                    Some(&v) => v,
+                    None => continue,
+                };
+                let bx0 = cx * 16 + v25_world_bridge::v25_rng_int(&mut rng, 16);
+                let bz0 = cz * 16 + v25_world_bridge::v25_rng_int(&mut rng, 16);
+                let kind = rc24_pick_monster_kind(dim, &mut rng);
+                let surf0 = if dim == 0 { overworld_height(bx0, bz0) } else { 0 };
+                let by0 = match rc24_pick_candidate_y(dim, edits, &opaque_roof, bx0, bz0, sky_dark, kind, surf0, &mut rng) {
+                    Some(v) => v,
+                    None => continue,
+                };
+                let pack_size = if kind == 56 { 1 } else { 1 + v25_world_bridge::v25_rng_int(&mut rng, 4) };
+                let mut mx = bx0;
+                let mut mz = bz0;
+                let on_surface = dim == 0 && by0 == surf0 + 1;
+                let mut m_idx = 0;
+                while m_idx < pack_size && hostiles < cap {
+                    if m_idx > 0 {
+                        mx += v25_world_bridge::v25_rng_int(&mut rng, 11) - 5;
+                        mz += v25_world_bridge::v25_rng_int(&mut rng, 11) - 5;
+                    }
+                    let surf_m = if dim == 0 {
+                        if m_idx == 0 { surf0 } else { overworld_height(mx, mz) }
+                    } else {
+                        0
+                    };
+                    let my = if on_surface { surf_m + 1 } else { by0 };
+                    let sx = (mx as f64) + 0.5;
+                    let sy = my as f64;
+                    let sz = (mz as f64) + 0.5;
+                    if rc24_dist_ok(plist, sx, sy, sz)
+                        && rc24_space_and_floor_ok(dim, edits, mx, my, mz, kind, surf_m)
+                    {
+                        let light_ok = if dim == -1 {
+                            true // Vanilla 1.8.9: Pigman, Ghast, Magma Cube ignore light level
+                        } else if dim == 1 {
+                            !rc24_block_light_above_7(1, edits, &light_sources, mx, my, mz, 0)
+                        } else {
+                            rc24_sky_light_at(0, edits, &opaque_roof, mx, my, mz, surf_m, sky_dark) <= 7
+                                && !rc24_block_light_above_7(0, edits, &light_sources, mx, my, mz, surf_m)
+                        };
+                        if light_ok {
+                            spawns.push((kind, sx, sy, sz, dim));
+                            hostiles += 1;
+                        }
+                    }
+                    m_idx += 1;
+                }
+            }
+        }
+        g.world_rng = rng;
+        spawns
+    };
+    for (kind, sx, sy, sz, dim) in to_spawn.iter() {
+        spawn_mob(world, *kind, *sx, *sy, *sz, *dim);
+    }
+}
+
 fn world_tick(world: World, queue: LogQueue) {
     let mut counter: u64 = 0;
     loop {
@@ -9405,6 +9981,8 @@ fn world_tick(world: World, queue: LogQueue) {
                     };
                     if mob.kind == 56 || mob.kind == 61 {
                         mob.y += ((counter as f64 * 0.05 + mob.eid as f64).sin()) * 0.02;
+                    } else if mob.dim == 0 && mob.y < ground - 0.5 {
+                        // RC-24: keep cave mobs underground during shadow AI ticks
                     } else {
                         mob.y = ground;
                     }
@@ -9585,45 +10163,19 @@ fn world_tick(world: World, queue: LogQueue) {
                 }
             }
         }
-        // Temps + meteo + spawn nocturne + four + autosave
+        // RC-24: despawn & vanilla hostile spawning every tick across all players & dimensions
+        rc24_despawn_hostiles(&world);
+        rc24_hostile_spawn_tick(&world, counter);
+        // Temps + meteo + autosave
         if counter % 20 == 0 {
-            let (time, weather, dirty, autosave_on, player_pos, spawn_monsters) = {
+            let (time, weather, dirty, autosave_on) = {
                 let g = world.lock();
-                let pos = match g.players.get(0) {
-                    Some(p) => Some((p.x, p.y, p.z, p.dim)),
-                    None => None,
-                };
-                (g.time, g.weather, g.dirty, g.autosave_on, pos, g.spawn_monsters)
+                (g.time, g.weather, g.dirty, g.autosave_on)
             };
             let mut payload = Vec::new();
             payload.extend_from_slice(&time.to_be_bytes());
             payload.extend_from_slice(&(time % 24000).to_be_bytes());
             broadcast(&world, -1, 0x03, &payload);
-            let day_time = time % 24000;
-            if day_time > 13000 && day_time < 23000 {
-                if let Some((px, py, pz, pdim)) = player_pos {
-                    if pdim == 0 && spawn_monsters && gamerule_bool(&world, "doMobSpawning", true) && hash2i(counter as i32, 7, 811) % 6 == 0 {
-                        let kinds: [i32; 4] = [54, 51, 52, 50];
-                        let kind = match kinds.get((counter % 4) as usize) { Some(v) => *v, None => 54 };
-                        // v13: cap hostile vanilla 70/joueur + conditions
-                        // de spawn w19 (lumiere nuit <= 7 ici).
-                        let (hostiles, nplayers) = {
-                            let g = world.lock();
-                            let h = g.mobs.iter()
-                                .filter(|m| m.dim == 0
-                                    && ent_mob_category(m.kind as u8, 0) == 2)
-                                .count() as i32;
-                            (h, g.players.len() as i32)
-                        };
-                        if hostiles < ent_mob_cap(2, nplayers)
-                            && ent_spawn_conditions(kind as u8, 4, false,
-                                                    false, 0) {
-                            spawn_mob(&world, kind, px + 18.0, py,
-                                      pz + 12.0, 0);
-                        }
-                    }
-                }
-            }
             let _ = weather;
             if counter % 200 == 0 && dirty && autosave_on {
                 if save_state(&world) {
@@ -17176,7 +17728,8 @@ impl EntStore {
     // sol approx ; light niveau lumiere au joueur ; world_time 0..24000.
     fn tick(&mut self, px: f32, py: f32, pz: f32, player_alive: bool,
             player_creative: bool, difficulty: i32, ground_y: f32,
-            light: i32, world_time: i32) {
+            light: i32, world_time: i32,
+            dim_players: &Vec<(f32, f32, f32)>) {
         self.tick_count += 1;
         let is_day = world_time >= 0 && world_time < 12000;
         // Pre-scan : premier zombie / hostile / creeper (cibles golems etc.)
@@ -17242,16 +17795,31 @@ impl EntStore {
                 ent_set_i32(&mut self.cooldown, i, c);
             }
 
-            // Despawn vanilla : hostiles/neutres >128, aleatoire >32 age>600 ;
-            // passifs/villageois/golems/apprivoises/nommes persistent.
+            // Despawn vanilla : hostiles geres par rc24_despawn_hostiles
+            // (multi-joueurs 3D + paisible) ; autres non-persistants utilisent
+            // la distance 3D min vers tous les joueurs de la dimension.
+            let is_rc24_monster = rc24_is_spawn_monster(kind as i32);
+            let mut despawn_dist = dist;
+            if !dim_players.is_empty() {
+                let my = ent_get_f32(&self.y, i);
+                let mut min_d2: f32 = 1.0e30;
+                for (opx, opy, opz) in dim_players.iter() {
+                    let odx = *opx - mx;
+                    let ody = *opy - my;
+                    let odz = *opz - mz;
+                    let d2 = odx * odx + ody * ody + odz * odz;
+                    if d2 < min_d2 { min_d2 = d2; }
+                }
+                despawn_dist = min_d2.sqrt();
+            }
             let persistent = flags & 128 != 0 || flags & 1 != 0
                 || cat == 0 || cat == 4 || kind == 120 || kind == 63 || kind == 64;
-            if !persistent && dist > 128.0 {
+            if !is_rc24_monster && !persistent && despawn_dist > 128.0 {
                 ent_set_u8(&mut self.state, i, 4);
                 self.events.push((5, id, 0, 0));
                 i += 1; continue;
             }
-            if !persistent && dist > 32.0 && age > 600
+            if !is_rc24_monster && !persistent && despawn_dist > 32.0 && age > 600
                 && ent_rng_chance_pm(&mut self.rng, 1) {
                 // 1/800 par tick approx 1,25 pour-mille -> 1 ici
                 ent_set_u8(&mut self.state, i, 4);
@@ -17264,8 +17832,8 @@ impl EntStore {
                 self.events.push((5, id, 0, 0));
                 i += 1; continue;
             }
-            // Paisible : hostiles despawn (sauf boss/slime? vanilla tous)
-            if difficulty <= 0 && cat == 2 {
+            // Paisible : hostiles despawn (sauf boss)
+            if !is_rc24_monster && difficulty <= 0 && cat == 2 {
                 ent_set_u8(&mut self.state, i, 4);
                 self.events.push((5, id, 0, 0));
                 i += 1; continue;
