@@ -482,9 +482,12 @@ def main():
 
         def verify_give_item(item_id, meta=0, name_check=None):
             creative_set(c, 36, item_id, 1, meta)
-            _, slots = get_inv(c)
-            if len(slots) > 36 and slots[36][0] == item_id and slots[36][2] == meta:
-                return True, f"slot36={slots[36][:3]}"
+            # Une fenetre encore en route peut arriver d'abord : on relit.
+            for _ in range(4):
+                _, slots = get_inv(c)
+                if len(slots) > 36 and slots[36][0] == item_id and slots[36][2] == meta:
+                    return True, f"slot36={slots[36][:3]}"
+                time.sleep(0.2)
             return False, f"slot36={slots[36][:3] if len(slots) > 36 else None}"
 
         record(C7, "Items de loot mob simplifiés (os, ficelle, poudre à canon, plume, laine, chair putréfiée, bâton de blaze, pépite d'or)",
@@ -549,6 +552,7 @@ def main():
             mark = c.snapshot()
             use_item(c, 395, 1, 0)
             p34 = wait_packet(c, mark, 0x34, 1.5)
+            wait_packet(c, mark, 0x30, 1.5)     # la carte remplie arrive apres
             return p34 is not None and len(p34) >= 16384, f"map_0x34_len={len(p34) if p34 else 0}"
 
         record(C7, "Briquet, boussole, horloge, carte, laisse, selle, étiquette", c7_special_items_map_0x34)

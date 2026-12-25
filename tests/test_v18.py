@@ -39,6 +39,8 @@ def main():
 
     # Spawner: poser 52 pres du joueur, attendre spawn
     a.send_chat("/kill @e"); time.sleep(0.5)
+    # @e comprend le joueur : comme le client vanilla, il reapparait.
+    a.conn.send_packet(0x16, b"\x00"); time.sleep(0.5)
     a.send_chat(f"/setblock {bx} {by+1} {bz+4} 52")
     a.send_position(bx + 0.5, by + 1.0, bz + 0.5)
     mark = a.snapshot(); time.sleep(3.0)
@@ -83,6 +85,9 @@ def main():
     t.step("wagonnet coffre spawn objet", len(objs) >= 1, f"{len(objs)}")
 
     # Tripwire: fil 132, marcher dessus -> click son
+    # En vanilla le clic vient des crochets : un fil seul reste muet.
+    a.send_chat(f"/setblock {bx-1} {by+1} {bz+6} 131 3")
+    a.send_chat(f"/setblock {bx+1} {by+1} {bz+6} 131 1")
     a.send_chat(f"/setblock {bx} {by+1} {bz+6} 132"); time.sleep(0.3)
     a.send_position(bx + 0.5, by + 1.0, bz + 6.5)
     mark = a.snapshot(); time.sleep(1.2)

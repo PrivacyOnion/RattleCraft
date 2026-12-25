@@ -2889,14 +2889,20 @@ pub fn block_action_0x24(x: i32, y: i32, z: i32, b1: u8, b2: u8, block_id: u16) 
 pub fn daylight_sensor_power(
     world_time: i64, sky_light: u8, rain_strength: f32, thunder_strength: f32, inverted: bool,
 ) -> u8 {
+    // Vanilla 1.8.9 : angle celeste, obscurite du ciel, puis attenuation.
     let tod = ((world_time % 24000) + 24000) % 24000;
-    let mut angle = (((tod as f32) / 24000.0) - 0.25) * 6.2831853;
-    let adj = (angle.cos() * 0.2).clamp(-0.2, 0.2);
-    angle += adj;
-    let mut light = (sky_light as f32) - rain_strength * 3.0 - thunder_strength * 3.0;
-    if light < 0.0 { light = 0.0; }
-    let mut out = (light * angle.cos()).round() as i32;
-    out = v24_clamp_i32(out, 0, 15);
+    let mut turn = (tod as f32) / 24000.0 - 0.25;
+    if turn < 0.0 { turn += 1.0; }
+    let eased = 1.0 - ((turn * 3.14159265).cos() + 1.0) / 2.0;
+    turn += (eased - turn) / 3.0;
+    let mut bright = 1.0 - (1.0 - ((turn * 6.2831853).cos() * 2.0 + 0.5)).clamp(0.0, 1.0);
+    bright *= 1.0 - rain_strength * 5.0 / 16.0;
+    bright *= 1.0 - thunder_strength * 5.0 / 16.0;
+    let dimmed = ((1.0 - bright) * 11.0) as i32;
+    let mut angle = turn * 6.2831853;
+    let target = if angle < 3.14159265 { 0.0 } else { 6.2831853 };
+    angle += (target - angle) * 0.2;
+    let out = v24_clamp_i32((((sky_light as i32 - dimmed) as f32) * angle.cos()).round() as i32, 0, 15);
     if inverted { (15 - out) as u8 } else { out as u8 }
 }
 

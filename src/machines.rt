@@ -166,6 +166,36 @@ fn push_into(g: &mut Shared, dim: i32, at: (i32, i32, i32), id: u16, down: bool,
         _ => false,
     }
 }
+// Dropper, et distributeur pour les objets sans usage : la pile garde sa
+// durabilite et ses enchantements. Le dropper remplit le conteneur vise.
+pub fn eject(world: &World, dim: i32, at: (i32, i32, i32), slot: usize, face: u8) {
+    let d: (i32, i32, i32) = match face { 0 => (0, -1, 0), 1 => (0, 1, 0), 2 => (0, 0, -1), 3 => (0, 0, 1), 4 => (-1, 0, 0), _ => (1, 0, 0) };
+    let to = (at.0 + d.0, at.1 + d.1, at.2 + d.2);
+    let id = block_at_dim(world, dim, at.0, at.1, at.2) >> 4;
+    let to_id = block_at_dim(world, dim, to.0, to.1, to.2) >> 4;
+    let item = {
+        let mut g = world.lock();
+        let key = (at.0, at.1, at.2, dim);
+        let item = match g.chests.get(&key) { Some(s) => get(s, slot), None => EMPTY };
+        if item.0 <= 0 || item.1 == 0 { return; }
+        let container = is_store(to_id) || matches!(to_id, 61 | 62 | 117);
+        if id == 158 && container {
+            // Plein : l'objet reste dans le dropper.
+            if push_into(&mut g, dim, to, to_id, d.1 == -1, (item.0, 1, item.2, item.3)) {
+                if let Some(s) = g.chests.get_mut(&key) { if let Some(s) = s.get_mut(slot) { take_one(s); } }
+                touch(&mut g);
+            }
+            return;
+        }
+        if let Some(s) = g.chests.get_mut(&key) { if let Some(s) = s.get_mut(slot) { take_one(s); } }
+        touch(&mut g);
+        item
+    };
+    spawn_drop_stack(world, item.0, item.2, 1, item.3,
+        to.0 as f64 + 0.5, to.1 as f64 + 0.3, to.2 as f64 + 0.5, dim, 10,
+        d.0 as f64 * 0.15, 0.2 + d.1 as f64 * 0.2, d.2 as f64 * 0.15);
+}
+
 // Un hopper vise par un coffre double prend aussi l'autre moitie.
 fn halves(world: &World, dim: i32, p: (i32, i32, i32), id: u16) -> Vec<(i32, i32, i32)> {
     let mut v = vec![p];
@@ -240,7 +270,8 @@ pub fn hopper_tick(world: &World) {
             }
         }
         if moved { touch(&mut g); }
-        else if sources.is_empty() { drop(g); v19_hopper_suck(world, *x, *y, *z, *dim); }
+        // Vanilla pousse et aspire dans le meme cycle.
+        if sources.is_empty() { drop(g); v19_hopper_suck(world, *x, *y, *z, *dim); }
     }
 }
 

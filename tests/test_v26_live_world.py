@@ -1366,13 +1366,13 @@ def run_all():
         record(5, "Bouton (pierre/bois, durées)",
                (a.blocks.get((rx + 6, by, rz), 0) & 8) != 0,
                f"btn_state={a.blocks.get((rx + 6, by, rz))}")
-        # Pressure plate (stone 70 -> bit 8 powered on right-click/activation)
+        # Pressure plate: standing on it presses it (meta 1), as in 1.8.9
         a.chat(f"/setblock {rx + 8} {by} {rz} 70 0")
         time.sleep(0.2)
-        a.place(rx + 8, by, rz, 1, -1)
-        time.sleep(0.3)
+        a.chat(f"/tp V26Alice {rx + 8.5} {by} {rz + 0.5}")
+        time.sleep(0.6)
         record(5, "Plaque de pression (pierre/bois, pondérée or/fer)",
-               (a.blocks.get((rx + 8, by, rz), 0) & 8) != 0,
+               a.blocks.get((rx + 8, by, rz), 0) == (70 << 4 | 1),
                f"plate_state={a.blocks.get((rx + 8, by, rz))}")
         # Tripwire
         a.chat(f"/setblock {rx + 10} {by} {rz} 131 3")

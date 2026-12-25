@@ -266,6 +266,20 @@ pub fn place_sound(id: u16) -> (&'static str, u8) {
     }
 }
 
+// Bruit de pas sur un bloc (joue aux autres joueurs).
+pub fn step_sound(id: u16) -> &'static str {
+    match info(id).sound {
+        1 | 8 => "step.wood",
+        2 => "step.gravel",
+        3 => "step.grass",
+        4 => "step.cloth",
+        5 => "step.sand",
+        6 => "step.snow",
+        11 => "mob.slime.small",
+        _ => "step.stone",
+    }
+}
+
 // ---------------------------------------------------------------- support
 // Cube plein : on peut y accrocher une torche, un levier, de la poudre.
 pub fn full_cube(id: u16) -> bool {
@@ -436,6 +450,7 @@ pub fn placed_state(item: i16, meta: i16, face: u8, cursor_y: f32, at: (i32, i32
         155 => if dmg >= 2 { match face { 4 | 5 => 3, 2 | 3 => 4, _ => 2 } } else { dmg },
         50 | 75 | 76 => match face { 5 => 1, 4 => 2, 3 => 3, 2 => 4, 1 => 5, _ => return None },
         77 | 143 => match face { 5 => 1, 4 => 2, 3 => 3, 2 => 4, 1 => 5, _ => 0 },
+        131 => match face { 2 => 2, 3 => 0, 4 => 1, 5 => 3, _ => return None },
         69 => match face { 5 => 1, 4 => 2, 3 => 3, 2 => 4, 1 => if q & 1 == 0 { 5 } else { 6 },
                            _ => if q & 1 == 0 { 7 } else { 0 } },
         65 => { if face < 2 { return None; } face as u16 }

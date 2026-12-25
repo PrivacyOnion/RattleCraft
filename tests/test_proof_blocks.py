@@ -177,7 +177,10 @@ def hardness():
             before = {e["eid"] for e in a.items()}
             check(timed(a, SPOT, secs + 0.05), f"block {sid} with {tool} still there after {secs}s")
             time.sleep(.2)
-            new = [e["meta"].get(10, EMPTY)[0] for e in a.items() if e["eid"] not in before]
+            fresh = lambda: [e["meta"].get(10, EMPTY)[0] for e in a.items() if e["eid"] not in before]
+            if drop is not None:            # sous charge, le drop peut tarder
+                a.wait_until(lambda c: drop in fresh() or a.count(drop) > 0, 2.0)
+            new = fresh()
             if drop is None: check(not new, f"block {sid} with {tool} drops {new}")
             else: check(drop in new or a.count(drop) > 0, f"block {sid} with {tool} drops {new}, expected {drop}")
         # Bedrock never breaks; tools wear; efficiency is faster.
@@ -271,7 +274,7 @@ def banners():
     return "base colour and patterns shown, kept when broken or when the wall goes"
 
 
-@proof("Sons de blocs (casser, poser, marcher)")
+@proof("Sons de blocs (casser/poser/marcher)")
 def block_sounds():
     cases = [(1, "dig.stone", 50), (5, "dig.wood", 50), (3, "dig.gravel", 50), (2, "dig.grass", 50), (35, "dig.cloth", 50),
              (12, "dig.sand", 50), (80, "dig.snow", 50), (20, "dig.stone", 50), (42, "dig.stone", 75), (145, "random.anvil_land", 50)]
@@ -287,7 +290,16 @@ def block_sounds():
             seen = [e for e in b.level_effects[m:] if e[0] == 2001]
             check(seen and seen[0][1:4] == SPOT and seen[0][4] & 0xFFF == sid, f"breaking {sid}: {seen}")
             check(not [e for e in a.level_effects[n:] if e[0] == 2001], "the breaker hears their own break twice")
-    return f"{len(cases)} materials: place sound and pitch for everyone, break effect 2001 for the others"
+        a.cmd("/gamemode 0"); a.tp(8.5, Y, 4.5)
+        for sid, sound in ((1, "step.stone"), (5, "step.wood"), (35, "step.cloth")):
+            a.cmd("/gamemode 1"); a.fill((8, FLOOR, 2), (14, FLOOR, 6), sid); a.cmd("/gamemode 0"); a.tp(8.5, Y, 4.5)
+            t = time.monotonic(); a.walk(13.5, 4.5); time.sleep(.2)
+            steps = [s for s in b.sound_log if s[0] >= t and s[1].startswith("step.")]
+            check(len(steps) in (2, 3, 4) and {s[1] for s in steps} == {sound}, f"walking 5 blocks of {sid}: {[s[1] for s in steps]}")
+            check(not [s for s in a.sound_log if s[0] >= t and s[1].startswith("step.")], "the walker is sent their own steps")
+        a.action(0); t = time.monotonic(); a.walk(8.5, 4.5); time.sleep(.2)
+        check(not [s for s in b.sound_log if s[0] >= t and s[1].startswith("step.")], "sneaking is not silent")
+    return f"{len(cases)} materials: place sound and pitch for everyone, break effect 2001 and footsteps for the others"
 
 
 @proof("Armes (épées, arc + flèches)")

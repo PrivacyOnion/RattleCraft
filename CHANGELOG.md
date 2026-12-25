@@ -11,9 +11,22 @@ called AURA-Rattle, are in [docs/history](docs/history/CHANGELOG-aura-v2-v26.md)
   and the save file is `rattlecraft-state.txt`. An old `aura-rattle-state.txt` is loaded
   when no new file exists, and is never changed (RC-06).
 - **Source folders.** `src/v24_*.rt` is now `src/rules/`, `src/v25_*_bridge.rt` is now `src/bridge/`.
-- **The scoreboard is 178 of 329.** An audit of every green line took it from 294 to 177 (RC-11),
-  and water flow then earned its line back (RC-19).
+- **The scoreboard is 239 of 329.** An audit of every green line took it from 294 to 177 (RC-11).
+  Lines then earn their place back with a proof that plays the game: `tests/test_proof_*.py`.
 - **No operators on a new server.** Use `--op NAME`, `ops.txt` or the console (RC-30).
+
+### Closer to vanilla
+
+- Crafting, furnaces, brewing and the beacon follow the 1.8.9 recipes and timings.
+- Hunger, damage, armour, saving and restart behave as in the game.
+- Block hardness, tools, drops, XP, placement direction and support.
+- Fluid currents move items and mobs; fire spreads, burns out and obeys `doFireTick`;
+  TNT is a visible entity and chains; ice and snow melt from block light only.
+- Repeaters, comparators and redstone torches point the vanilla way.
+- Leads, saddles, name tags, soul sand, cobwebs, footstep sounds, giant trees.
+- Pressure plates and tripwire react to what stands on them; droppers fill containers;
+  the daylight sensor follows the sun and can be inverted; command blocks can be edited
+  from the vanilla screen.
 
 ### Added
 

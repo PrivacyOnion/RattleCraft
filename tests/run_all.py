@@ -335,6 +335,12 @@ SUITES: Tuple[SuiteSpec, ...] = (
         notes="proofs of FEATURES.md section 4 (excluded by --fast)",
     ),
     SuiteSpec(
+        name="test_proof_redstone.py",
+        file="test_proof_redstone.py",
+        kind="self_managed",
+        notes="proofs of FEATURES.md section 5 (excluded by --fast)",
+    ),
+    SuiteSpec(
         name="test_v26_live_world.py",
         file="test_v26_live_world.py",
         kind="self_managed",
@@ -451,6 +457,10 @@ def _tail(text: str, max_lines: int = 30, max_chars: int = 2000) -> str:
     joined = "\n".join(lines[-max_lines:])
     if len(joined) > max_chars:
         joined = joined[-max_chars:]
+    # Keep every failure, even those printed long before the end.
+    lost = [l[:300] for l in lines if "[FAIL]" in l and l[:300] not in joined]
+    if lost:
+        joined = "\n".join(lost[:20]) + "\n...\n" + joined
     return joined
 
 

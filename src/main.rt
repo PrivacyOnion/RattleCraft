@@ -1688,6 +1688,10 @@ struct Shared {
     leashes: HashMap<i32, i32>,
     // TNT amorcees visibles : (dim, x, y, z, eid).
     primed_tnt: Vec<(i32, i32, i32, i32, i32)>,
+    // Plaques et fils enfonces : (dim, x, y, z) -> ticks avant de remonter.
+    sensors: HashMap<(i32, i32, i32, i32), i32>,
+    day_sensors: HashSet<(i32, i32, i32, i32)>,
+    day_scanned: bool,
     shots: HashMap<i32, survival::Shot>,
     stuck_arrows: Vec<survival::Stuck>,
     orbs: Vec<survival::Orb>,
@@ -4461,6 +4465,13 @@ fn set_block_dim(world: &World, dim: i32, x: i32, y: i32, z: i32, state: u16) {
         || state == 0 {
         redstone_v3(world, dim, x, y, z);
     }
+    if id == 131 || id == 132 || state == 0 {
+        tripwire_refresh(world, dim, x, y, z);
+    }
+    if id == 151 || id == 178 {
+        let mut g = world.lock();
+        g.day_sensors.insert((dim, x, y, z));
+    }
 }
 
 // ---------- v13: pont MechSim (w20) <-> monde ----------
@@ -4839,7 +4850,9 @@ fn mech_bridge(world: &World, dim: i32, cx: i32, cy: i32, cz: i32, mode: i32, ki
     }
     for e in effects.iter() {
         let (fx, x, y, z, data) = (e.0, e.1, e.2, e.3, e.4);
-        if fx == 5 || fx == 8 {
+        if fx == 12 {
+            machines::eject(world, dim, (x, y, z), (data / 8) as usize, (data & 7) as u8);
+        } else if fx == 5 || fx == 8 {
             // drop bloc casse/piston/explosion ou item dispense
             let item: i16 = match data {
                 55 => 331, 75 | 76 => 76, 93 | 94 => 356, 149 | 150 => 404,
@@ -6722,8 +6735,8 @@ fn rail_powered_at(world: &World, dim: i32, x: i32, y: i32, z: i32) -> bool {
             || (nid == 69 && nmeta & 8 != 0) // levier
             || ((nid == 77 || nid == 143) && nmeta & 8 != 0) // bouton
             || (nid == 28 && nmeta & 8 != 0) // detecteur occupe
-            || (nid == 70 && nmeta & 8 != 0)
-            || (nid == 72 && nmeta & 8 != 0)
+            || (nid == 70 && nmeta & 1 != 0)
+            || (nid == 72 && nmeta & 1 != 0)
         {
             return true;
         }
@@ -7911,32 +7924,161 @@ fn v18_village_tick(world: &World, counter: u64) {
         broadcast(world, -1, 0x02, &chat_payload("Siege zombie sur le village !"));
     }
 }
-fn v18_tripwire_tick(world: &World, counter: u64) {
-    if counter % 5 != 0 { return; }
-    let wires: Vec<(i32, i32, i32, i32)> = {
-        let g = world.lock();
-        let mut v: Vec<(i32, i32, i32, i32)> = Vec::new();
-        for (_ck, bucket) in g.edits.chunks.iter() {
-            for (pos, state) in bucket.iter() {
-                if *state >> 4 == 132 { v.push((pos.0, pos.1, pos.2, 0)); }
-            }
+// Un crochet relie celui d'en face par 1 a 40 fils : bit 4 = relie,
+// bit 8 = un fil est foule.
+fn hook_refresh(world: &World, dim: i32, x: i32, y: i32, z: i32) {
+    let hook = block_at_dim(world, dim, x, y, z);
+    if hook >> 4 != 131 { return; }
+    let facing = hook & 3;
+    let (dx, dz) = blocks::step(facing);
+    let mut wires: Vec<(i32, i32, u16)> = Vec::new();
+    let mut other: Option<(i32, i32, u16)> = None;
+    for i in 1..42i32 {
+        let (bx, bz) = (x + dx * i, z + dz * i);
+        let state = block_at_dim(world, dim, bx, y, bz);
+        if state >> 4 == 132 { wires.push((bx, bz, state)); continue; }
+        if state >> 4 == 131 && (state & 3) == ((facing + 2) & 3) { other = Some((bx, bz, state)); }
+        break;
+    }
+    let joined = other.is_some() && !wires.is_empty();
+    let pulled = joined && wires.iter().any(|w| w.2 & 1 != 0);
+    let bits: u16 = if pulled { 12 } else if joined { 4 } else { 0 };
+    let want = (131u16 << 4) | facing | bits;
+    if want != hook {
+        if (want & 8) != (hook & 8) {
+            let pitch = if pulled { 38u8 } else { 31u8 };
+            broadcast_dim(world, dim, -1, 0x29, &sound_payload("random.click", x as f64 + 0.5, y as f64 + 0.1, z as f64 + 0.5, 0.4, pitch));
         }
-        v
-    };
-    if wires.is_empty() { return; }
-    let players: Vec<(f64, f64, f64, i32)> = {
-        let g = world.lock();
-        g.players.iter().map(|p| (p.x, p.y, p.z, p.dim)).collect()
-    };
-    for (x, y, z, dim) in wires.iter() {
-        for (px, py, pz, pdim) in players.iter() {
-            if pdim == dim && block_coord(*px) == *x && block_coord(*py) == *y && block_coord(*pz) == *z {
-                broadcast_dim(world, *dim, -1, 0x29,
-                    &sound_payload("random.click", *x as f64, *y as f64, *z as f64, 0.5, 140));
-                redstone_v3(world, *dim, *x, *y, *z);
+        set_block_dim(world, dim, x, y, z, want);
+    }
+    if let Some(o) = other {
+        let want = (131u16 << 4) | (o.2 & 3) | bits;
+        if joined && want != o.2 { set_block_dim(world, dim, o.0, y, o.1, want); }
+    }
+}
+
+// Cherche les crochets concernes par un changement en (x, y, z).
+fn tripwire_refresh(world: &World, dim: i32, x: i32, y: i32, z: i32) {
+    hook_refresh(world, dim, x, y, z);
+    for q in 0..4u16 {
+        let (dx, dz) = blocks::step(q);
+        for i in 1..42i32 {
+            let state = block_at_dim(world, dim, x + dx * i, y, z + dz * i);
+            if state >> 4 == 132 { continue; }
+            if state >> 4 == 131 && (state & 3) == ((q + 2) & 3) {
+                hook_refresh(world, dim, x + dx * i, y, z + dz * i);
             }
+            break;
         }
     }
+}
+
+// Plaques de pression et fils : ce que les entites foulent. Un capteur reste
+// enfonce 20 ticks (10 pour les plaques ponderees et le fil) apres leur depart.
+fn sensor_tick(world: &World, counter: u64) {
+    if counter % 2 != 0 { return; }
+    // (dim, x, y, z) -> (bloc, etres vivants, objets)
+    let (hits, held) = {
+        let g = world.lock();
+        let mut bodies: Vec<(i32, f64, f64, f64, f64, bool, i32)> = Vec::new();
+        for p in g.players.iter() {
+            if p.gamemode != 3 && p.health > 0.0 { bodies.push((p.dim, p.x, p.y, p.z, 0.3, true, 1)); }
+        }
+        for m in g.mobs.iter() { if m.hp > 0 { bodies.push((m.dim, m.x, m.y, m.z, 0.3, true, 1)); } }
+        for it in g.drops.iter() { bodies.push((it.dim, it.x, it.y, it.z, 0.12, false, it.count)); }
+        for s in g.stuck_arrows.iter() { bodies.push((s.dim, s.x, s.y, s.z, 0.1, false, 1)); }
+        let mut hits: HashMap<(i32, i32, i32, i32), (u16, i32, i32)> = HashMap::new();
+        for b in bodies.iter() {
+            let y = block_coord(b.2 + 0.05);
+            let mut seen: Vec<(i32, i32)> = Vec::new();
+            for corner in [(-b.4, -b.4), (b.4, -b.4), (-b.4, b.4), (b.4, b.4)].iter() {
+                let cell = (block_coord(b.1 + corner.0), block_coord(b.3 + corner.1));
+                if seen.contains(&cell) { continue; }
+                seen.push(cell);
+                let id = match known_block(&g, b.0, cell.0, y, cell.1) { Some(v) => v >> 4, None => continue };
+                if id != 70 && id != 72 && id != 132 && id != 147 && id != 148 { continue; }
+                let n = hits.entry((b.0, cell.0, y, cell.1)).or_insert((id, 0, 0));
+                if b.5 { n.1 += 1; } else { n.2 += b.6; }
+            }
+        }
+        let held: Vec<((i32, i32, i32, i32), i32)> = g.sensors.iter().map(|(k, v)| (*k, *v)).collect();
+        (hits, held)
+    };
+    for (key, (id, living, items)) in hits.iter() {
+        let level: u16 = match *id {
+            70 => if *living > 0 { 1 } else { 0 },
+            72 | 132 => if *living + *items > 0 { 1 } else { 0 },
+            147 => (*living + *items).min(15) as u16,
+            _ => ((*living + *items + 9) / 10).min(15) as u16,
+        };
+        if level == 0 { continue; }
+        let hold = if *id == 70 || *id == 72 { 20 } else { 10 };
+        { let mut g = world.lock(); g.sensors.insert(*key, hold); }
+        sensor_set(world, *key, level);
+    }
+    for (key, left) in held.iter() {
+        if hits.get(key).map(|h| h.0 != 70 || h.1 > 0).unwrap_or(false) { continue; }
+        if *left > 2 {
+            let mut g = world.lock();
+            g.sensors.insert(*key, *left - 2);
+        } else {
+            { let mut g = world.lock(); g.sensors.remove(key); }
+            sensor_set(world, *key, 0);
+        }
+    }
+}
+
+// Le detecteur suit le soleil : sa puissance est recalculee chaque seconde.
+fn daylight_tick(world: &World) {
+    let (list, time, weather) = {
+        let mut g = world.lock();
+        if !g.day_scanned {
+            g.day_scanned = true;
+            let mut found: Vec<(i32, i32, i32, i32)> = Vec::new();
+            for dim in [0, -1, 1].iter() {
+                for (_ck, bucket) in edits_ref(&g, *dim).chunks.iter() {
+                    for (pos, state) in bucket.iter() {
+                        if state >> 4 == 151 || state >> 4 == 178 { found.push((*dim, pos.0, pos.1, pos.2)); }
+                    }
+                }
+            }
+            for k in found.iter() { g.day_sensors.insert(*k); }
+        }
+        let list: Vec<(i32, i32, i32, i32)> = g.day_sensors.iter().copied().collect();
+        (list, g.time.rem_euclid(24000), g.weather)
+    };
+    let rain: f32 = if weather >= 1 { 1.0 } else { 0.0 };
+    let thunder: f32 = if weather >= 2 { 1.0 } else { 0.0 };
+    for key in list.iter() {
+        let (dim, x, y, z) = *key;
+        let state = block_at_dim(world, dim, x, y, z);
+        let id = state >> 4;
+        if id != 151 && id != 178 {
+            let mut g = world.lock();
+            g.day_sensors.remove(key);
+            continue;
+        }
+        let power = rules::world::daylight_sensor_power(time, 15, rain, thunder, id == 178) as u16;
+        let want = (id << 4) | (power & 15);
+        if want != state { set_block_dim(world, dim, x, y, z, want); }
+    }
+}
+
+fn sensor_set(world: &World, key: (i32, i32, i32, i32), level: u16) {
+    let (dim, x, y, z) = key;
+    let state = block_at_dim(world, dim, x, y, z);
+    let id = state >> 4;
+    let want = match id {
+        70 | 72 | 147 | 148 => (id << 4) | level,
+        132 => (state & !1) | level.min(1),
+        _ => return,
+    };
+    if want == state { return; }
+    if id != 132 && (level == 0 || state & 15 == 0) {
+        let (volume, pitch) = if level > 0 { (0.3, 38u8) } else { (0.3, 31u8) };
+        broadcast_dim(world, dim, -1, 0x29, &sound_payload("random.click", x as f64 + 0.5, y as f64 + 0.1, z as f64 + 0.5, volume, pitch));
+    }
+    set_block_dim(world, dim, x, y, z, want);
 }
 fn v18_equipment_payload(eid: i32, slot: i16, item: i16) -> Vec<u8> {
     // Entity Equipment 0x04: eid varint, slot i16, item slot.
@@ -8617,7 +8759,8 @@ fn world_tick(world: World, queue: LogQueue) {
         v18_spawner_tick(&world, counter);
         machines::beacon_tick(&world, counter);
         v19_village_tick(&world, counter);
-        v18_tripwire_tick(&world, counter);
+        sensor_tick(&world, counter);
+        if counter % 20 == 0 { daylight_tick(&world); }
         v26_elder_guardian_tick(&world, counter);
         v26_zombie_cure_tick(&world);
         // v26: foudre 0x2C pendant orage (weather == 2) + transformation mobs
@@ -11235,7 +11378,7 @@ fn admin_cmdblock_remove(world: &World, dim: i32, x: i32, y: i32, z: i32) {
 }
 
 // Plugin Message MC|AdvCdm (edition depuis l'interface vanilla).
-// Format 1.8.9 : byte type (0 bloc, 1 minecart), si 0 : position i64,
+// Format 1.8.9 : byte type (0 bloc, 1 minecart), si 0 : trois int x, y, z,
 // commande string, trackOutput bool.
 fn admin_handle_advcdm(world: &World, name: &str, gamemode: i32,
     dim: i32, body: &[u8], pos: &mut usize) {
@@ -11243,11 +11386,10 @@ fn admin_handle_advcdm(world: &World, name: &str, gamemode: i32,
     if kind != 0 {
         return; // minecart command block non gere
     }
-    let packed = match read_i64(body, pos) {
-        Some(v) => v,
-        None => return,
+    let (x, y, z) = match (read_i32_be(body, pos), read_i32_be(body, pos), read_i32_be(body, pos)) {
+        (Some(x), Some(y), Some(z)) => (x, y, z),
+        _ => return,
     };
-    let (x, y, z) = decode_pos(packed);
     let command = match read_string(body, pos) {
         Some(v) => v,
         None => return,
@@ -17999,7 +18141,7 @@ const MECH_EV_PLATE_OFF: u8 = 10; const MECH_EV_DISPENSE: u8 = 11; const MECH_EV
 const MECH_FX_PRIME_TNT: u8 = 1; const MECH_FX_EXPLOSION: u8 = 2; const MECH_FX_PISTON: u8 = 3;
 const MECH_FX_TORCH_BURNOUT: u8 = 4; const MECH_FX_DROP: u8 = 5; const MECH_FX_PROJECTILE: u8 = 6;
 const MECH_FX_NOTE: u8 = 7; const MECH_FX_DISPENSE_ITEM: u8 = 8; const MECH_FX_SHEAR: u8 = 9;
-const MECH_FX_EQUIP: u8 = 10; const MECH_FX_SPAWN: u8 = 11;
+const MECH_FX_EQUIP: u8 = 10; const MECH_FX_SPAWN: u8 = 11; const MECH_FX_EJECT: u8 = 12;
 
 // ================= hardness / blast / fire tables (vanilla 1.8.9) =================
 // hardness * 100, -100 = unbreakable
@@ -18235,8 +18377,8 @@ impl MechSim {
             let back: (i32, i32, i32) = match meta { 1 => (-1, 0, 0), 2 => (1, 0, 0), 3 => (0, 0, -1), 4 => (0, 0, 1), _ => (0, -1, 0) };
             return if (dx, dy, dz) == back { 0 } else { 15 };
         }
-        if id == MECH_LEVER || id == MECH_BUTTON_STONE || id == MECH_BUTTON_WOOD || id == MECH_PLATE_STONE
-            || id == MECH_PLATE_WOOD || id == MECH_TRIPWIRE_HOOK {
+        if id == MECH_PLATE_STONE || id == MECH_PLATE_WOOD { return if meta & 1 != 0 { 15 } else { 0 }; }
+        if id == MECH_LEVER || id == MECH_BUTTON_STONE || id == MECH_BUTTON_WOOD || id == MECH_TRIPWIRE_HOOK {
             return if meta & 8 != 0 { 15 } else { 0 };
         }
         if id == MECH_PLATE_GOLD || id == MECH_PLATE_IRON { return meta & 15; }
@@ -18300,7 +18442,7 @@ impl MechSim {
                 actions.push((2, x, y, z));
             }
             if bid == MECH_PISTON || bid == MECH_PISTON_STICKY { actions.push((3, x, y, z)); }
-            if bid == MECH_TNT && self.mech_powered_at(x, y, z) > 0 { actions.push((4, x, y, z)); }
+            if bid == MECH_TNT { actions.push((4, x, y, z)); }
             if bid == MECH_WIRE {
                 wires.push((x, y, z));
                 let dirs: [(i32, i32, i32); 6] = [(1,0,0),(-1,0,0),(0,1,0),(0,-1,0),(0,0,1),(0,0,-1)];
@@ -18385,7 +18527,7 @@ impl MechSim {
                 }
             } else if kind == 3 {
                 self.mech_piston_react(x, y, z);
-            } else if kind == 4 && id == MECH_TNT {
+            } else if kind == 4 && id == MECH_TNT && self.mech_powered_at(x, y, z) > 0 {
                 self.mech_prime_tnt(x, y, z, 80);
             }
         }
@@ -18822,13 +18964,8 @@ impl MechSim {
         let mut consumed = true;
         let mut replacement: u16 = 0;
         if id == MECH_DROPPER {
-            if (tid == MECH_CHEST || tid == MECH_TRAPPED_CHEST || tid == MECH_HOPPER || tid == MECH_FURNACE
-                || tid == MECH_DISPENSER || tid == MECH_DROPPER || tid == MECH_BREWING)
-                && self.mech_container_put_one(tx, ty, tz, item) {
-                // inserted
-            } else {
-                self.effects.push((MECH_FX_DISPENSE_ITEM, tx, ty, tz, item as i32));
-            }
+            self.effects.push((MECH_FX_EJECT, x, y, z, pick as i32 * 8 + f as i32));
+            return;
         } else {
             match item {
                 262 | 332 | 344 | 385 | 373 | 384 => { // arrow snowball egg firecharge potion xp
@@ -18870,7 +19007,8 @@ impl MechSim {
                     self.effects.push((MECH_FX_EQUIP, tx, ty, tz, item as i32));
                 }
                 _ => {
-                    self.effects.push((MECH_FX_DISPENSE_ITEM, tx, ty, tz, item as i32));
+                    self.effects.push((MECH_FX_EJECT, x, y, z, pick as i32 * 8 + f as i32));
+                    return;
                 }
             }
         }
@@ -22730,6 +22868,7 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
     let mut credits_pending: bool = false;
     let mut last_y: f64 = py;
     let mut fall_dist: f64 = 0.0;
+    let mut step_walked: f64 = 0.0;
     let mut ac_state = bridge::entities::AntiCheatState {
         air_ticks: 0, last_x: px, last_y: py, last_z: pz,
     };
@@ -23933,6 +24072,18 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                     eid, ox_mv, oy_mv, oz_mv, px, py, pz, pyaw, ppitch, on_ground_pkt,
                 );
                 broadcast_dim(&world, pdim, eid, mpid as u32, &mpayload);
+                    // Un bruit de pas tous les 1,67 bloc, sauf accroupi ou en l'air.
+                    let quiet = { let g = world.lock(); g.players.iter().any(|p| p.eid == eid && p.sneaking) };
+                    if on_ground_pkt && !quiet && gamemode != 3 {
+                        step_walked += (((px - ox_mv) * (px - ox_mv) + (pz - oz_mv) * (pz - oz_mv)).sqrt()).min(1.0) * 0.6;
+                        if step_walked >= 1.0 {
+                            step_walked -= 1.0;
+                            let under = block_at_dim(&world, pdim, block_coord(px), block_coord(py - 0.2), block_coord(pz)) >> 4;
+                            if under != 0 && !matches!(under, 8 | 9 | 10 | 11) {
+                                broadcast_dim(&world, pdim, eid, 0x29, &sound_payload(blocks::step_sound(under), px, py, pz, 0.15, 63));
+                            }
+                        }
+                    }
                     // v26: Degats de chute 1:1 (rules::world::fall_damage_1to1)
                     if py < last_y {
                         fall_dist += last_y - py;
@@ -24390,9 +24541,14 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                         // v13 bouton MechSim: pierre 20t, bois 30t
                         mech_bridge(&world, pdim, x, y, z, 3, 0);
                         broadcast_dim(&world, pdim, -1, 0x29, &sound_payload("random.click", x as f64, y as f64, z as f64, 0.5, 100));
-                    } else if use_id == 70 || use_id == 72 {
-                        set_block_dim(&world, pdim, x, y, z, target_state | 8);
-                        schedule(&world, 20, x, y, z, pdim);
+                    } else if use_id == 151 || use_id == 178 {
+                        // Clic : le detecteur passe en mode inverse, et retour.
+                        let other: u16 = if use_id == 151 { 178 } else { 151 };
+                        let (time, weather) = { let g = world.lock(); (g.time.rem_euclid(24000), g.weather) };
+                        let rain: f32 = if weather >= 1 { 1.0 } else { 0.0 };
+                        let thunder: f32 = if weather >= 2 { 1.0 } else { 0.0 };
+                        let power = rules::world::daylight_sensor_power(time, 15, rain, thunder, other == 178) as u16;
+                        set_block_dim(&world, pdim, x, y, z, (other << 4) | (power & 15));
                     } else if use_id == 25 {
                         let below_id = block_at_dim(&world, pdim, x, y - 1, z) >> 4;
                         let note = {
@@ -27071,7 +27227,7 @@ fn main() {
         debug_started_tick: -1, published_port: -1,
         block_data: HashMap::new(), entity_data: HashMap::new(),
         banned_ips: Vec::new(), ban_ip_reasons: HashMap::new(),
-        mob_fire: HashMap::new(), shots: HashMap::new(), stuck_arrows: Vec::new(), leashes: HashMap::new(), primed_tnt: Vec::new(),
+        mob_fire: HashMap::new(), shots: HashMap::new(), stuck_arrows: Vec::new(), leashes: HashMap::new(), primed_tnt: Vec::new(), sensors: HashMap::new(), day_sensors: HashSet::new(), day_scanned: false,
         orbs: Vec::new(), mob_frac: HashMap::new(),
         view_distance: 2,
         // v27 server.properties : defauts vanilla 1.8.9 des cles cablees
@@ -28920,6 +29076,10 @@ fn v19_support_top(state: u16) -> f64 {
     if id == 78 { return (meta as f64 + 1.0) / 8.0; }
     if id == 88 { return 0.875; }
     if id == 171 { return 0.0625; }
+    // Sans collision : poudre, rails, plaques, leviers, boutons, panneaux...
+    if matches!(id, 27 | 28 | 50 | 55 | 63 | 65 | 66 | 68 | 69 | 70 | 72 | 75 | 76 | 77 | 131 | 132 | 143
+        | 147 | 148 | 157 | 176 | 177) { return 0.0; }
+    if matches!(id, 93 | 94 | 149 | 150) { return 0.125; }
     if !is_solid_id(id) { return 0.0; }
     1.0
 }
