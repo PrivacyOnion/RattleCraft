@@ -3589,7 +3589,6 @@ fn ent_mirror_sync_locked(g: &mut Shared, dim: i32, counter: u64)
 // En autorite : miroir resync + compact des morts.
 fn ent_tick_dim_locked(g: &mut Shared, dim: i32,
                        players: &Vec<(f64, f64, f64, i32, i32, i32)>,
-                       edits: &HashMap<(i32, i32, i32), u16>,
                        shadow: bool, counter: u64)
     -> (Vec<(i32, i32, i32, i32, i32)>, Vec<(i32, f64, f64, f64, i32)>)
 {
@@ -3617,7 +3616,7 @@ fn ent_tick_dim_locked(g: &mut Shared, dim: i32,
     };
     let mut envs: Vec<(i32, i32)> = Vec::new();
     for (eid, ex, ey, ez) in positions.iter() {
-        envs.push((*eid, ent_env_bits(dim, *ex, *ey, *ez, edits)));
+        envs.push((*eid, ent_env_bits(dim, *ex, *ey, *ez, &g.edits)));
     }
     let (evs, new_next) = {
         let store = ent_store_mut(g, dim);
@@ -8985,11 +8984,12 @@ fn world_tick(world: World, queue: LogQueue) {
             let mut updates: Vec<(Arc<Mutex<TcpStream>>, f32, i32)> = Vec::new();
             {
                 let mut g = world.lock();
-                let edits_ow = g.edits.clone();
-                let edits_ne = g.edits_nether.clone();
-                let edits_end = g.edits_end.clone();
-                let mut wrng = g.world_rng;
-                for pl in g.players.iter_mut() {
+                let gr: &mut Shared = &mut *g;
+                let edits_ow = &gr.edits;
+                let edits_ne = &gr.edits_nether;
+                let edits_end = &gr.edits_end;
+                let mut wrng = gr.world_rng;
+                for pl in gr.players.iter_mut() {
                     if pl.gamemode != 0 { continue; }
                     while pl.exhaustion >= 4.0 {
                         pl.exhaustion -= 4.0;
@@ -9014,7 +9014,7 @@ fn world_tick(world: World, queue: LogQueue) {
                     } else {
                         pl.regen_timer = 0;
                     }
-                    let edits_dim = if pl.dim == -1 { &edits_ne } else if pl.dim == 1 { &edits_end } else { &edits_ow };
+                    let edits_dim = if pl.dim == -1 { edits_ne } else if pl.dim == 1 { edits_end } else { edits_ow };
                     // v26 Noyade: v24_world::drowning_air_tick + metadata 0x1C index 1 Air
                     let head = match edits_dim.get(&(block_coord(pl.x), block_coord(pl.y) + 1, block_coord(pl.z))) {
                         Some(v) => *v,
@@ -9062,7 +9062,6 @@ fn world_tick(world: World, queue: LogQueue) {
              ent_authority_now) = {
             let mut g = world.lock();
             let players: Vec<(f64, f64, f64, i32, i32, i32)> = g.players.iter().map(|p| (p.x, p.y, p.z, p.dim, p.gamemode, p.eid)).collect();
-            let edits_snapshot: HashMap<(i32, i32, i32), u16> = g.edits.clone();
             let mounted_horses: Vec<i32> = g.mounts.iter().filter(|m| m.rider >= 0).map(|m| m.horse_eid).collect();
             if g.ent_authority {
                 // AUTORITE EntStore w19 (29 kinds) : reconciliation,
@@ -9072,7 +9071,7 @@ fn world_tick(world: World, queue: LogQueue) {
                 let mut moves: Vec<(i32, f64, f64, f64, i32)> = Vec::new();
                 for dim in [-1i32, 0, 1].iter() {
                     let (mut evs, mut dim_moves) = ent_tick_dim_locked(
-                        &mut g, *dim, &players, &edits_snapshot, false, counter);
+                        &mut g, *dim, &players, false, counter);
                     ent_events.append(&mut evs);
                     moves.append(&mut dim_moves);
                 }
@@ -9122,7 +9121,10 @@ fn world_tick(world: World, queue: LogQueue) {
             let mut hurt_eids: Vec<(i32, i32)> = Vec::new();
             let mut shots: Vec<(i32, f64, f64, f64, f64, f64, f64, i32, i32)> = Vec::new();
             let mut booms: Vec<(i32, i32, i32, i32)> = Vec::new();
-            for mob in g.mobs.iter_mut() {
+            {
+            let gr: &mut Shared = &mut *g;
+            let edits_ow = &gr.edits;
+            for mob in gr.mobs.iter_mut() {
                 if mob.cool > 0 { mob.cool -= 1; }
                 mob.age = mob.age.wrapping_add(1);
                 if mob.love > 0 { mob.love -= 1; }
@@ -9147,7 +9149,7 @@ fn world_tick(world: World, queue: LogQueue) {
                             // Pathfinding A* borne, recalcule toutes les 2 s
                             if mob.dim == 0 && dist > 3.0 && mob.repath <= 0 {
                                 mob.repath = 40;
-                                mob.path = astar_path(&edits_snapshot, 0, block_coord(mob.x), block_coord(mob.y), block_coord(mob.z), block_coord(*px), block_coord(*py2), block_coord(*pz));
+                                mob.path = astar_path(edits_ow, 0, block_coord(mob.x), block_coord(mob.y), block_coord(mob.z), block_coord(*px), block_coord(*py2), block_coord(*pz));
                             }
                             if let Some(wp) = mob.path.get(1) {
                                 if dist > 2.5 { tx = wp.0; tz = wp.2; }
@@ -9213,6 +9215,7 @@ fn world_tick(world: World, queue: LogQueue) {
                     moves.push((mob.eid, mob.x, mob.y, mob.z, mob.dim));
                 }
             }
+            }
             let mut hurts: Vec<(Arc<Mutex<TcpStream>>, f32, i32)> = Vec::new();
             if !hurt_eids.is_empty() {
                 // v12 w19: degats melee attribut vanilla + scaling difficulte
@@ -9238,7 +9241,7 @@ fn world_tick(world: World, queue: LogQueue) {
             let mut shadow_events: Vec<(i32, i32, i32, i32, i32)> = Vec::new();
             for dim in [-1i32, 0, 1].iter() {
                 let (mut evs, _no_moves) = ent_tick_dim_locked(
-                    &mut g, *dim, &players, &edits_snapshot, true, counter);
+                    &mut g, *dim, &players, true, counter);
                 shadow_events.append(&mut evs);
             }
             let shot_owners: Vec<i32> = shots.iter().map(|s| s.8).collect();
