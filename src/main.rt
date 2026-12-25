@@ -1478,11 +1478,92 @@ fn saved_player_clone(s: &SavedPlayer) -> SavedPlayer {
 }
 
 #[derive(Drop)]
+struct ChunkEdits {
+    chunks: HashMap<(i32, i32), HashMap<(i32, i32, i32), u16>>,
+    count: usize,
+}
+
+impl ChunkEdits {
+    fn new() -> ChunkEdits {
+        ChunkEdits { chunks: HashMap::new(), count: 0 }
+    }
+
+    fn chunk_key(x: i32, z: i32) -> (i32, i32) {
+        (x.div_euclid(16), z.div_euclid(16))
+    }
+
+    fn get(&self, pos: &(i32, i32, i32)) -> Option<&u16> {
+        let ck = ChunkEdits::chunk_key(pos.0, pos.2);
+        match self.chunks.get(&ck) {
+            Some(bucket) => bucket.get(pos),
+            None => None,
+        }
+    }
+
+    fn insert(&mut self, pos: (i32, i32, i32), state: u16) -> Option<u16> {
+        let ck = ChunkEdits::chunk_key(pos.0, pos.2);
+        let bucket = self.chunks.entry(ck).or_insert_with(|| HashMap::new());
+        let prev = bucket.insert(pos, state);
+        if prev.is_none() {
+            self.count = self.count.saturating_add(1);
+        }
+        prev
+    }
+
+    fn remove(&mut self, pos: &(i32, i32, i32)) -> Option<u16> {
+        let ck = ChunkEdits::chunk_key(pos.0, pos.2);
+        let (prev, empty) = match self.chunks.get_mut(&ck) {
+            Some(bucket) => {
+                let p = bucket.remove(pos);
+                (p, bucket.is_empty())
+            }
+            None => (None, false),
+        };
+        if prev.is_some() {
+            self.count = self.count.saturating_sub(1);
+            if empty {
+                self.chunks.remove(&ck);
+            }
+        }
+        prev
+    }
+
+    fn contains_key(&self, pos: &(i32, i32, i32)) -> bool {
+        self.get(pos).is_some()
+    }
+
+    fn len(&self) -> usize {
+        self.count
+    }
+
+    fn is_empty(&self) -> bool {
+        self.count == 0
+    }
+
+    fn clear(&mut self) {
+        self.chunks.clear();
+        self.count = 0;
+    }
+
+    fn chunk(&self, cx: i32, cz: i32) -> Option<&HashMap<(i32, i32, i32), u16>> {
+        self.chunks.get(&(cx, cz))
+    }
+
+    fn clone(&self) -> ChunkEdits {
+        let mut out: HashMap<(i32, i32), HashMap<(i32, i32, i32), u16>> = HashMap::new();
+        for (ck, bucket) in self.chunks.iter() {
+            out.insert(*ck, bucket.clone());
+        }
+        ChunkEdits { chunks: out, count: self.count }
+    }
+}
+
+#[derive(Drop)]
 struct Shared {
     players: Vec<PlayerInfo>,
-    edits: HashMap<(i32, i32, i32), u16>,
-    edits_nether: HashMap<(i32, i32, i32), u16>,
-    edits_end: HashMap<(i32, i32, i32), u16>,
+    edits: ChunkEdits,
+    edits_nether: ChunkEdits,
+    edits_end: ChunkEdits,
     next_eid: i32,
     mobs: Vec<Mob>,
     // v13 EntStore IA w19 : un store par dimension, Mob = miroir.
@@ -1693,13 +1774,21 @@ fn compute_light_halo(world: &World, dim: i32, cx: i32, cz: i32,
     // Editions des joueurs dans l'anneau (le centre les a deja).
     {
         let g = world.lock();
-        for (pos, state) in edits_ref(&g, dim).iter() {
-            let (x, y, z) = *pos;
-            let lx = x - (cx * 16 - halo);
-            let lz = z - (cz * 16 - halo);
-            if lx >= 0 && lx < w && lz >= 0 && lz < w && y >= 0 && y < 128 {
-                if let Some(slot) = blocks.get_mut(idx(lx, y, lz)) {
-                    *slot = *state;
+        let edits = edits_ref(&g, dim);
+        let halo_chunks = (halo + 15) / 16;
+        for dcx in -halo_chunks..=halo_chunks {
+            for dcz in -halo_chunks..=halo_chunks {
+                if let Some(bucket) = edits.chunk(cx.wrapping_add(dcx), cz.wrapping_add(dcz)) {
+                    for (pos, state) in bucket.iter() {
+                        let (x, y, z) = *pos;
+                        let lx = x - (cx * 16 - halo);
+                        let lz = z - (cz * 16 - halo);
+                        if lx >= 0 && lx < w && lz >= 0 && lz < w && y >= 0 && y < 128 {
+                            if let Some(slot) = blocks.get_mut(idx(lx, y, lz)) {
+                                *slot = *state;
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -1935,13 +2024,15 @@ fn chunk_payload_dim_uncached(world: &World, cx: i32, cz: i32, dim: i32) -> Vec<
     // Editions des joueurs dans ce chunk (0 <= y < 256)
     {
         let g = world.lock();
-        for (pos, state) in edits_ref(&g, dim).iter() {
-            let (x, y, z) = *pos;
-            if x.div_euclid(16) == cx && z.div_euclid(16) == cz && y >= 0 && y < 256 {
-                let lx = x.rem_euclid(16);
-                let lz = z.rem_euclid(16);
-                if let Some(slot) = grid.get_mut(((y * 16 + lz) * 16 + lx) as usize) {
-                    *slot = *state;
+        if let Some(bucket) = edits_ref(&g, dim).chunk(cx, cz) {
+            for (pos, state) in bucket.iter() {
+                let (x, y, z) = *pos;
+                if y >= 0 && y < 256 {
+                    let lx = x.rem_euclid(16);
+                    let lz = z.rem_euclid(16);
+                    if let Some(slot) = grid.get_mut(((y * 16 + lz) * 16 + lx) as usize) {
+                        *slot = *state;
+                    }
                 }
             }
         }
@@ -2434,19 +2525,25 @@ fn redstone_recompute(world: &World, cx: i32, cy: i32, cz: i32) {
         let mut wires: Vec<(i32, i32, i32)> = Vec::new();
         let mut lamps: Vec<(i32, i32, i32)> = Vec::new();
         let mut sources: Vec<(i32, i32, i32)> = Vec::new();
-        for (pos, state) in g.edits.iter() {
-            let (x, y, z) = *pos;
-            if (x - cx).abs() > 20 || (z - cz).abs() > 20 || (y - cy).abs() > 3 {
-                continue;
-            }
-            let id = state >> 4;
-            let meta = state & 15;
-            if id == 55 {
-                wires.push((x, y, z));
-            } else if id == 123 || id == 124 {
-                lamps.push((x, y, z));
-            } else if (id == 69 && (meta & 8) != 0) || id == 76 || id == 152 {
-                sources.push((x, y, z));
+        for rcx in (cx - 20).div_euclid(16)..=(cx + 20).div_euclid(16) {
+            for rcz in (cz - 20).div_euclid(16)..=(cz + 20).div_euclid(16) {
+                if let Some(bucket) = g.edits.chunk(rcx, rcz) {
+                    for (pos, state) in bucket.iter() {
+                        let (x, y, z) = *pos;
+                        if (x - cx).abs() > 20 || (z - cz).abs() > 20 || (y - cy).abs() > 3 {
+                            continue;
+                        }
+                        let id = state >> 4;
+                        let meta = state & 15;
+                        if id == 55 {
+                            wires.push((x, y, z));
+                        } else if id == 123 || id == 124 {
+                            lamps.push((x, y, z));
+                        } else if (id == 69 && (meta & 8) != 0) || id == 76 || id == 152 {
+                            sources.push((x, y, z));
+                        }
+                    }
+                }
             }
         }
         // BFS puissance
@@ -2582,11 +2679,11 @@ fn generated_block_dim_map(dim: i32, x: i32, y: i32, z: i32,
     else { generated_block_map(x, y, z, map) }
 }
 
-fn edits_ref<'a>(g: &'a Shared, dim: i32) -> &'a HashMap<(i32, i32, i32), u16> {
+fn edits_ref<'a>(g: &'a Shared, dim: i32) -> &'a ChunkEdits {
     if dim == -1 { &g.edits_nether } else if dim == 1 { &g.edits_end } else { &g.edits }
 }
 
-fn edits_mut<'a>(g: &'a mut Shared, dim: i32) -> &'a mut HashMap<(i32, i32, i32), u16> {
+fn edits_mut<'a>(g: &'a mut Shared, dim: i32) -> &'a mut ChunkEdits {
     if dim == -1 { &mut g.edits_nether } else if dim == 1 { &mut g.edits_end } else { &mut g.edits }
 }
 
@@ -3307,7 +3404,7 @@ fn ent_damage_locked(g: &mut Shared, eid: i32, dmg: i32, source: i32,
 // Editions connues seulement en overworld (snapshot world_tick) ; nether/
 // end : bloc genere seul (ecart assume, l'eau y est rare/absente).
 fn ent_env_bits(dim: i32, x: f32, y: f32, z: f32,
-                edits: &HashMap<(i32, i32, i32), u16>) -> i32 {
+                edits: &ChunkEdits) -> i32 {
     let bx = x.floor() as i32;
     let by = y.floor() as i32;
     let bz = z.floor() as i32;
@@ -3587,7 +3684,7 @@ fn ent_mirror_sync_locked(g: &mut Shared, dim: i32, counter: u64)
 // En autorite : miroir resync + compact des morts.
 fn ent_tick_dim_locked(g: &mut Shared, dim: i32,
                        players: &Vec<(f64, f64, f64, i32, i32, i32)>,
-                       edits: &HashMap<(i32, i32, i32), u16>,
+                       edits: &ChunkEdits,
                        shadow: bool, counter: u64)
     -> (Vec<(i32, i32, i32, i32, i32)>, Vec<(i32, f64, f64, f64, i32)>)
 {
@@ -5926,8 +6023,10 @@ fn save_state(world: &World) {
         for n in g.seen_credits.iter() { s.push_str(&format!("CREDITS {}\n", n)); }
         s.push_str(&format!("T {} {}\n", g.time, g.weather));
         for (dim, map) in [(0, &g.edits), (-1, &g.edits_nether), (1, &g.edits_end)].iter() {
-            for (pos, state) in map.iter() {
-                s.push_str(&format!("E {} {} {} {} {}\n", dim, pos.0, pos.1, pos.2, state));
+            for (_ck, bucket) in map.chunks.iter() {
+                for (pos, state) in bucket.iter() {
+                    s.push_str(&format!("E {} {} {} {} {}\n", dim, pos.0, pos.1, pos.2, state));
+                }
             }
         }
         for (pos, slots) in g.chests.iter() {
@@ -6455,7 +6554,7 @@ fn projectile_tick(world: &World) {
         }
     }
 }
-fn astar_path(edits: &HashMap<(i32, i32, i32), u16>, dim: i32, sx: i32, sy: i32, sz: i32, gx: i32, gy: i32, gz: i32) -> Vec<(f64, f64, f64)> {
+fn astar_path(edits: &ChunkEdits, dim: i32, sx: i32, sy: i32, sz: i32, gx: i32, gy: i32, gz: i32) -> Vec<(f64, f64, f64)> {
     let block = |x: i32, y: i32, z: i32| -> u16 {
         match edits.get(&(x, y, z)) { Some(v) => *v, None => generated_block_dim(dim, x, y, z) }
     };
@@ -6527,8 +6626,10 @@ fn hopper_tick(world: &World) {
     {
         let g = world.lock();
         for dim in [0, -1, 1].iter() {
-            for (pos, state) in edits_ref(&g, *dim).iter() {
-                if state >> 4 == 154 { hoppers.push((pos.0, pos.1, pos.2, *dim, *state)); }
+            for (_ck, bucket) in edits_ref(&g, *dim).chunks.iter() {
+                for (pos, state) in bucket.iter() {
+                    if state >> 4 == 154 { hoppers.push((pos.0, pos.1, pos.2, *dim, *state)); }
+                }
             }
         }
     }
@@ -8439,11 +8540,15 @@ fn v18_spawner_tick(world: &World, counter: u64) {
     let spawners: Vec<(i32, i32, i32, i32)> = {
         let g = world.lock();
         let mut v: Vec<(i32, i32, i32, i32)> = Vec::new();
-        for (pos, state) in g.edits.iter() {
-            if *state >> 4 == 52 { v.push((pos.0, pos.1, pos.2, 0)); }
+        for (_ck, bucket) in g.edits.chunks.iter() {
+            for (pos, state) in bucket.iter() {
+                if *state >> 4 == 52 { v.push((pos.0, pos.1, pos.2, 0)); }
+            }
         }
-        for (pos, state) in g.edits_nether.iter() {
-            if *state >> 4 == 52 { v.push((pos.0, pos.1, pos.2, -1)); }
+        for (_ck, bucket) in g.edits_nether.chunks.iter() {
+            for (pos, state) in bucket.iter() {
+                if *state >> 4 == 52 { v.push((pos.0, pos.1, pos.2, -1)); }
+            }
         }
         v
     };
@@ -8522,8 +8627,10 @@ fn v18_beacon_tick(world: &World, counter: u64) {
     let beacons: Vec<(i32, i32, i32, i32)> = {
         let g = world.lock();
         let mut v: Vec<(i32, i32, i32, i32)> = Vec::new();
-        for (pos, state) in g.edits.iter() {
-            if *state >> 4 == 138 { v.push((pos.0, pos.1, pos.2, 0)); }
+        for (_ck, bucket) in g.edits.chunks.iter() {
+            for (pos, state) in bucket.iter() {
+                if *state >> 4 == 138 { v.push((pos.0, pos.1, pos.2, 0)); }
+            }
         }
         v
     };
@@ -8585,8 +8692,10 @@ fn v18_tripwire_tick(world: &World, counter: u64) {
     let wires: Vec<(i32, i32, i32, i32)> = {
         let g = world.lock();
         let mut v: Vec<(i32, i32, i32, i32)> = Vec::new();
-        for (pos, state) in g.edits.iter() {
-            if *state >> 4 == 132 { v.push((pos.0, pos.1, pos.2, 0)); }
+        for (_ck, bucket) in g.edits.chunks.iter() {
+            for (pos, state) in bucket.iter() {
+                if *state >> 4 == 132 { v.push((pos.0, pos.1, pos.2, 0)); }
+            }
         }
         v
     };
@@ -8865,7 +8974,7 @@ fn world_tick(world: World, queue: LogQueue) {
              ent_authority_now) = {
             let mut g = world.lock();
             let players: Vec<(f64, f64, f64, i32, i32, i32)> = g.players.iter().map(|p| (p.x, p.y, p.z, p.dim, p.gamemode, p.eid)).collect();
-            let edits_snapshot: HashMap<(i32, i32, i32), u16> = g.edits.clone();
+            let edits_snapshot: ChunkEdits = g.edits.clone();
             let mounted_horses: Vec<i32> = g.mounts.iter().filter(|m| m.rider >= 0).map(|m| m.horse_eid).collect();
             if g.ent_authority {
                 // AUTORITE EntStore w19 (29 kinds) : reconciliation,
@@ -11549,8 +11658,16 @@ fn admin_cmdblocks_scan(world: &World, dim: i32, cx: i32, cy: i32,
     let keys: Vec<(i32, i32, i32, i32)> = {
         let mut g = world.lock();
         // Decouverte : blocs 137 dans les edits proches sans entree
-        let edits: Vec<((i32, i32, i32), u16)> =
-            edits_ref(&g, dim).iter().map(|(p, s)| (*p, *s)).collect();
+        let mut edits: Vec<((i32, i32, i32), u16)> = Vec::new();
+        for scx in (cx - 24).div_euclid(16)..=(cx + 24).div_euclid(16) {
+            for scz in (cz - 24).div_euclid(16)..=(cz + 24).div_euclid(16) {
+                if let Some(bucket) = edits_ref(&g, dim).chunk(scx, scz) {
+                    for (p, s) in bucket.iter() {
+                        edits.push((*p, *s));
+                    }
+                }
+            }
+        }
         for (pos, state) in edits.iter() {
             if state >> 4 == 137
                 && (pos.0 - cx).abs() <= 24
@@ -27480,9 +27597,9 @@ fn main() {
     let queue: LogQueue = Arc::new((Mutex::new(VecDeque::new()), Condvar::new()));
     let world: World = Arc::new(Mutex::new(Shared {
         players: Vec::new(),
-        edits: HashMap::new(),
-        edits_nether: HashMap::new(),
-        edits_end: HashMap::new(),
+        edits: ChunkEdits::new(),
+        edits_nether: ChunkEdits::new(),
+        edits_end: ChunkEdits::new(),
         next_eid: 1,
         mobs: Vec::new(),
         // v13 EntStore : ombre au demarrage, promotion apres 100 ticks
@@ -30061,13 +30178,20 @@ fn v19_sky_light_at(world: &World, dim: i32, x: i32, y: i32, z: i32) -> i32 {
 fn v19_block_light_at(world: &World, dim: i32, x: i32, y: i32, z: i32) -> i32 {
     let mut best: i32 = 0;
     let g = world.lock();
-    for (pos, state) in edits_ref(&g, dim).iter() {
-        let e = light_emission(*state >> 4) as i32;
-        if e == 0 { continue; }
-        let d = (pos.0 - x).abs() + (pos.1 - y).abs() + (pos.2 - z).abs();
-        let v = e - d;
-        if v > best { best = v; }
-        if best >= 15 { break; }
+    let edits = edits_ref(&g, dim);
+    for lcx in (x - 15).div_euclid(16)..=(x + 15).div_euclid(16) {
+        for lcz in (z - 15).div_euclid(16)..=(z + 15).div_euclid(16) {
+            if let Some(bucket) = edits.chunk(lcx, lcz) {
+                for (pos, state) in bucket.iter() {
+                    let e = light_emission(*state >> 4) as i32;
+                    if e == 0 { continue; }
+                    let d = (pos.0 - x).abs() + (pos.1 - y).abs() + (pos.2 - z).abs();
+                    let v = e - d;
+                    if v > best { best = v; }
+                    if best >= 15 { return best.clamp(0, 15); }
+                }
+            }
+        }
     }
     best.clamp(0, 15)
 }
@@ -30270,12 +30394,18 @@ fn v19_valid_doors_near(world: &World, dim: i32, cx: i32, cy: i32, cz: i32,
         let edited: Vec<(i32, i32, i32)> = {
             let g = world.lock();
             let mut v: Vec<(i32, i32, i32)> = Vec::new();
-            for (pos, state) in g.edits.iter() {
-                if v19_is_wood_door(*state >> 4) && *state & 8 == 0
-                    && (pos.0 - cx).abs() <= radius
-                    && (pos.2 - cz).abs() <= radius
-                    && (pos.1 - cy).abs() <= 16 {
-                    v.push(*pos);
+            for dcx in (cx - radius).div_euclid(16)..=(cx + radius).div_euclid(16) {
+                for dcz in (cz - radius).div_euclid(16)..=(cz + radius).div_euclid(16) {
+                    if let Some(bucket) = g.edits.chunk(dcx, dcz) {
+                        for (pos, state) in bucket.iter() {
+                            if v19_is_wood_door(*state >> 4) && *state & 8 == 0
+                                && (pos.0 - cx).abs() <= radius
+                                && (pos.2 - cz).abs() <= radius
+                                && (pos.1 - cy).abs() <= 16 {
+                                v.push(*pos);
+                            }
+                        }
+                    }
                 }
             }
             v
@@ -30599,9 +30729,9 @@ fn v19_hopper_suck_all(world: &World) {
     let hoppers: Vec<(i32,i32,i32,i32)> = {
         let g = world.lock();
         let mut v = Vec::new();
-        for (pos, state) in g.edits.iter() { if state >> 4 == 154 { v.push((0,pos.0,pos.1,pos.2)); } }
-        for (pos, state) in g.edits_nether.iter() { if state >> 4 == 154 { v.push((-1,pos.0,pos.1,pos.2)); } }
-        for (pos, state) in g.edits_end.iter() { if state >> 4 == 154 { v.push((1,pos.0,pos.1,pos.2)); } }
+        for (_ck, bucket) in g.edits.chunks.iter() { for (pos, state) in bucket.iter() { if state >> 4 == 154 { v.push((0,pos.0,pos.1,pos.2)); } } }
+        for (_ck, bucket) in g.edits_nether.chunks.iter() { for (pos, state) in bucket.iter() { if state >> 4 == 154 { v.push((-1,pos.0,pos.1,pos.2)); } } }
+        for (_ck, bucket) in g.edits_end.chunks.iter() { for (pos, state) in bucket.iter() { if state >> 4 == 154 { v.push((1,pos.0,pos.1,pos.2)); } } }
         v
     };
     for (dim,x,y,z) in hoppers.iter() { v19_hopper_suck(world,*x,*y,*z,*dim); }
@@ -30706,35 +30836,41 @@ fn v20_find_existing_portal(world: &World, dim: i32,
     {
         let g = world.lock();
         let edits = edits_ref(&g, dim);
-        for (pos, state) in edits.iter() {
-            if state >> 4 != 90 { continue; }
-            let (x, y, z) = *pos;
-            if (x - cx).abs() > V20_PORTAL_SEARCH
-                || (z - cz).abs() > V20_PORTAL_SEARCH
-                || y < 0 || y > 127 { continue; }
-            // Bas de portail : pas de 90 en dessous (edits seuls,
-            // la generation ne produit aucun 90).
-            let below = match edits.get(&(x, y - 1, z)) {
-                Some(v) => *v >> 4 == 90,
-                None => false,
-            };
-            if below { continue; }
-            let dx = x as f64 + 0.5 - tx;
-            let dy = y as f64 - ty;
-            let dz = z as f64 + 0.5 - tz;
-            let d2 = dx * dx + dy * dy + dz * dz;
-            let better = match best {
-                None => true,
-                Some((bx, by, bz, _)) => {
-                    d2 < best_d2 - 0.001
-                        || ((d2 - best_d2).abs() <= 0.001
-                            && (x < bx || (x == bx
-                                && (y < by || (y == by && z < bz)))))
+        for pcx in (cx - V20_PORTAL_SEARCH).div_euclid(16)..=(cx + V20_PORTAL_SEARCH).div_euclid(16) {
+            for pcz in (cz - V20_PORTAL_SEARCH).div_euclid(16)..=(cz + V20_PORTAL_SEARCH).div_euclid(16) {
+                if let Some(bucket) = edits.chunk(pcx, pcz) {
+                    for (pos, state) in bucket.iter() {
+                        if state >> 4 != 90 { continue; }
+                        let (x, y, z) = *pos;
+                        if (x - cx).abs() > V20_PORTAL_SEARCH
+                            || (z - cz).abs() > V20_PORTAL_SEARCH
+                            || y < 0 || y > 127 { continue; }
+                        // Bas de portail : pas de 90 en dessous (edits seuls,
+                        // la generation ne produit aucun 90).
+                        let below = match edits.get(&(x, y - 1, z)) {
+                            Some(v) => *v >> 4 == 90,
+                            None => false,
+                        };
+                        if below { continue; }
+                        let dx = x as f64 + 0.5 - tx;
+                        let dy = y as f64 - ty;
+                        let dz = z as f64 + 0.5 - tz;
+                        let d2 = dx * dx + dy * dy + dz * dz;
+                        let better = match best {
+                            None => true,
+                            Some((bx, by, bz, _)) => {
+                                d2 < best_d2 - 0.001
+                                    || ((d2 - best_d2).abs() <= 0.001
+                                        && (x < bx || (x == bx
+                                            && (y < by || (y == by && z < bz)))))
+                            }
+                        };
+                        if better {
+                            best = Some((x, y, z, *state));
+                            best_d2 = d2;
+                        }
+                    }
                 }
-            };
-            if better {
-                best = Some((x, y, z, *state));
-                best_d2 = d2;
             }
         }
     }
@@ -30774,14 +30910,21 @@ fn v20_snapshot_region(world: &World, dim: i32,
     }
     {
         let g = world.lock();
-        for (pos, state) in edits_ref(&g, dim).iter() {
-            let (x, y, z) = *pos;
-            let lx = x - (cx - half);
-            let lz = z - (cz - half);
-            if lx >= 0 && lx < w && lz >= 0 && lz < w
-                && y >= 0 && y < 128 {
-                let idx = ((y * w + lz) * w + lx) as usize;
-                if let Some(slot) = grid.get_mut(idx) { *slot = *state; }
+        let edits = edits_ref(&g, dim);
+        for scx in (cx - half).div_euclid(16)..=(cx + half).div_euclid(16) {
+            for scz in (cz - half).div_euclid(16)..=(cz + half).div_euclid(16) {
+                if let Some(bucket) = edits.chunk(scx, scz) {
+                    for (pos, state) in bucket.iter() {
+                        let (x, y, z) = *pos;
+                        let lx = x - (cx - half);
+                        let lz = z - (cz - half);
+                        if lx >= 0 && lx < w && lz >= 0 && lz < w
+                            && y >= 0 && y < 128 {
+                            let idx = ((y * w + lz) * w + lx) as usize;
+                            if let Some(slot) = grid.get_mut(idx) { *slot = *state; }
+                        }
+                    }
+                }
             }
         }
     }
@@ -31769,15 +31912,16 @@ fn v20_chunk_grid(world: &World, dim: i32, cx: i32, cz: i32)
     if dim == 0 { let _ = gl_carve_caves_chunk(world_seed(), cx, cz, &mut grid); }
     {
         let g = world.lock();
-        for (pos, state) in edits_ref(&g, dim).iter() {
-            let (x, y, z) = *pos;
-            if x.div_euclid(16) == cx && z.div_euclid(16) == cz
-                && y >= 0 && y < 256 {
-                let lx = x.rem_euclid(16);
-                let lz = z.rem_euclid(16);
-                if let Some(slot) = grid.get_mut(
-                    ((y * 16 + lz) * 16 + lx) as usize) {
-                    *slot = *state;
+        if let Some(bucket) = edits_ref(&g, dim).chunk(cx, cz) {
+            for (pos, state) in bucket.iter() {
+                let (x, y, z) = *pos;
+                if y >= 0 && y < 256 {
+                    let lx = x.rem_euclid(16);
+                    let lz = z.rem_euclid(16);
+                    if let Some(slot) = grid.get_mut(
+                        ((y * 16 + lz) * 16 + lx) as usize) {
+                        *slot = *state;
+                    }
                 }
             }
         }
@@ -32212,8 +32356,8 @@ fn v20_anvil_export(world: &World, root: &str, now_ms: i64) -> String {
         }
         {
             let g = world.lock();
-            for pos in edits_ref(&g, *dim).keys() {
-                add(&mut chunks, pos.0.div_euclid(16), pos.2.div_euclid(16));
+            for ck in edits_ref(&g, *dim).chunks.keys() {
+                add(&mut chunks, ck.0, ck.1);
             }
             for pos in g.chests.keys() {
                 if pos.3 == *dim {
