@@ -57,9 +57,12 @@ def fnv1a_64(data: bytes) -> int:
 def verify_v4_save(text: str):
     """Returns (ok, reason)."""
     lines = text.splitlines()
-    if "SAVEFORMAT 4" not in lines:
-        return False, "missing SAVEFORMAT 4"
-    trimmed = text.rstrip()
+    if len(lines) < 2 or "SAVEFORMAT 4" not in lines[:2]:
+        return False, "missing SAVEFORMAT 4 in header"
+    for line in lines[:3]:
+        if line.strip().startswith("SAVEFORMA") and line != "SAVEFORMAT 4":
+            return False, f"malformed SAVEFORMAT header: {line!r}"
+    trimmed = text.rstrip("\r\n")
     idx = trimmed.rfind("\n")
     if idx < 0:
         return False, "single line file"
@@ -67,15 +70,21 @@ def verify_v4_save(text: str):
     last_line = trimmed[idx + 1 :]
     if not last_line.startswith("END_STATE "):
         return False, f"last line is not END_STATE: {last_line!r}"
-    hex_part = last_line[len("END_STATE ") :].strip()
-    try:
-        expected = int(hex_part, 16)
-    except ValueError:
-        return False, f"invalid hex checksum: {hex_part!r}"
+    hex_part = last_line[len("END_STATE ") :]
+    if len(hex_part) != 16 or not all(c in "0123456789abcdef" for c in hex_part):
+        return False, f"invalid 16-hex lowercase checksum: {hex_part!r}"
+    expected = int(hex_part, 16)
     actual = fnv1a_64(prefix.encode("utf-8"))
     if actual != expected:
         return False, f"checksum mismatch expected={expected:016x} actual={actual:016x}"
     return True, f"ok ({actual:016x})"
+
+
+def make_v4_save(body_lines) -> str:
+    """Build a valid SAVEFORMAT 4 save string with matching FNV-1a END_STATE."""
+    prefix = "".join(line if line.endswith("\n") else line + "\n" for line in body_lines)
+    cksum = fnv1a_64(prefix.encode("utf-8"))
+    return prefix + f"END_STATE {cksum:016x}\n"
 
 
 # ---------------------------------------------------------------------------
@@ -169,9 +178,11 @@ def free_port() -> int:
 
 
 class IsolatedServer:
-    def __init__(self, tmpdir: str, port: int):
+    def __init__(self, tmpdir: str, port: int, ops=None, extra_args=None):
         self.tmpdir = tmpdir
         self.port = port
+        self.ops = ops or []
+        self.extra_args = extra_args or []
         self.proc = None
         self.log_path = os.path.join(tmpdir, "server-test.log")
         self._log_file = None
@@ -185,10 +196,14 @@ class IsolatedServer:
         )
         with open(os.path.join(self.tmpdir, "server.properties"), "w", encoding="utf-8") as f:
             f.write(props)
+        if self.ops:
+            with open(os.path.join(self.tmpdir, "ops.txt"), "w", encoding="utf-8") as f:
+                for entry in self.ops:
+                    f.write(entry if entry.endswith("\n") else entry + "\n")
         os.makedirs(os.path.join(self.tmpdir, "plugins"), exist_ok=True)
         self._log_file = open(self.log_path, "ab+")
         self.proc = subprocess.Popen(
-            [BIN_PATH],
+            [BIN_PATH, *self.extra_args],
             cwd=self.tmpdir,
             stdout=self._log_file,
             stderr=subprocess.STDOUT,
@@ -310,7 +325,7 @@ class Proto47Client:
             except (ConnectionError, OSError, ValueError):
                 break
 
-    def wait_for_spawn(self, timeout: float = 8.0):
+    def wait_for_spawn(self, timeout: float = 15.0):
         end = time.monotonic() + timeout
         self.sock.settimeout(TIMEOUT)
         while time.monotonic() < end and not getattr(self, "got_pos", False):
@@ -335,6 +350,17 @@ class Proto47Client:
         before = len(self.chats)
         self.send_pkt(0x01, write_string(msg))
         self.drain(wait)
+        return self.chats[before:]
+
+    def chat_wait_for(self, msg: str, needle: str, timeout: float = 4.0):
+        before = len(self.chats)
+        self.send_pkt(0x01, write_string(msg))
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            self.drain(0.25)
+            new_msgs = self.chats[before:]
+            if any(needle in m for m in new_msgs):
+                return new_msgs
         return self.chats[before:]
 
     def close(self):
@@ -398,6 +424,27 @@ def run_static_checks():
         "counter % 200 == 0 && dirty && autosave_on" in src,
     )
 
+    check(
+        "static: direct /stop /save-off /save-on /save-all handlers check admin_op_level < 4",
+        all(
+            re.search(pat, src) is not None
+            for pat in (
+                r'else if cmd == "/save-all" \{\s*if admin_op_level\(&world, &name\) < 4 \{',
+                r'else if cmd == "/save-off" \|\| cmd == "/save-on" \{\s*if admin_op_level\(&world, &name\) < 4 \{',
+                r'else if cmd == "/stop" \{\s*if admin_op_level\(&world, &name\) < 4 \{',
+            )
+        ),
+    )
+
+    m_valid = re.search(r"fn save_is_valid\(text: &str\) -> bool \{(.*?)\n\}", src, re.DOTALL)
+    check(
+        "static: save_is_valid checks SAVEFORMAT header and strict 16-hex END_STATE",
+        m_valid is not None
+        and "take(3)" in m_valid.group(1)
+        and 'starts_with("SAVEFORMA")' in m_valid.group(1)
+        and "hash_str.len() != 16" in m_valid.group(1),
+    )
+
 
 # ---------------------------------------------------------------------------
 # Live tests
@@ -410,7 +457,7 @@ def run_live_tests():
     # Test (a), (b), (c), (d) in isolated tempdir
     tmpdir = tempfile.mkdtemp(prefix="rc32_save_")
     port = free_port()
-    srv = IsolatedServer(tmpdir, port)
+    srv = IsolatedServer(tmpdir, port, ops=["AliceRC32:4", "BobRC32:4"])
     state_path = os.path.join(tmpdir, STATE_NAME)
     tmp_path = os.path.join(tmpdir, TMP_NAME)
     bak_path = os.path.join(tmpdir, BAK_NAME)
@@ -529,7 +576,7 @@ def run_live_tests():
         with open(state_path, "w", encoding="utf-8") as f:
             f.write(s4_text[: max(1, len(s4_text) // 2)])  # truncated, missing END_STATE
 
-        srv2 = IsolatedServer(tmpdir, free_port())
+        srv2 = IsolatedServer(tmpdir, free_port(), ops=["AliceRC32:4", "BobRC32:4"])
         try:
             srv2.start()
             bob = Proto47Client(srv2.port, "BobRC32").login()
@@ -561,7 +608,7 @@ def run_live_tests():
     # ---- (e) Retrocompatibilite legacy (v26 without SAVEFORMAT 4 / END_STATE) ----
     legacy_dir = tempfile.mkdtemp(prefix="rc32_legacy_")
     legacy_port = free_port()
-    srv3 = IsolatedServer(legacy_dir, legacy_port)
+    srv3 = IsolatedServer(legacy_dir, legacy_port, ops=["CarolRC32:4"])
     try:
         legacy_state = os.path.join(legacy_dir, STATE_NAME)
         with open(legacy_state, "w", encoding="utf-8") as f:
@@ -590,6 +637,187 @@ def run_live_tests():
     finally:
         srv3.stop()
         shutil.rmtree(legacy_dir, ignore_errors=True)
+
+    # ---- (f) Non-op denied on /stop, /save-off, /save-on, /save-all ----
+    perm_dir = tempfile.mkdtemp(prefix="rc32_perm_")
+    perm_srv = IsolatedServer(perm_dir, free_port(), ops=["OpAdminRC32:4"])
+    perm_state = os.path.join(perm_dir, STATE_NAME)
+    try:
+        perm_srv.start()
+        nonop = Proto47Client(perm_srv.port, "NonOpRC32").login()
+        nonop.wait_for_spawn()
+        admin = Proto47Client(perm_srv.port, "OpAdminRC32").login()
+        admin.wait_for_spawn()
+
+        for denied_cmd in ("/save-all", "/save-off", "/save-on", "/stop"):
+            msgs = nonop.chat(denied_cmd, 0.5)
+            check(
+                f"live(f): non-op denied {denied_cmd}",
+                any("Permission refusee" in m for m in msgs),
+                str(msgs),
+            )
+        check(
+            "live(f): server still alive after non-op /stop",
+            perm_srv.proc is not None and perm_srv.proc.poll() is None,
+        )
+        check(
+            "live(f): non-op /save-all did not create state file",
+            not os.path.exists(perm_state),
+        )
+
+        # Verify non-op /save-off did NOT disable autosave
+        admin.chat("/setblock 20 70 20 41", 0.35)  # gold block (656)
+        deadline = time.monotonic() + 14.0
+        autosaved = False
+        while time.monotonic() < deadline:
+            admin.drain(0.5)
+            if os.path.isfile(perm_state):
+                cur = open(perm_state, "r", encoding="utf-8").read()
+                if "E 0 20 70 20 656" in cur and verify_v4_save(cur)[0]:
+                    autosaved = True
+                    break
+        check(
+            "live(f): autosave still active after non-op /save-off",
+            autosaved,
+        )
+        nonop.close()
+        admin.close()
+    finally:
+        perm_srv.stop()
+        shutil.rmtree(perm_dir, ignore_errors=True)
+
+    # ---- (g) Flipped byte / corrupt END_STATE checksum falls back to .bak ----
+    bak_good = make_v4_save([
+        "WORLDGEN 3",
+        "SAVEFORMAT 4",
+        "MOBSAVED 1",
+        "T 6000 0",
+        "E 0 19 70 19 656",  # gold block (41 << 4 = 656)
+    ])
+    main_valid = make_v4_save([
+        "WORLDGEN 3",
+        "SAVEFORMAT 4",
+        "MOBSAVED 1",
+        "T 6001 0",
+        "E 0 19 70 19 672",  # iron block (42 << 4 = 672)
+    ])
+    # Flip a byte in body (T 6001 -> T 6002) while leaving END_STATE untouched
+    main_flipped_body = main_valid.replace("T 6001 0", "T 6002 0")
+    # Corrupt END_STATE cases: uppercase hex, short hex, +-prefixed hex
+    end_idx = main_valid.rfind("END_STATE ") + len("END_STATE ")
+    orig_hex = main_valid[end_idx : end_idx + 16]
+    main_upper_hex = main_valid[:end_idx] + orig_hex.upper() + "\n"
+    main_short_hex = main_valid[:end_idx] + orig_hex[:12] + "\n"
+    main_plus_hex = main_valid[:end_idx] + "+" + orig_hex[1:] + "\n"
+
+    corrupt_cases = [
+        ("flipped body byte", main_flipped_body),
+        ("uppercase END_STATE hex", main_upper_hex),
+        ("short END_STATE hex", main_short_hex),
+        ("plus-prefixed END_STATE hex", main_plus_hex),
+        # ---- (h) Header-corrupt & truncated v4 saves ----
+        ("SAVEFORMAT 5 header", main_valid.replace("SAVEFORMAT 4", "SAVEFORMAT 5", 1)),
+        ("SAVEFORMA 4 typo header", main_valid.replace("SAVEFORMAT 4", "SAVEFORMA 4", 1)),
+        ("1-line truncated WORLDGEN 3", "WORLDGEN 3\n"),
+        ("2-line truncated WORLDGEN 3/SAVE", "WORLDGEN 3\nSAVE\n"),
+    ]
+    for label, bad_main in corrupt_cases:
+        cdir = tempfile.mkdtemp(prefix="rc32_corrupt_")
+        csrv = IsolatedServer(cdir, free_port(), ops=["CheckerRC32:4"])
+        try:
+            with open(os.path.join(cdir, STATE_NAME), "w", encoding="utf-8") as f:
+                f.write(bad_main)
+            with open(os.path.join(cdir, BAK_NAME), "w", encoding="utf-8") as f:
+                f.write(bak_good)
+            csrv.start()
+            cl = Proto47Client(csrv.port, "CheckerRC32").login()
+            cl.wait_for_spawn()
+            clog = csrv.read_log()
+            tf = cl.chat_wait_for("/testforblock 19 70 19 41", "Testforblock", 4.0)
+            check(
+                f"live(g/h): rejects {label} and falls back to .bak",
+                "endommage/invalide" in clog
+                and "restaure depuis aura-rattle-state.txt.bak" in clog
+                and any("reussi" in c and "bloc 41" in c for c in tf),
+                f"msgs={tf} log_tail={clog[-200:]!r}",
+            )
+            cl.close()
+        finally:
+            csrv.stop()
+            shutil.rmtree(cdir, ignore_errors=True)
+
+    # ---- (i) Saving over corrupt main preserves existing .bak ----
+    for label, bad_main in (
+        ("WORLDGEN 3\\n", "WORLDGEN 3\n"),
+        ("SAVEFORMAT 5", main_valid.replace("SAVEFORMAT 4", "SAVEFORMAT 5", 1)),
+    ):
+        pdir = tempfile.mkdtemp(prefix="rc32_keepbak_")
+        psrv = IsolatedServer(pdir, free_port(), ops=["KeeperRC32:4"])
+        try:
+            with open(os.path.join(pdir, STATE_NAME), "w", encoding="utf-8") as f:
+                f.write(bad_main)
+            with open(os.path.join(pdir, BAK_NAME), "w", encoding="utf-8") as f:
+                f.write(bak_good)
+            psrv.start()
+            cl = Proto47Client(psrv.port, "KeeperRC32").login()
+            cl.wait_for_spawn()
+            rsave = cl.chat("/save-all", 0.6)
+            bak_after = open(os.path.join(pdir, BAK_NAME), "r", encoding="utf-8").read()
+            main_after = open(os.path.join(pdir, STATE_NAME), "r", encoding="utf-8").read()
+            plog = psrv.read_log()
+            check(
+                f"live(i): /save-all over corrupt main ({label}) preserves .bak",
+                any("Monde sauvegarde" in c for c in rsave)
+                and bak_after == bak_good
+                and verify_v4_save(main_after)[0]
+                and "backup existant conserve" in plog,
+                f"rsave={rsave} bak_same={bak_after == bak_good} log_tail={plog[-220:]!r}",
+            )
+            cl.close()
+        finally:
+            psrv.stop()
+            shutil.rmtree(pdir, ignore_errors=True)
+
+    # ---- (j) .tmp fallback when main & .bak are absent or invalid ----
+    tmp_good = make_v4_save([
+        "WORLDGEN 3",
+        "SAVEFORMAT 4",
+        "MOBSAVED 1",
+        "T 6000 0",
+        "E 0 21 70 21 912",  # diamond block (57 << 4 = 912)
+    ])
+    for label, files in (
+        ("main & .bak absent", {TMP_NAME: tmp_good}),
+        (
+            "main & .bak invalid",
+            {
+                STATE_NAME: main_valid.replace("SAVEFORMAT 4", "SAVEFORMAT 5", 1),
+                BAK_NAME: "WORLDGEN 3\n",
+                TMP_NAME: tmp_good,
+            },
+        ),
+    ):
+        tdir = tempfile.mkdtemp(prefix="rc32_tmpfb_")
+        tsrv = IsolatedServer(tdir, free_port(), ops=["TmpUserRC32:4"])
+        try:
+            for fname, content in files.items():
+                with open(os.path.join(tdir, fname), "w", encoding="utf-8") as f:
+                    f.write(content)
+            tsrv.start()
+            cl = Proto47Client(tsrv.port, "TmpUserRC32").login()
+            cl.wait_for_spawn()
+            tlog = tsrv.read_log()
+            tf = cl.chat("/testforblock 21 70 21 57", 0.6)
+            check(
+                f"live(j): .tmp fallback when {label}",
+                "aura-rattle-state.txt.tmp" in tlog
+                and any("reussi" in c and "bloc 57" in c for c in tf),
+                f"msgs={tf} log_tail={tlog[-220:]!r}",
+            )
+            cl.close()
+        finally:
+            tsrv.stop()
+            shutil.rmtree(tdir, ignore_errors=True)
 
 
 def main():
