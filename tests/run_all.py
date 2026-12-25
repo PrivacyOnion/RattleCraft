@@ -87,6 +87,12 @@ SUITES: Tuple[SuiteSpec, ...] = (
         notes="static regression check (RC-18)",
     ),
     SuiteSpec(
+        name="test_rc31_neg_coords.py:static",
+        file="test_rc31_neg_coords.py",
+        kind="unit",
+        notes="static negative-coordinate check (RC-31); clears RATTLECRAFT_BIN so live phase is skipped",
+    ),
+    SuiteSpec(
         name="test_teleport_confirm.py",
         file="test_teleport_confirm.py",
         kind="unit",
@@ -145,7 +151,7 @@ SUITES: Tuple[SuiteSpec, ...] = (
         name="test_v11.py",
         file="test_v11.py",
         kind="live",
-        notes="script does not return non-zero on assertion failure",
+        notes="RC-30: needs --op AliceV11 for admin commands on fresh server",
     ),
     SuiteSpec(name="test_v13.py", file="test_v13.py", kind="live"),
     SuiteSpec(name="test_v13_entities.py", file="test_v13_entities.py", kind="live"),
@@ -203,7 +209,25 @@ SUITES: Tuple[SuiteSpec, ...] = (
     SuiteSpec(name="test_1to1_gameplay_full.py", file="test_1to1_gameplay_full.py", kind="live"),
     SuiteSpec(name="test_1to1_entities_proto.py", file="test_1to1_entities_proto.py", kind="live"),
     SuiteSpec(name="test_1to1_entities_full.py", file="test_1to1_entities_full.py", kind="live"),
-    # --- Self-managed heavy v26 live matrices (excluded by --fast) ---
+    # --- Self-managed heavy / specialized suites (excluded by --fast) ---
+    SuiteSpec(
+        name="test_rc30_ops_closed.py",
+        file="test_rc30_ops_closed.py",
+        kind="self_managed",
+        notes="static + self-managed RC-30 op-access checks; receives RATTLECRAFT_BIN (excluded by --fast)",
+    ),
+    SuiteSpec(
+        name="test_rc31_neg_coords.py",
+        file="test_rc31_neg_coords.py",
+        kind="self_managed",
+        notes="static + self-managed RC-31 4-quadrant live checks; receives RATTLECRAFT_BIN; legacy /op without --op fails under RC-30 (excluded by --fast)",
+    ),
+    SuiteSpec(
+        name="test_rc33_fuzz_packets.py",
+        file="test_rc33_fuzz_packets.py",
+        kind="self_managed",
+        notes="self-managed RC-33 malformed-packet regressions + fuzzer; receives RATTLECRAFT_BIN (excluded by --fast)",
+    ),
     SuiteSpec(
         name="test_v26_live_world.py",
         file="test_v26_live_world.py",
@@ -314,13 +338,19 @@ def _tail(text: str, max_lines: int = 30, max_chars: int = 2000) -> str:
     return joined
 
 
-def _build_env(extra: Optional[Dict[str, str]] = None, bin_path: Optional[Path] = None) -> Dict[str, str]:
+def _build_env(
+    extra: Optional[Dict[str, str]] = None,
+    bin_path: Optional[Path] = None,
+    clear_bin: bool = False,
+) -> Dict[str, str]:
     env = os.environ.copy()
     existing_pp = env.get("PYTHONPATH", "")
     tests_str = str(TESTS_DIR)
     env["PYTHONPATH"] = f"{tests_str}:{existing_pp}" if existing_pp else tests_str
     env["PYTHONUNBUFFERED"] = "1"
-    if bin_path is not None:
+    if clear_bin:
+        env.pop("RATTLECRAFT_BIN", None)
+    elif bin_path is not None:
         env["RATTLECRAFT_BIN"] = str(bin_path)
     if extra:
         env.update(extra)
@@ -364,7 +394,7 @@ def _run_subprocess(
 def _run_unit_suite(suite: SuiteSpec, timeout: int) -> Dict:
     script = str(TESTS_DIR / suite.file)
     cmd = [sys.executable, script, *suite.args]
-    rc, out, dur, timed_out = _run_subprocess(cmd, _build_env(), timeout)
+    rc, out, dur, timed_out = _run_subprocess(cmd, _build_env(clear_bin=True), timeout)
     return {
         "name": suite.name,
         "file": suite.file,
@@ -404,6 +434,7 @@ def _run_live_suite(
     bin_path: Path,
     timeout: int,
     startup_timeout: float,
+    op_args: Tuple[str, ...] = (),
 ) -> Dict:
     script = str(TESTS_DIR / suite.file)
     t_suite = time.monotonic()
@@ -442,9 +473,12 @@ def _run_live_suite(
 
             server_log = tmpdir / f"server-{phase_name}.log"
             t_phase = time.monotonic()
+            server_cmd = [str(bin_path), str(port)]
+            for op in op_args:
+                server_cmd.extend(["--op", op])
             with open(server_log, "wb") as log_f:
                 proc = subprocess.Popen(
-                    [str(bin_path), str(port)],
+                    server_cmd,
                     cwd=str(tmpdir),
                     stdout=log_f,
                     stderr=subprocess.STDOUT,
@@ -597,6 +631,18 @@ def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
         default=None,
         help="Path to the RattleCraft server binary (overrides RATTLECRAFT_BIN).",
     )
+    parser.add_argument(
+        "--op",
+        dest="ops",
+        action="append",
+        default=[],
+        metavar="NAME[:LEVEL]",
+        help=(
+            "Pass --op NAME[:LEVEL] to managed live servers (RC-30 closed "
+            "default operator access; legacy live tests using /op or admin "
+            "commands need --op <name> or ops.txt)."
+        ),
+    )
     return parser.parse_args(argv)
 
 
@@ -644,7 +690,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         else:
             tmo = args.timeout if args.timeout is not None else DEFAULT_SUITE_TIMEOUT
             assert bin_path is not None
-            res = _run_live_suite(suite, bin_path, tmo, args.startup_timeout)
+            res = _run_live_suite(suite, bin_path, tmo, args.startup_timeout, tuple(args.ops))
 
         results.append(res)
         status = res["status"]

@@ -5,10 +5,10 @@ RATTLECRAFT_BIN ?=
 .PHONY: build test test-unit clean
 
 build:
-	@if [ -f Cargo.toml ]; then \
-		cargo build --release; \
+	@if [ -f Rattle.json ]; then \
+		cargo-rattle build --release; \
 	else \
-		echo "Error: Cargo.toml not found (RC-01 build manifest not merged yet)." >&2; \
+		echo "Error: Rattle.json not found (RC-01 build manifest not merged yet)." >&2; \
 		exit 1; \
 	fi
 
