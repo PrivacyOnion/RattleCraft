@@ -1,6 +1,7 @@
 // Survie et combat vanilla 1.8.9 : un seul chemin pour blesser un joueur
 // (invulnerabilite, blocage, armure, resistance, protection, absorption),
 // la faim, le feu, les projectiles et l'etat visible par les autres.
+use crate::net::Link;
 use super::*;
 
 pub const HURT_MELEE: i32 = 0;
@@ -105,7 +106,7 @@ pub fn vitals_tick(world: &World, counter: u64) {
         let in_lava = feet == 10 || feet == 11 || head == 10 || head == 11;
         let in_flames = feet == 51 || head == 51;
         let wet = in_water || (raining && *dim == 0 && open_sky(world, bx, by + 2, bz));
-        let mut air_note: Option<(Arc<Mutex<TcpStream>>, i32)> = None;
+        let mut air_note: Option<(Arc<Link>, i32)> = None;
         {
             let mut g = world.lock();
             let tick = g.tick;
@@ -200,7 +201,7 @@ pub fn open_sky(world: &World, x: i32, y: i32, z: i32) -> bool {
 // EntityPlayerMP.onUpdateEntity : vie/faim au joueur quand elles changent,
 // etat visible (feu, accroupi, sprint, objet en main) et coups aux autres.
 pub fn broadcast_state(world: &World) {
-    let mut own: Vec<(Arc<Mutex<TcpStream>>, Vec<u8>)> = Vec::new();
+    let mut own: Vec<(Arc<Link>, Vec<u8>)> = Vec::new();
     let mut shown: Vec<(i32, i32, u32, Vec<u8>)> = Vec::new();
     {
         let mut g = world.lock();
@@ -369,7 +370,7 @@ pub fn projectile_tick(world: &World) {
                 let mut g = world.lock();
                 let tick = g.tick;
                 let pvp = g.pvp_on;
-                let mut push: Option<(Arc<Mutex<TcpStream>>, Vec<u8>)> = None;
+                let mut push: Option<(Arc<Link>, Vec<u8>)> = None;
                 for p in g.players.iter_mut() {
                     if p.eid != target || (owner_is_player && owner != target && !pvp) { continue; }
                     let hk = if kind == 60 { HURT_ARROW } else if kind == 64 { HURT_FIRE } else { HURT_ARROW };
@@ -637,7 +638,7 @@ fn pearl_land(world: &World, owner: i32, at: (f64, f64, f64), dim: i32) {
     let tx = {
         let mut g = world.lock();
         let tick = g.tick;
-        let mut out: Option<Arc<Mutex<TcpStream>>> = None;
+        let mut out: Option<Arc<Link>> = None;
         for pl in g.players.iter_mut() {
             if pl.eid == owner && pl.dim == dim && pl.health > 0.0 {
                 pl.x = at.0; pl.y = at.1; pl.z = at.2;
@@ -740,7 +741,7 @@ pub fn instant_player(world: &World, eid: i32, effect: u8, amp: u8, scale: f32) 
 // Rend l'eid du joueur touche.
 pub fn mob_melee(world: &World, mob_eid: i32, dim: i32, at: (f64, f64, f64), dmg: f32,
                  effect: Option<(u8, i32)>) -> Option<i32> {
-    let mut push: Option<(Arc<Mutex<TcpStream>>, Vec<u8>)> = None;
+    let mut push: Option<(Arc<Link>, Vec<u8>)> = None;
     let mut back = 0.0f32;
     let victim = {
         let mut g = world.lock();
@@ -1073,7 +1074,7 @@ pub fn player_attacks_player(world: &World, eid: i32, target: i32, weapon: (i16,
     };
     let knock = ench_level_of(weapon, nbt, 19);
     let fire = ench_level_of(weapon, nbt, 20);
-    let mut out: Option<(Arc<Mutex<TcpStream>>, Vec<u8>, bool, String)> = None;
+    let mut out: Option<(Arc<Link>, Vec<u8>, bool, String)> = None;
     let mut crit = false;
     {
         let mut g = world.lock();

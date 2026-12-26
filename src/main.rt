@@ -21,6 +21,7 @@ mod blocks;
 mod craft;
 mod machines;
 mod modern;
+mod net;
 mod survival;
 mod tags;
 
@@ -1664,7 +1665,7 @@ struct PlayerInfo {
     eid: i32,
     name: String,
     uuid: String,
-    tx: Arc<Mutex<TcpStream>>,
+    tx: Arc<net::Link>,
     x: f64,
     y: f64,
     z: f64,
@@ -2632,7 +2633,7 @@ const COMPRESSION_THRESHOLD: usize = 256;
 
 // Un client 1.21.1 recoit la traduction du paquet (src/modern.rt).
 #[unconfined]
-fn send_packet(tx: &Arc<Mutex<TcpStream>>, compressed: bool, id: u32, payload: &[u8]) -> bool {
+fn send_packet(tx: &Arc<net::Link>, compressed: bool, id: u32, payload: &[u8]) -> bool {
     if let Some(frames) = modern::outgoing(tx, id, payload) {
         for (i, p) in frames.iter() {
             if !send_frame(tx, compressed, *i, p) {
@@ -2644,17 +2645,13 @@ fn send_packet(tx: &Arc<Mutex<TcpStream>>, compressed: bool, id: u32, payload: &
     send_frame(tx, compressed, id, payload)
 }
 
-fn send_frame(tx: &Arc<Mutex<TcpStream>>, compressed: bool, id: u32, payload: &[u8]) -> bool {
+fn send_frame(tx: &Arc<net::Link>, compressed: bool, id: u32, payload: &[u8]) -> bool {
     write_frames(tx, &encode_frame(compressed, id, payload))
 }
 
 #[unconfined]
-fn write_frames(tx: &Arc<Mutex<TcpStream>>, frames: &[u8]) -> bool {
-    let mut stream = tx.lock();
-    match stream.write_all(frames) {
-        Ok(()) => stream.flush().is_ok(),
-        Err(_) => false,
-    }
+fn write_frames(tx: &Arc<net::Link>, frames: &[u8]) -> bool {
+    net::send(tx, frames)
 }
 
 fn encode_frame(compressed: bool, id: u32, payload: &[u8]) -> Vec<u8> {
@@ -2764,7 +2761,7 @@ fn read_packet(stream: &mut TcpStream, compressed: bool) -> (i32, Vec<u8>) {
 }
 
 fn broadcast(world: &World, except_eid: i32, id: u32, payload: &[u8]) {
-    let targets: Vec<Arc<Mutex<TcpStream>>> = {
+    let targets: Vec<Arc<net::Link>> = {
         let g = world.lock();
         let mut v = Vec::new();
         for p in g.players.iter() {
@@ -3288,7 +3285,7 @@ fn log_near_leaf(world: &World, dim: i32, x: i32, y: i32, z: i32) -> bool {
 // l'auront avec le chunk. Un chunk de marge couvre un joueur qui vient d'avancer.
 fn broadcast_block(world: &World, dim: i32, x: i32, z: i32, payload: &[u8]) {
     let (cx, cz) = (x.div_euclid(16), z.div_euclid(16));
-    let targets: Vec<Arc<Mutex<TcpStream>>> = {
+    let targets: Vec<Arc<net::Link>> = {
         let g = world.lock();
         let reach = g.view_distance.clamp(2, 7) + 1;
         g.players.iter()
@@ -3300,7 +3297,7 @@ fn broadcast_block(world: &World, dim: i32, x: i32, z: i32, payload: &[u8]) {
 }
 
 fn broadcast_dim(world: &World, dim: i32, except_eid: i32, id: u32, payload: &[u8]) {
-    let targets: Vec<Arc<Mutex<TcpStream>>> = {
+    let targets: Vec<Arc<net::Link>> = {
         let g = world.lock();
         let mut v = Vec::new();
         for p in g.players.iter() {
@@ -3811,7 +3808,7 @@ fn spawn_vehicle_data(world: &World, kind: i32, x: f64, y: f64, z: f64, dim: i32
     eid
 }
 
-fn send_world_entities(tx: &Arc<Mutex<TcpStream>>, world: &World, dim: i32) {
+fn send_world_entities(tx: &Arc<net::Link>, world: &World, dim: i32) {
     let (mobs, drops, vehicles) = {
         let mut g = world.lock();
         // v13: variant/hp/flags/age depuis EntStore pour la metadata 0x1C.
@@ -5004,9 +5001,9 @@ fn ent_apply_events(world: &World, events: Vec<(i32, i32, i32, i32, i32)>) {
             }
             18 => {
                 // Fatigue ancien gardien : effet 4, amplificateur a, duree b.
-                let targets: Vec<(Arc<Mutex<TcpStream>>, i32)> = {
+                let targets: Vec<(Arc<net::Link>, i32)> = {
                     let g = world.lock();
-                    let mut v: Vec<(Arc<Mutex<TcpStream>>, i32)> = Vec::new();
+                    let mut v: Vec<(Arc<net::Link>, i32)> = Vec::new();
                     for p in g.players.iter() {
                         if p.dim == dim {
                             v.push((Arc::clone(&p.tx), p.eid));
@@ -5582,9 +5579,9 @@ fn mech_bridge(world: &World, dim: i32, cx: i32, cy: i32, cz: i32, mode: i32, ki
             broadcast_dim(world, dim, -1, 0x29, &sound_payload(
                 "random.explode", x as f64, y as f64, z as f64, 4.0, 63));
             broadcast_dim(world, dim, -1, 0x2A, &particle_payload(0, x as f64, y as f64, z as f64, 40));
-            let hurt: Vec<(Arc<Mutex<TcpStream>>, f32, i32)> = {
+            let hurt: Vec<(Arc<net::Link>, f32, i32)> = {
                 let mut g = world.lock();
-                let mut v: Vec<(Arc<Mutex<TcpStream>>, f32, i32)> = Vec::new();
+                let mut v: Vec<(Arc<net::Link>, f32, i32)> = Vec::new();
                 let tick = g.tick;
                 for p in g.players.iter_mut() {
                     if p.dim == dim && p.gamemode == 0 {
@@ -5792,7 +5789,7 @@ fn explode_with_power(world: &World, dim: i32, cx: i32, cy: i32, cz: i32, power:
     pkt.extend_from_slice(&0.0f32.to_be_bytes());
     broadcast_dim(world, dim, -1, 0x27, &pkt);
     broadcast_dim(world, dim, -1, 0x29, &sound_payload("random.explode", cx as f64, cy as f64, cz as f64, 4.0, 63));
-    let hurt: Vec<(Arc<Mutex<TcpStream>>, f32, i32)> = {
+    let hurt: Vec<(Arc<net::Link>, f32, i32)> = {
         let mut g = world.lock();
         let mut out = Vec::new();
         let tick = g.tick;
@@ -7024,7 +7021,7 @@ fn wither_skull_impact(world: &World, dim: i32, x: f64, y: f64, z: f64, blue: bo
     }
     // Effet wither (id 20, 10 s) sur les joueurs survie proches.
     // Paquet effet par joueur concerne (eid dans le payload).
-    let with_eid: Vec<(Arc<Mutex<TcpStream>>, i32)> = {
+    let with_eid: Vec<(Arc<net::Link>, i32)> = {
         let g = world.lock();
         let mut v = Vec::new();
         for p in g.players.iter() {
@@ -7439,7 +7436,7 @@ fn wither_dragon_tick(world: &World, counter: u64) {
                 set_block_dim(world, 1, *dpx, *dpy, *dpz, *st);
             }
             if dres.spawn_xp > 0 {
-                let xp_targets: Vec<(Arc<Mutex<TcpStream>>, i32, f32, i32)> = {
+                let xp_targets: Vec<(Arc<net::Link>, i32, f32, i32)> = {
                     let mut g = world.lock();
                     let mut out = Vec::new();
                     for pl in g.players.iter_mut() {
@@ -7491,7 +7488,7 @@ fn wither_dragon_tick(world: &World, counter: u64) {
                 let hurt = {
                     let mut g = world.lock();
                     let tick = g.tick;
-                    let mut out: Option<(Arc<Mutex<TcpStream>>, f32, i32)> = None;
+                    let mut out: Option<(Arc<net::Link>, f32, i32)> = None;
                     for p in g.players.iter_mut() {
                         if p.eid == n.0 && p.gamemode == 0 {
                             if !survival::player_hurt(p, contact_dmg, survival::HURT_MELEE, false, tick) { continue; }
@@ -8376,7 +8373,7 @@ fn horse_window_store(world: &World, eid: i32, slots: Vec<(i16, u8, i16, i32)>) 
 }
 
 // A la fin de send_world_entities: cristaux, metadata boss/cheval, attach.
-fn boss_vehicle_send_entities(tx: &Arc<Mutex<TcpStream>>, world: &World, dim: i32) {
+fn boss_vehicle_send_entities(tx: &Arc<net::Link>, world: &World, dim: i32) {
     let (crystals, bosses, horses, attaches) = {
         let g = world.lock();
         let mut cr: Vec<(i32, f64, f64, f64)> = Vec::new();
@@ -8761,7 +8758,7 @@ fn v17_abilities_payload(flags: u8, walk: f32) -> Vec<u8> {
 }
 fn v17_player_environment(world: &World, counter: u64) {
     // Suffocation, cactus, ralentissements, courant, particules.
-    let snap: Vec<(i32, Arc<Mutex<TcpStream>>, f64, f64, f64, i32, i32, bool)> = {
+    let snap: Vec<(i32, Arc<net::Link>, f64, f64, f64, i32, i32, bool)> = {
         let g = world.lock();
         g.players.iter().map(|p| (p.eid, Arc::clone(&p.tx), p.x, p.y, p.z, p.dim, p.gamemode, p.sprinting)).collect()
     };
@@ -9981,7 +9978,7 @@ fn mob_track_range(kind: i32) -> f64 {
 fn send_mob_moves(world: &World, moves: &[(i32, f64, f64, f64, i32)], guided: &[i32],
                   counter: u64, sent: &mut HashMap<i32, (i32, i32, i32)>) {
     if moves.is_empty() { return; }
-    let (viewers, kinds): (Vec<(Arc<Mutex<TcpStream>>, i32, f64, f64)>, HashMap<i32, i32>) = {
+    let (viewers, kinds): (Vec<(Arc<net::Link>, i32, f64, f64)>, HashMap<i32, i32>) = {
         let g = world.lock();
         (g.players.iter().map(|p| (Arc::clone(&p.tx), p.dim, p.x, p.z)).collect(),
          g.mobs.iter().map(|m| (m.eid, m.kind)).collect())
@@ -10018,6 +10015,7 @@ fn world_tick(world: World, queue: LogQueue) {
     let mut bench_buf: String = String::new();
     let mut bench_buffered: u64 = 0;
     let mut counter: u64 = 0;
+    let mut next_tick = std::time::Instant::now();
     let mut mob_sent: HashMap<i32, (i32, i32, i32)> = HashMap::new();
     loop {
         let tick_start = std::time::Instant::now();
@@ -10373,7 +10371,7 @@ fn world_tick(world: World, queue: LogQueue) {
                 }
             }
             }
-            let mut hurts: Vec<(Arc<Mutex<TcpStream>>, f32, i32)> = Vec::new();
+            let mut hurts: Vec<(Arc<net::Link>, f32, i32)> = Vec::new();
             if !hurt_eids.is_empty() {
                 // v12 w19: degats melee attribut vanilla + scaling difficulte
                 let mut dmg_rng: u64 = hash2i(counter as i32, 99, 777);
@@ -10478,7 +10476,7 @@ fn world_tick(world: World, queue: LogQueue) {
                 }
                 v20_end_exit_portal(&world);
                 let xp_amt = if dres.spawn_xp > 0 { dres.spawn_xp } else { 12000 };
-                let xp_targets: Vec<(Arc<Mutex<TcpStream>>, i32, f32, i32)> = {
+                let xp_targets: Vec<(Arc<net::Link>, i32, f32, i32)> = {
                     let mut g = world.lock();
                     let mut out = Vec::new();
                     for pl in g.players.iter_mut() {
@@ -10576,13 +10574,20 @@ fn world_tick(world: World, queue: LogQueue) {
                 bench_buffered = 0;
             }
         }
-        if spent < Duration::from_millis(50) {
-            thread::sleep(Duration::from_millis(50) - spent);
+        // Comme vanilla : un tick en retard est rattrape en enchainant les
+        // suivants ; au-dela de 2 s de retard, il est abandonne.
+        next_tick = next_tick + Duration::from_millis(50);
+        let now = std::time::Instant::now();
+        if next_tick > now {
+            thread::sleep(next_tick - now);
+        } else if now - next_tick > Duration::from_millis(2000) {
+            log(&queue, format!("Le serveur ne suit pas : {} ms de retard abandonnes", (now - next_tick).as_millis()));
+            next_tick = now;
         }
     }
 }
 
-fn send_dimension(tx: &Arc<Mutex<TcpStream>>, world: &World, eid: i32, dim: i32, x: f64, y: f64, z: f64, yaw: f32, pitch: f32, gamemode: i32, sent_chunks: &mut HashSet<(i32, i32)>) {
+fn send_dimension(tx: &Arc<net::Link>, world: &World, eid: i32, dim: i32, x: f64, y: f64, z: f64, yaw: f32, pitch: f32, gamemode: i32, sent_chunks: &mut HashSet<(i32, i32)>) {
     {
         let mut g = world.lock();
         for pl in g.players.iter_mut() {
@@ -10751,7 +10756,7 @@ fn click_apply(cursor: (i16, u8, i16, i32), current: (i16, u8, i16, i32), button
     }
     (current, cursor)
 }
-fn send_window_property(tx: &Arc<Mutex<TcpStream>>, wid: u8, prop: i16, value: i16) {
+fn send_window_property(tx: &Arc<net::Link>, wid: u8, prop: i16, value: i16) {
     let mut payload = Vec::new();
     payload.push(wid);
     payload.extend_from_slice(&prop.to_be_bytes());
@@ -10842,7 +10847,7 @@ fn trade_list_payload_entity(world: &World, eid: i32) -> Vec<u8> {
 
 // Vide les deux cases de paiement dans l'inventaire puis y met ce que
 // demande l'offre choisie, et renvoie la fenetre.
-fn trade_fill(world: &World, eid: i32, offer: usize, tx: &Arc<Mutex<TcpStream>>,
+fn trade_fill(world: &World, eid: i32, offer: usize, tx: &Arc<net::Link>,
               trade: &mut Vec<(i16, u8, i16, i32)>,
               inventory: &mut Vec<(i16, u8, i16, i32)>, inv_nbt: &mut Vec<Vec<u8>>) {
     let offers = match ent_villager_snapshot(world, eid) { Some(v) => v.3, None => return };
@@ -11236,7 +11241,7 @@ fn admin_chat_to(world: &World, eid: i32, text: &str) {
     if eid < 0 { return; }
     let tx = {
         let g = world.lock();
-        let mut found: Option<Arc<Mutex<TcpStream>>> = None;
+        let mut found: Option<Arc<net::Link>> = None;
         for p in g.players.iter() {
             if p.eid == eid { found = Some(Arc::clone(&p.tx)); }
         }
@@ -11445,7 +11450,7 @@ fn admin_login_denied_ip(world: &World, name: &str,
 fn admin_kick_player(world: &World, name: &str, reason: &str) -> bool {
     let tx = {
         let g = world.lock();
-        let mut found: Option<Arc<Mutex<TcpStream>>> = None;
+        let mut found: Option<Arc<net::Link>> = None;
         for p in g.players.iter() {
             if admin_eq_ci(&p.name, name) {
                 found = Some(Arc::clone(&p.tx));
@@ -11456,8 +11461,7 @@ fn admin_kick_player(world: &World, name: &str, reason: &str) -> bool {
     match tx {
         Some(tx) => {
             let _ = send_packet(&tx, true, 0x40, &admin_disconnect_payload(reason));
-            let stream = tx.lock();
-            let _ = stream.shutdown(std::net::Shutdown::Both);
+            net::close(&tx);
             true
         }
         None => false,
@@ -11476,7 +11480,7 @@ fn admin_player_state(world: &World, eid: i32) -> Option<(f64, f64, f64, i32, i3
 
 // Etat admin complet pour un joueur qui rejoint : statut op, objectifs,
 // scores, affichages, equipes.
-fn admin_send_admin_state(tx: &Arc<Mutex<TcpStream>>, world: &World, eid: i32, name: &str) {
+fn admin_send_admin_state(tx: &Arc<net::Link>, world: &World, eid: i32, name: &str) {
     let level = admin_op_level(world, name);
     let _ = send_packet(tx, true, 0x1A, &admin_op_status_payload(eid, level));
     let (objectives, scores, display, teams) = {
@@ -12910,9 +12914,9 @@ fn admin_cmdblock_execute(world: &World, dim: i32, x: i32, y: i32,
     if track && !message.is_empty() {
         // Retour aux ops de la dimension (gamerule commandBlockOutput
         // toujours actif ici, pas de gamerules dans ce serveur)
-        let targets: Vec<Arc<Mutex<TcpStream>>> = {
+        let targets: Vec<Arc<net::Link>> = {
             let g = world.lock();
-            let mut v: Vec<Arc<Mutex<TcpStream>>> = Vec::new();
+            let mut v: Vec<Arc<net::Link>> = Vec::new();
             for p in g.players.iter() {
                 if p.dim != dim { continue; }
                 let mut level = 0;
@@ -13035,7 +13039,7 @@ fn admin_cmd_moderation(world: &World, ctx: &CmdCtx, cmd: &str,
         if target_eid >= 0 {
             let tx = {
                 let g = world.lock();
-                let mut found: Option<Arc<Mutex<TcpStream>>> = None;
+                let mut found: Option<Arc<net::Link>> = None;
                 for p in g.players.iter() {
                     if p.eid == target_eid {
                         found = Some(Arc::clone(&p.tx));
@@ -13061,7 +13065,7 @@ fn admin_cmd_moderation(world: &World, ctx: &CmdCtx, cmd: &str,
             before != g.ops.len()
         };
         if removed {
-            let online: Option<(i32, Arc<Mutex<TcpStream>>)> = {
+            let online: Option<(i32, Arc<net::Link>)> = {
                 let g = world.lock();
                 g.players.iter()
                     .find(|p| admin_eq_ci(&p.name, &target))
@@ -13466,7 +13470,7 @@ fn admin_exec(world: &World, ctx: &CmdCtx,
                         }
                         let (tx, yaw, pitch) = {
                             let mut g = world.lock();
-                            let mut found: Option<Arc<Mutex<TcpStream>>> = None;
+                            let mut found: Option<Arc<net::Link>> = None;
                             let mut yaw = 0.0f32;
                             let mut pitch = 0.0f32;
                             if t.is_player {
@@ -13537,7 +13541,7 @@ fn admin_exec(world: &World, ctx: &CmdCtx,
                 for t in targets.iter() {
                     let update = {
                         let mut g = world.lock();
-                        let mut out: Option<(Arc<Mutex<TcpStream>>, f32, i32)> = None;
+                        let mut out: Option<(Arc<net::Link>, f32, i32)> = None;
                         if t.is_player {
                             for p in g.players.iter_mut() {
                                 if p.eid == t.eid {
@@ -13581,7 +13585,7 @@ fn admin_exec(world: &World, ctx: &CmdCtx,
                     if !t.is_player { continue; }
                     let tx = {
                         let mut g = world.lock();
-                        let mut found: Option<Arc<Mutex<TcpStream>>> = None;
+                        let mut found: Option<Arc<net::Link>> = None;
                         for p in g.players.iter_mut() {
                             if p.eid == t.eid {
                                 p.gamemode = mode;
@@ -14216,7 +14220,7 @@ fn admin_exec(world: &World, ctx: &CmdCtx,
                 let mut n=0;
                 for t in targets.iter() {
                     if !t.is_player { continue; }
-                    let removed: Vec<(Arc<Mutex<TcpStream>>,u8)> = {
+                    let removed: Vec<(Arc<net::Link>,u8)> = {
                         let mut g=world.lock(); let mut v=Vec::new();
                         for pl in g.players.iter_mut() { if pl.eid==t.eid { for e in pl.effects.iter() { v.push((Arc::clone(&pl.tx),e.id)); } pl.effects.clear(); pl.absorption=0.0; if pl.health>20.0 {pl.health=20.0;} } }
                         v
@@ -15739,7 +15743,7 @@ fn plugin_queue_pending(world: &World, name: &str, out: &PlOutcome) {
 
 
 #[unconfined]
-fn plugin_apply_client(world: &World, tx: &Arc<Mutex<TcpStream>>, eid: i32, name: &str, out: &PlOutcome,
+fn plugin_apply_client(world: &World, tx: &Arc<net::Link>, eid: i32, name: &str, out: &PlOutcome,
     px: &mut f64, py: &mut f64, pz: &mut f64, pdim: &mut i32, pyaw: f32, ppitch: f32, gamemode: i32,
     inventory: &mut Vec<(i16, u8, i16, i32)>, sent_chunks: &mut HashSet<(i32, i32)>) -> bool {
     let mut kick = false;
@@ -21026,7 +21030,7 @@ fn mech_note_pitch_byte(note: u8) -> u8 {
 //         TOUT le flux suivant est chiffre, prefixe de longueur
 //         inclus, compression a l'interieur. C'EST LE GROS CHANTIER :
 //         send_packet/read_packet (1742/1777) et PlayerInfo.tx:
-//         Arc<Mutex<TcpStream>> + broadcast (1841) supposent un flux
+//         Arc<net::Link> + broadcast (1841) supposent un flux
 //         en clair partageable ; il faut un Cfb8 par connexion cote
 //         envoi (dans le Mutex du tx) et un cote reception (local a
 //         handle_client), chiffres apres cadrage / dechiffres avant
@@ -23918,7 +23922,7 @@ fn v23_return_items(world: &World,
     }
 }
 // Fin du login 1.21.1 puis phase de configuration (registres, etiquettes).
-fn modern_login(stream: &mut TcpStream, tx: &Arc<Mutex<TcpStream>>, uuid: &str, name: &str) -> bool {
+fn modern_login(stream: &mut TcpStream, tx: &Arc<net::Link>, uuid: &str, name: &str) -> bool {
     let digits: Vec<u8> = uuid.bytes().filter(|c| *c != b'-').collect();
     let raw: Vec<u8> = digits.chunks(2)
         .map(|p| u8::from_str_radix(std::str::from_utf8(p).unwrap_or("0"), 16).unwrap_or(0))
@@ -23955,6 +23959,15 @@ fn modern_login(stream: &mut TcpStream, tx: &Arc<Mutex<TcpStream>>, uuid: &str, 
     true
 }
 
+// Ferme la file d'envoi a toute sortie de handle_client.
+struct Closer(Arc<net::Link>);
+
+impl Drop for Closer {
+    fn drop(&mut self) {
+        net::close(&self.0);
+    }
+}
+
 fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
     let peer = match stream.peer_addr() {
         Ok(a) => format!("{}", a),
@@ -23966,11 +23979,12 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
     };
     let _ = stream.set_read_timeout(Some(Duration::from_secs(30)));
     let _ = stream.set_nodelay(true);
-    let tx = match stream.try_clone() {
-        Ok(s) => Arc::new(Mutex::new(s)),
-        Err(_) => return,
+    let tx = match net::open(&stream) {
+        Some(tx) => tx,
+        None => return,
     };
     modern::forget(&tx);
+    let _closer = Closer(Arc::clone(&tx));
 
     // Handshake
     let (status, body) = read_packet(&mut stream, false);
@@ -24357,6 +24371,7 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
             return;
         }
         tags::send_chunk_tiles(&tx, &world, cx, cz, join_dim);
+        net::pace(&tx);
         sent_chunks.insert((cx, cz));
         sent = sent.wrapping_add(1);
     }
@@ -24389,6 +24404,7 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
             return;
         }
         tags::send_chunk_tiles(&tx, &world, cx, cz, join_dim);
+        net::pace(&tx);
         sent_chunks.insert((cx, cz));
         sent = sent.wrapping_add(1);
     }
@@ -24668,6 +24684,7 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                                             wanted.insert((cx, cz));
                                             if !sent_chunks.contains(&(cx, cz)) {
                                                 let _ = send_packet(&tx, true, 0x21, &chunk_payload_dim(&world, cx, cz, pdim)); tags::send_chunk_tiles(&tx, &world, cx, cz, pdim);
+                                                net::pace(&tx);
                                                 sent_chunks.insert((cx, cz));
                                             }
                                         }
@@ -25250,7 +25267,7 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                     } else if cmd == "/tell" || cmd == "/msg" || cmd == "/w" {
                         let target = arg(1).to_string();
                         let text = parts[2..].join(" ");
-                        let txs: Vec<Arc<Mutex<TcpStream>>> = {
+                        let txs: Vec<Arc<net::Link>> = {
                             let g = world.lock();
                             g.players.iter()
                                 .filter(|pl| (pl.name == target || target == "@a" || target == "@p")
@@ -25416,7 +25433,7 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                                 let _ = send_packet(&tx, true, 0x02, &chat_payload("Arret du serveur (ATTENTION: echec de la sauvegarde)"));
                                 eprintln!("[stop] ATTENTION: echec de la sauvegarde lors de l'arret");
                             }
-                            { let mut s = tx.lock(); let _ = s.flush(); }
+                            net::drain(&tx);
                             let _ = std::io::stdout().flush();
                             let _ = std::io::stderr().flush();
                             if ok {
@@ -25519,7 +25536,7 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                         if !out.cancelled {
                             log(&queue, format!("[chat] {}: {}", name, msg));
                             let pkt = chat_payload(&format!("<{}> {}", name, msg));
-                            let recipients: Vec<Arc<Mutex<TcpStream>>> = {
+                            let recipients: Vec<Arc<net::Link>> = {
                                 let g = world.lock();
                                 g.players.iter()
                                     .filter(|pl| !bridge::entities::ignore_live_blocks(&g.ignore_live, &pl.name, &name))
@@ -25810,6 +25827,7 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                                 wanted.insert((cx, cz));
                                 if !sent_chunks.contains(&(cx, cz)) {
                                     let _ = send_packet(&tx, true, 0x21, &chunk_payload_dim(&world, cx, cz, pdim)); tags::send_chunk_tiles(&tx, &world, cx, cz, pdim);
+                                    net::pace(&tx);
                                     sent_chunks.insert((cx, cz));
                                 }
                             }
@@ -28679,7 +28697,7 @@ fn load_whitelist_file(world: &World) {
     }
 }
 
-fn require_op_chat(world: &World, tx: &Arc<Mutex<TcpStream>>,
+fn require_op_chat(world: &World, tx: &Arc<net::Link>,
                    name: &str, cmd: &str, required: i32) -> bool {
     if admin_op_level(world, name) < required {
         let _ = send_packet(tx, true, 0x02, &chat_payload(&format!(
@@ -30892,9 +30910,9 @@ fn v19_anvil_hurt(world: &World, f: &FallEnt) -> bool {
     if (f.state >> 4) != 145 || f.fall_dist <= 1.0 { return false; }
     let dmg = (((f.fall_dist - 1.0) * 2.0) as i32).clamp(1, 40);
     let mut mob_hit = false;
-    let hurt_players: Vec<(Arc<Mutex<TcpStream>>, f32, i32)> = {
+    let hurt_players: Vec<(Arc<net::Link>, f32, i32)> = {
         let mut g = world.lock();
-        let mut v: Vec<(Arc<Mutex<TcpStream>>, f32, i32)> = Vec::new();
+        let mut v: Vec<(Arc<net::Link>, f32, i32)> = Vec::new();
         let tick = g.tick;
         for p in g.players.iter_mut() {
             if p.dim == f.dim && p.gamemode == 0
@@ -31385,7 +31403,7 @@ fn v19_hopper_suck(world: &World, hx: i32, hy: i32, hz: i32, dim: i32) -> bool {
 }
 
 // ---- envoi au join / changement de dimension ----
-fn v19_send_drops_falling(tx: &Arc<Mutex<TcpStream>>, world: &World,
+fn v19_send_drops_falling(tx: &Arc<net::Link>, world: &World,
                           dim: i32) {
     let (items, falls) = {
         let g = world.lock();
@@ -32254,7 +32272,7 @@ fn v19_hopper_suck_all(world: &World) {
     for (dim,x,y,z) in hoppers.iter() { v19_hopper_suck(world,*x,*y,*z,*dim); }
 }
 fn v19_apply_effect_world(world: &World, eid: i32, id: u8, amp: u8, duration: i32) {
-    let mut out: Vec<(Arc<Mutex<TcpStream>>, Vec<u8>)> = Vec::new();
+    let mut out: Vec<(Arc<net::Link>, Vec<u8>)> = Vec::new();
     {
         let mut g = world.lock();
         let tick = g.tick;
@@ -32275,7 +32293,7 @@ fn v19_apply_effect_world(world: &World, eid: i32, id: u8, amp: u8, duration: i3
     for (tx,payload) in out.iter() { let _ = send_packet(tx,true,0x1D,payload); }
 }
 fn v19_effects_world_tick(world: &World) {
-    let mut updates: Vec<(Arc<Mutex<TcpStream>>,i32,f32,i32,Vec<u8>,u8)> = Vec::new();
+    let mut updates: Vec<(Arc<net::Link>,i32,f32,i32,Vec<u8>,u8)> = Vec::new();
     {
         let mut g = world.lock();
         let tick = g.tick;
@@ -34472,7 +34490,7 @@ fn v20_credits_payload() -> Vec<u8> {
 // derriere l'ecran de credits, comme le fait vanilla qui respawn
 // avant l'affichage... INCERTAIN sur l'ordre exact : si le client
 // 1.8.9 se comporte mal, differer send_dimension au 0x16).
-fn v20_end_exit(world: &World, tx: &Arc<Mutex<TcpStream>>, eid: i32,
+fn v20_end_exit(world: &World, tx: &Arc<net::Link>, eid: i32,
                 name: &str, gamemode: i32, yaw: f32, pitch: f32,
                 sent_chunks: &mut HashSet<(i32, i32)>) -> bool {
     let seen = {
@@ -34709,7 +34727,7 @@ fn v20_load_capes(path: &str, now_ms: i64)
 // ==================== v26 LIVE HELPERS ====================
 fn v26_elder_guardian_tick(world: &World, counter: u64) {
     if counter % 200 != 0 { return; }
-    let cursed_targets: Vec<(i32, i32, Arc<Mutex<TcpStream>>)> = {
+    let cursed_targets: Vec<(i32, i32, Arc<net::Link>)> = {
         let g = world.lock();
         let mut elders: Vec<(f64, f64, f64, i32)> = Vec::new();
         for m in g.mobs.iter() {
@@ -34717,7 +34735,7 @@ fn v26_elder_guardian_tick(world: &World, counter: u64) {
                 elders.push((m.x, m.y, m.z, m.dim));
             }
         }
-        let mut out: Vec<(i32, i32, Arc<Mutex<TcpStream>>)> = Vec::new();
+        let mut out: Vec<(i32, i32, Arc<net::Link>)> = Vec::new();
         if !elders.is_empty() {
             for pl in g.players.iter() {
                 if pl.gamemode != 0 && pl.gamemode != 2 { continue; }

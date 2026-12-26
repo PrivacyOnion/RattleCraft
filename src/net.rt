@@ -1,0 +1,124 @@
+// Envoi reseau hors des fils de jeu : une file et un fil d'ecriture par
+// connexion (comme vanilla avec Netty). Deposer un paquet ne bloque jamais,
+// l'ordre par connexion est conserve, et les paquets deposes a peu d'ecart
+// partent en une seule ecriture.
+
+use std::io::Write;
+use std::net::{Shutdown, TcpStream};
+use std::sync::{Arc, Condvar, Mutex};
+use std::thread;
+use std::time::{Duration, Instant};
+
+// Le fil d'ecriture attend ce delai apres le premier paquet pour grouper.
+const GATHER: Duration = Duration::from_millis(2);
+// Au-dela, l'envoi de chunks attend que le client suive (pace).
+const HIGH: usize = 2 * 1024 * 1024;
+// Au-dela, le client est considere perdu et deconnecte.
+const LIMIT: usize = 64 * 1024 * 1024;
+
+#[derive(Drop)]
+struct Queue {
+    buf: Vec<u8>,
+    writing: bool,
+    closed: bool,
+}
+
+#[derive(Drop)]
+pub struct Link {
+    queue: Mutex<Queue>,
+    changed: Condvar,
+    socket: TcpStream,
+}
+
+#[unconfined]
+pub fn open(stream: &TcpStream) -> Option<Arc<Link>> {
+    let socket = match stream.try_clone() { Ok(s) => s, Err(_) => return None };
+    let out = match stream.try_clone() { Ok(s) => s, Err(_) => return None };
+    let _ = out.set_write_timeout(Some(Duration::from_secs(30)));
+    let link = Arc::new(Link {
+        queue: Mutex::new(Queue { buf: Vec::new(), writing: false, closed: false }),
+        changed: Condvar::new(),
+        socket,
+    });
+    let writer = Arc::clone(&link);
+    thread::spawn(move || write_loop(writer, out));
+    Some(link)
+}
+
+#[unconfined]
+fn write_loop(link: Arc<Link>, mut out: TcpStream) {
+    loop {
+        {
+            let mut q = link.queue.lock();
+            while q.buf.is_empty() && !q.closed {
+                q = link.changed.wait(q);
+            }
+            if q.buf.is_empty() { break; }
+        }
+        thread::sleep(GATHER);
+        let bytes = {
+            let mut q = link.queue.lock();
+            q.writing = true;
+            std::mem::take(&mut q.buf)
+        };
+        let ok = match out.write_all(&bytes) { Ok(()) => out.flush().is_ok(), Err(_) => false };
+        let mut q = link.queue.lock();
+        q.writing = false;
+        if !ok {
+            q.closed = true;
+            q.buf.clear();
+        }
+        link.changed.notify_all();
+        if !ok { break; }
+    }
+    let _ = link.socket.shutdown(Shutdown::Both);
+}
+
+/// Depose des trames ; false si la connexion est fermee.
+#[unconfined]
+pub fn send(link: &Arc<Link>, bytes: &[u8]) -> bool {
+    let mut q = link.queue.lock();
+    if q.closed { return false; }
+    if q.buf.len() + bytes.len() > LIMIT {
+        q.closed = true;
+        q.buf.clear();
+        link.changed.notify_all();
+        let _ = link.socket.shutdown(Shutdown::Both);
+        return false;
+    }
+    let was_empty = q.buf.is_empty();
+    q.buf.extend_from_slice(bytes);
+    if was_empty { link.changed.notify_all(); }
+    true
+}
+
+/// Attend que la file redescende. Pour les fils de connexion qui envoient
+/// des chunks, jamais pour le tick.
+#[unconfined]
+pub fn pace(link: &Arc<Link>) {
+    let mut q = link.queue.lock();
+    while q.buf.len() > HIGH && !q.closed {
+        q = link.changed.wait(q);
+    }
+}
+
+/// Ferme apres avoir envoye ce qui est deja depose.
+#[unconfined]
+pub fn close(link: &Arc<Link>) {
+    let mut q = link.queue.lock();
+    q.closed = true;
+    link.changed.notify_all();
+}
+
+/// Attend (au plus 2 s) que tout soit parti, avant d'arreter le serveur.
+#[unconfined]
+pub fn drain(link: &Arc<Link>) {
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_secs(2) {
+        {
+            let q = link.queue.lock();
+            if (q.buf.is_empty() && !q.writing) || q.closed { return; }
+        }
+        thread::sleep(Duration::from_millis(5));
+    }
+}

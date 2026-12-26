@@ -1,5 +1,6 @@
 // Fours, alambics, entonnoirs et balises, regles 1.8.9, et fenetre
 // ouverte tenue a jour quand la machine ou un autre joueur la change.
+use crate::net::Link;
 use super::*;
 
 type Slot = (i16, u8, i16, i32);
@@ -310,7 +311,7 @@ pub fn beacon_tick(world: &World, counter: u64) {
 pub struct Watch { at: (i32, i32, i32, i32, i32), slots: Vec<Slot>, props: Vec<i32> }
 pub fn watch() -> Watch { Watch { at: (0, 0, 0, 0, 0), slots: Vec::new(), props: Vec::new() } }
 
-pub fn sync_window(world: &World, tx: &Arc<Mutex<TcpStream>>, w: &mut Watch, kind: i32, a: (i32, i32, i32), b: (i32, i32, i32), dim: i32) {
+pub fn sync_window(world: &World, tx: &Arc<Link>, w: &mut Watch, kind: i32, a: (i32, i32, i32), b: (i32, i32, i32), dim: i32) {
     if !matches!(kind, 1 | 2 | 5 | 9 | 11 | 12 | 13) { w.at.0 = 0; return; }
     let key = (a.0, a.1, a.2, dim);
     let level = if kind == 9 { beacon_level(world, dim, a.0, a.1, a.2) } else { 0 };
