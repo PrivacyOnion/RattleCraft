@@ -242,7 +242,8 @@ def enderman():
             a.release(); time.sleep(0.8)
             now = spot(a, e); jump = math.hypot(now[0] - here[0], now[2] - here[2])
             if jump > 4: break
-        check(jump > 4, f"an arrow at an enderman moves it only {jump:.1f}")
+        check(jump > 4, f"an arrow at an enderman moves it only {jump:.1f} (enderman at {spot(a, e)}, "
+              f"me at {a.pos}, {a.count(262)} arrows, gone: {'gone' in a.ents[e['eid']]})")
         clear(a); a.cmd("/gamemode 1", 0.1); a.look(0, -30); a.tp(2.5, Y, 8.5); e = a.summon("Enderman", 58); time.sleep(5.5)
         a.cmd("/gamemode 0", 0.3); a.cmd("/heal Anna", 0.3); spot_ = spot(a, e); a.tp(round(spot_[0] + 10, 2), Y, round(spot_[2], 2), 0.3)
         a.look(0, -30); time.sleep(3); check(a.health == 20, "it attacks a player who is not looking at it")

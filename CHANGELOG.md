@@ -35,6 +35,8 @@ called AURA-Rattle, are in [docs/history](docs/history/CHANGELOG-aura-v2-v26.md)
   own send queue and writer thread, so the tick never waits for a socket, and a late tick is caught up, as
   in vanilla.
 - Fix: a single client that stopped reading froze the whole server.
+- Fix: a change to an open furnace, brewing stand, chest or hopper could stay invisible when it happened
+  just after the window was opened.
 - `/give` takes the data value, as in vanilla: `/give <player> <item> <count> <data>`.
 - Fix: the operator status packet now has the 1.8.9 layout.
 - Fix: a villager flees the nearest zombie, not the first one of the world, and ignores zombies more than

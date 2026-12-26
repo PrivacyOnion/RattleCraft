@@ -325,6 +325,23 @@ def cook_blocks():
     return check_cook(SMELT[8:])
 
 
+@proof("Fenêtre ouverte : un changement juste après l'ouverture arrive")
+def window_open_race():
+    with Arena(size=8) as w:
+        a = w.a; a.setblock(8, Y, 11, 61, 2); time.sleep(.2)
+        a.put(36, (15, 1, 0, b"")); a.put(37, (263, 1, 0, b"")); a.open((8, Y, 11), "furnace")
+        a.click(30); a.click(0); a.click(31); a.click(1); a.settle(); t0 = time.monotonic()
+        a.close_window()
+        time.sleep(max(0, 8 - (time.monotonic() - t0)))
+        a.ticking = False          # the opening is the last packet until the ingot is out
+        time.sleep(.2); a.open((8, Y, 11), "furnace")
+        check(a.win[2][2][1] == 0, "the ingot is already there")
+        time.sleep(max(0, 11 - (time.monotonic() - t0)))
+        a.ticking = True
+        check(a.wait_until(lambda c: c.win[2][2][:2] == (265, 1), 3), f"the window still shows {a.win[2][:3]}")
+    return "an ingot smelted between the opening and the player's next packet shows in the window"
+
+
 @proof("XP de cuisson")
 def cook_xp():
     with Arena(size=8) as w:

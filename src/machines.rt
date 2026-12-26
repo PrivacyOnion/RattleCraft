@@ -343,8 +343,10 @@ pub fn sync_window(world: &World, tx: &Arc<Link>, w: &mut Watch, kind: i32, a: (
     let at = (kind, a.0, a.1, a.2, dim);
     let fresh = w.at != at;
     let id = kind as u8;
+    // A la premiere passe aussi : la fenetre a pu changer depuis son
+    // ouverture, avant le paquet suivant du joueur.
     for (i, s) in slots.iter().enumerate() {
-        if !fresh && get(&w.slots, i) != *s {
+        if fresh || get(&w.slots, i) != *s {
             let (plain, nbt) = tags::unpack(*s);
             let _ = send_packet(tx, true, 0x2F, &set_slot_payload_nbt(id, i as i16, plain, &nbt));
         }
