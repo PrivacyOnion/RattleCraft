@@ -1913,7 +1913,10 @@ fn light_emission(id: u16) -> u8 {
 const LIGHT_HALO: i32 = 15; // v8: halo 8 (perf streaming), coutures sources >8 blocs
 
 // 256 chunks = 16 Mio au plus. Un joueur a distance de vue 2 en utilise 49.
-const BASE_CHUNK_CACHE_MAX: usize = 1024;
+// Assez pour les chunks actifs d'une vingtaine de joueurs disperses
+// (64 Ko par chunk). Plein, on en oublie un quart : tout vider d'un coup
+// faisait tout regenerer au tick suivant.
+const BASE_CHUNK_CACHE_MAX: usize = 4096;
 
 // Terrain genere d'un chunk pour y < 128, index (y*16 + lz)*16 + lx. L'eclairage
 // d'un chunk lit aussi ses 8 voisins : sans cache, chacun est genere 9 fois.
@@ -1957,7 +1960,10 @@ fn base_chunk(world: &World, dim: i32, cx: i32, cz: i32) -> Arc<Vec<u16>> {
     if !found.is_empty() { g.gen_spawners.insert(key, found); }
     // Une seule fois par monde : les habitants arrivent quand le chunk est cree.
     if !residents.is_empty() && g.settled.insert((cx, cz)) { g.arrivals.extend(residents); }
-    if g.base_chunk_cache.len() >= BASE_CHUNK_CACHE_MAX { g.base_chunk_cache.clear(); }
+    if g.base_chunk_cache.len() >= BASE_CHUNK_CACHE_MAX {
+        let old: Vec<(i32, i32, i32)> = g.base_chunk_cache.keys().take(BASE_CHUNK_CACHE_MAX / 4).copied().collect();
+        for k in old.iter() { g.base_chunk_cache.remove(k); }
+    }
     g.base_chunk_cache.insert(key, Arc::clone(&made));
     made
 }
@@ -8351,7 +8357,9 @@ fn v17_random_tick(world: &World, counter: u64) {
     if let Some(ck) = missing_base {
         if !is_flat { bases.insert(ck, base_chunk(world, 0, ck.0, ck.1)); }
     }
-    // Build any missing halo-4 biome maps outside the world lock, then cache them (bounded 1024).
+    // Build missing halo-4 biome maps outside the world lock, a few per tick so
+    // that exploring players do not stall it, then cache them (576 bytes each).
+    missing_bmaps.truncate(24);
     if !missing_bmaps.is_empty() {
         let mut built: Vec<((i32, i32), Arc<GlBiomeMap>)> = Vec::new();
         for ck_ref in missing_bmaps.iter() {
@@ -8361,7 +8369,7 @@ fn v17_random_tick(world: &World, counter: u64) {
             built.push((ck, bm));
         }
         let mut g = world.lock();
-        if g.biome_chunk_cache.len() + built.len() > 1024 {
+        if g.biome_chunk_cache.len() + built.len() > 16384 {
             g.biome_chunk_cache.clear();
         }
         for (ck, bm) in built.iter() {
@@ -8392,6 +8400,9 @@ fn v17_random_tick(world: &World, counter: u64) {
         let base_x = cx * 16;
         let base_z = cz * 16;
         let base = if dim == 0 { bases.get(&(cx, cz)) } else { None };
+        // Terrain pas encore prepare : ses blocs naturels attendront, seuls
+        // les blocs poses (et la neige) sont tires.
+        let ready = is_flat || (base.is_some() && bmap_opt.is_some());
         for sy in 0..16i32 {
             let sy_bit = 1u16 << (sy as u16);
             if (mask & sy_bit) == 0u16 { continue; }
@@ -8410,7 +8421,7 @@ fn v17_random_tick(world: &World, counter: u64) {
                         if y > 127 { 0 } else { block_at_dim_bmap(world, dim, x, y, z, bmap_opt) }
                     }
                     None => {
-                        if dim != 0 || y > 127 { continue; }
+                        if dim != 0 || y > 127 || !ready { continue; }
                         if let Some(b) = base {
                             let st = match b.get(((y * 16 + z - base_z) * 16 + x - base_x) as usize) { Some(v) => *v, None => 0 };
                             if !v17_is_random_tickable(st >> 4, dim, weather) { continue; }

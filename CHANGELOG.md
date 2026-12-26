@@ -30,6 +30,8 @@ called AURA-Rattle, are in [docs/history](docs/history/CHANGELOG-aura-v2-v26.md)
 - Fix: mobs walk through a thin snow layer; a snow golem no longer climbs its own trail.
 - Fix: picked-up items go to the hotbar, then the backpack, never into the crafting grid or armour slots.
 - Faster chunk translation for 1.21.1 clients, with one lock per connection.
+- Fix: players exploring apart no longer stall the server. The terrain and biome caches were emptied
+  whenever they overflowed, so each tick rebuilt them (10 players: about 2 s a tick, now 7 ms).
 - Much less CPU: biome cells are now kept, where every block lookup of the physics rebuilt them
   (3 players and 200 mobs: 76 % of a core down to 6 %).
 - Faster chunk lighting: empty sky is skipped and each block's opacity is read once. Same light as before.
