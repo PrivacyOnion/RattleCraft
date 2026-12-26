@@ -2054,23 +2054,25 @@ fn compute_light_halo(world: &World, dim: i32, cx: i32, cz: i32,
     let idx = |x: i32, y: i32, z: i32| -> usize { ((y * w + z) * w + x) as usize };
     let mut blocks: Vec<u16> = vec![0; vol];
     // Remplissage : centre copie depuis grid, anneau depuis les chunks voisins.
+    // Copie par rangees entieres : y, puis z, puis x comme dans les chunks.
     for dcz in -1..=1i32 {
         for dcx in -1..=1i32 {
             let near = if dcx == 0 && dcz == 0 { None }
                 else { Some(base_chunk(world, dim, cx.wrapping_add(dcx), cz.wrapping_add(dcz))) };
+            let from: &Vec<u16> = match near { Some(ref c) => c, None => grid };
+            let x0 = (dcx * 16 + halo).max(0);
+            let x1 = (dcx * 16 + 16 + halo).min(w);
+            if x1 <= x0 { continue; }
+            let skip = x0 - (dcx * 16 + halo);
+            let len = (x1 - x0) as usize;
             for lz in 0..16i32 {
                 let hz = dcz * 16 + lz + halo;
                 if hz < 0 || hz >= w { continue; }
-                for lx in 0..16i32 {
-                    let hx = dcx * 16 + lx + halo;
-                    if hx < 0 || hx >= w { continue; }
-                    for y in 0..128i32 {
-                        let from = ((y * 16 + lz) * 16 + lx) as usize;
-                        let cell = match near { Some(ref c) => c.get(from), None => grid.get(from) };
-                        let b = match cell { Some(v) => *v, None => 0 };
-                        if b != 0 {
-                            if let Some(slot) = blocks.get_mut(idx(hx, y, hz)) { *slot = b; }
-                        }
+                for y in 0..128i32 {
+                    let at = ((y * 16 + lz) * 16 + skip) as usize;
+                    let to = idx(x0, y, hz);
+                    if let (Some(src), Some(dst)) = (from.get(at..at + len), blocks.get_mut(to..to + len)) {
+                        dst.copy_from_slice(src);
                     }
                 }
             }
@@ -2098,6 +2100,20 @@ fn compute_light_halo(world: &World, dim: i32, cx: i32, cz: i32,
             }
         }
     }
+    // Au-dessus du plus haut bloc il n'y a que du ciel : rien a calculer.
+    let layer = (w * w) as usize;
+    let mut top = 127i32;
+    while top > 0 {
+        let from = top as usize * layer;
+        if blocks.get(from..from + layer).map_or(false, |l| l.iter().any(|b| *b != 0)) { break; }
+        top -= 1;
+    }
+    let lit = (top + 1).min(127);
+    // Opacite de chaque case, lue une fois.
+    let mut opacity: Vec<u8> = vec![0; vol];
+    for (o, b) in opacity.iter_mut().zip(blocks.iter()).take(((top + 1) as usize) * layer) {
+        if *b != 0 { *o = light_opacity(*b >> 4); }
+    }
     // BFS deux canaux sur la grille elargie (regles w11 : entrer dans une
     // cellule coute max(1, opacite), sauf sky 15 descendant dans du vide).
     let mut sky_full: Vec<u8> = vec![0; vol];
@@ -2106,12 +2122,12 @@ fn compute_light_halo(world: &World, dim: i32, cx: i32, cz: i32,
         [(1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0), (0, 0, 1), (0, 0, -1)];
     let mut queue: VecDeque<(i32, i32, i32, u8, bool)> = VecDeque::new();
     if dim != -1 {
+        if let Some(sky) = sky_full.get_mut(((top + 1) as usize) * layer..) { sky.fill(15); }
         for lz in 0..w {
             for lx in 0..w {
                 let mut level: u8 = 15;
-                for y in (0..128i32).rev() {
-                    let b = match blocks.get(idx(lx, y, lz)) { Some(v) => *v, None => 0 };
-                    let op = light_opacity(b >> 4);
+                for y in (0..=top).rev() {
+                    let op = match opacity.get(idx(lx, y, lz)) { Some(v) => *v, None => 0 };
                     if op >= 15 {
                         level = 0;
                     } else if op > 0 {
@@ -2125,7 +2141,7 @@ fn compute_light_halo(world: &World, dim: i32, cx: i32, cz: i32,
         }
         // Ne partir que des cellules qui eclairent mieux une voisine. La colonne
         // etant deja remplie, c'est une petite minorite.
-        for y in 0..128i32 {
+        for y in 0..=lit {
             for lz in 0..w {
                 for lx in 0..w {
                     let level = match sky_full.get(idx(lx, y, lz)) { Some(v) => *v, None => 0 };
@@ -2136,8 +2152,7 @@ fn compute_light_halo(world: &World, dim: i32, cx: i32, cz: i32,
                         if nx < 0 || nx >= w || nz < 0 || nz >= w || ny < 0 || ny > 127 { continue; }
                         let cur = match sky_full.get(idx(nx, ny, nz)) { Some(v) => *v, None => 0 };
                         if cur.saturating_add(1) >= level { continue; }
-                        let b = match blocks.get(idx(nx, ny, nz)) { Some(v) => *v, None => 0 };
-                        let op = light_opacity(b >> 4);
+                        let op = match opacity.get(idx(nx, ny, nz)) { Some(v) => *v, None => 0 };
                         if op < 15 && level.saturating_sub(op.max(1)) > cur { useful = true; break; }
                     }
                     if useful { queue.push_back((lx, y, lz, level, true)); }
@@ -2145,7 +2160,7 @@ fn compute_light_halo(world: &World, dim: i32, cx: i32, cz: i32,
             }
         }
     }
-    for y in 0..128i32 {
+    for y in 0..=top {
         for lz in 0..w {
             for lx in 0..w {
                 let b = match blocks.get(idx(lx, y, lz)) { Some(v) => *v, None => 0 };
@@ -2170,8 +2185,7 @@ fn compute_light_halo(world: &World, dim: i32, cx: i32, cz: i32,
             if nx < 0 || nx >= w || nz < 0 || nz >= w || ny < 0 || ny > 127 {
                 continue;
             }
-            let b = match blocks.get(idx(nx, ny, nz)) { Some(v) => *v, None => 0 };
-            let op = light_opacity(b >> 4);
+            let op = match opacity.get(idx(nx, ny, nz)) { Some(v) => *v, None => 0 };
             if op >= 15 {
                 continue;
             }
@@ -16016,13 +16030,28 @@ fn gl_biome_stage_cached(x: i32, z: i32, seed: u64, stage: i32,
             let d = ddx * ddx + ddz * ddz;
             if d < best_d {
                 best_d = d;
-                best = gl_eval_layer_memo(stage, px + dx, pz + dz, seed, cache);
+                best = gl_cell(stage, px + dx, pz + dz, seed, cache);
             }
             dx += 1;
         }
         dz += 1;
     }
     best
+}
+// Les cellules des couches finales sont redemandees sans cesse (physique des
+// entites, ticks aleatoires) : une fois calculees, on les garde.
+fn gl_cell(stage: i32, x: i32, z: i32, seed: u64, cache: &mut HashMap<(i32, i32, i32), i32>) -> i32 {
+    type Cells = HashMap<(i32, i32, i32, u64), i32>;
+    static CELLS: std::sync::OnceLock<std::sync::Mutex<Cells>> = std::sync::OnceLock::new();
+    if let Some(v) = cache.get(&(stage, x, z)) { return *v; }
+    let cells = CELLS.get_or_init(|| std::sync::Mutex::new(HashMap::new()));
+    let known = cells.lock().get(&(stage, x, z, seed)).copied();
+    if let Some(v) = known { return v; }
+    let made = gl_eval_layer_memo(stage, x, z, seed, cache);
+    let mut all = cells.lock();
+    if all.len() >= 262_144 { all.clear(); }
+    all.insert((stage, x, z, seed), made);
+    made
 }
 fn gl_biome_at_block(x: i32, z: i32, seed: u64) -> i32 {
     // Requete isolee seulement (~0,15 ms mesure w18): block_at, temple.

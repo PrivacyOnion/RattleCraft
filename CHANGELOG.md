@@ -23,6 +23,9 @@ called AURA-Rattle, are in [docs/history](docs/history/CHANGELOG-aura-v2-v26.md)
 - Fix: the operator status packet now has the 1.8.9 layout.
 - Fix: picked-up items go to the hotbar, then the backpack, never into the crafting grid or armour slots.
 - Faster chunk translation for 1.21.1 clients, with one lock per connection.
+- Much less CPU: biome cells are now kept, where every block lookup of the physics rebuilt them
+  (3 players and 200 mobs: 76 % of a core down to 6 %).
+- Faster chunk lighting: empty sky is skipped and each block's opacity is read once. Same light as before.
 
 ### Closer to vanilla
 
