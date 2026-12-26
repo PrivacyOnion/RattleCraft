@@ -20,6 +20,8 @@ STAIR_EAST, STAIR_SOUTH = 2945, 2905  # oak, bottom, straight, dry
 ITEM_STONE, ITEM_DIRT, TYPE_ZOMBIE, TYPE_PLAYER = 1, 28, 124, 128
 ITEM_SIGN, TYPE_MINECART = 886, 69
 ITEM_SWORD = 838
+ITEM_BOOK_AND_QUILL, ITEM_EMPTY_MAP, ITEM_FILLED_MAP, ITEM_POTION = 1091, 1101, 982, 998
+ITEM_EMERALD = 806
 
 
 def varint(n):
@@ -56,6 +58,58 @@ def position(x, y, z):
 def unposition(value):
     signed = lambda v, bits: v - (1 << bits) if v >> (bits - 1) else v
     return signed(value >> 38, 26), signed(value & 0xFFF, 12), signed(value >> 12 & 0x3FFFFFF, 26)
+
+
+def skip_nbt(data, at, kind):
+    """Past one network NBT value of the given tag type."""
+    fixed = {1: 1, 2: 2, 3: 4, 4: 8, 5: 4, 6: 8}
+    if kind in fixed:
+        return at + fixed[kind]
+    if kind == 8:
+        return at + 2 + struct.unpack_from(">H", data, at)[0]
+    if kind in (7, 11, 12):
+        return at + 4 + struct.unpack_from(">i", data, at)[0] * {7: 1, 11: 4, 12: 8}[kind]
+    if kind == 9:
+        inner, n = data[at], struct.unpack_from(">i", data, at + 1)[0]
+        at += 5
+        for _ in range(n):
+            at = skip_nbt(data, at, inner)
+        return at
+    while data[at]:
+        inner = data[at]
+        at = skip_nbt(data, at + 3 + struct.unpack_from(">H", data, at + 1)[0], inner)
+    return at + 1
+
+
+def skip_component(data, at):
+    kind, at = read_varint(data, at)
+    if kind in (3, 26):  # damage, map id
+        return read_varint(data, at)[1]
+    if kind == 5:  # custom name
+        return skip_nbt(data, at + 1, data[at])
+    if kind in (9, 23):  # enchantments
+        n, at = read_varint(data, at)
+        for _ in range(2 * n):
+            _, at = read_varint(data, at)
+        return at + 1
+    if kind == 31:  # potion: id only
+        _, at = read_varint(data, at + 1)
+        return at + 3
+    if kind == 33:
+        n, at = read_varint(data, at)
+        for _ in range(n):
+            size, at = read_varint(data, at)
+            at += size + 1
+        return at
+    if kind == 34:
+        size, at = read_varint(data, at)
+        size, at = read_varint(data, at + size + 1)
+        _, at = read_varint(data, at + size)
+        n, at = read_varint(data, at)
+        for _ in range(n):
+            at = skip_nbt(data, at + 1, data[at]) + 1
+        return at + 1
+    raise AssertionError(f"unexpected item component {kind}")
 
 
 def container(data, at, size, direct_from):
@@ -213,8 +267,7 @@ class Modern:
         added, at = read_varint(body, at)
         _, at = read_varint(body, at)
         for _ in range(added):
-            _, at = read_varint(body, at)
-            _, at = read_varint(body, at)
+            at = skip_component(body, at)
         self.slots[slot] = (item, count)
         return at
 
@@ -455,6 +508,138 @@ def extras():
         check(not m.closed and not m.kicked, "the 1.21 client was dropped")
         m.close()
     return "chest, title, score, sign written from 1.21, enchanted sword, wither bar, minecart ride and TNT all arrive"
+
+
+def click(m, window, slot, changes, cursor):
+    """A left click, with what the client now shows in the changed slots."""
+    m.send(0x0E, bytes([window]) + varint(0) + struct.pack(">hb", slot, 0) + varint(0)
+           + varint(len(changes)) + b"".join(struct.pack(">h", at) + item for at, item in changes) + cursor)
+
+
+def stack(item, count=1):
+    return varint(count) + varint(item) + varint(0) + varint(0)
+
+
+def open_at(m, x, y, z):
+    before = len(m.got(0x33))
+    m.place(x, y, z)
+    check(m.wait(lambda: len(m.got(0x33)) > before), f"no window opened at {x} {y} {z}")
+    return read_varint(m.got(0x33)[-1], 0)[0]
+
+
+@proof("1.21.1 : table d'enchantement, enclume et balise")
+def windows():
+    empty = varint(0)
+    with Arena(size=16) as w:
+        a = w.a
+        a.setblock(12, Y, 10, 116)
+        a.setblock(8, Y, 10, 145)
+        a.fill((9, Y - 1, 12), (11, Y - 1, 14), 42)
+        a.setblock(10, Y, 13, 138)
+        m = join(w)
+        show(m, a)
+        m.command("gamemode 1")
+        sword = stack(ITEM_SWORD)
+        m.creative(36, ITEM_SWORD, 1)
+        time.sleep(0.3)
+        table = open_at(m, 12, Y, 10)
+        click(m, table, 29, [(29, empty)], sword)
+        click(m, table, 0, [(0, sword)], empty)
+        check(m.wait(lambda: any(struct.unpack_from(">h", b, 1)[0] == 4 and struct.unpack_from(">h", b, 3)[0] >= 0
+                                 for b in m.got(0x14))), "no enchantment offered")
+        clue = [struct.unpack_from(">h", b, 3)[0] for b in m.got(0x14) if struct.unpack_from(">h", b, 1)[0] == 4]
+        check(clue[-1] < 42, f"the offer names enchantment {clue[-1]}, past the 42 sent at login")
+        m.send(0x0D, bytes([table]) + varint(0))  # first button
+        enchanted = varint(ITEM_SWORD) + varint(1) + varint(0) + varint(9)
+        check(m.wait(lambda: m.got(0x13, enchanted)), "the sword was not enchanted")
+        m.send(0x0F, bytes([table]))
+
+        m.creative(37, ITEM_SWORD, 1)
+        time.sleep(0.3)
+        anvil = open_at(m, 8, Y, 10)
+        click(m, anvil, 31, [(31, empty)], sword)
+        click(m, anvil, 0, [(0, sword)], empty)
+        m.send(0x2A, string("Excalibur"))
+        check(m.wait(lambda: m.got(0x15, b"Excalibur") or m.got(0x13, b"Excalibur")), "the anvil did not rename")
+        m.send(0x0F, bytes([anvil]))
+
+        m.creative(38, ITEM_EMERALD, 4)
+        time.sleep(0.3)
+        beacon = open_at(m, 10, Y, 13)
+        click(m, beacon, 30, [(30, empty)], stack(ITEM_EMERALD, 4))
+        click(m, beacon, 0, [(0, stack(ITEM_EMERALD))], stack(ITEM_EMERALD, 3))
+        m.send(0x2E, b"\x01\x00\x00")  # primary: speed
+        speed = varint(m.eid) + varint(0)
+        check(m.wait(lambda: any(b.startswith(speed) for b in m.got(0x76)), 12), "the beacon gives no speed")
+        m.close()
+        return "a sword is enchanted at the table and renamed on the anvil, and the beacon gives the speed chosen"
+
+
+@proof("1.21.1 : échanges avec un villageois, livres, cartes et potions")
+def goods():
+    empty = varint(0)
+    with Arena(size=16) as w:
+        a = w.a
+        m = join(w)
+        show(m, a)
+        a.tp(10.5, Y, 12.5)
+        a.cmd("/summon Villager", 1.0)
+        near = lambda: [eid for eid, (kind, at) in m.ents.items()
+                        if kind == 113 and abs(at[0] - 10.5) < 3 and abs(at[2] - 12.5) < 3]
+        check(m.wait(near), "the villager never appeared")
+        a.tp(2.5, Y, 2.5)
+        villager = near()[0]
+        m.command(f"tp Bob 10.5 {Y} 10.5")
+        time.sleep(0.5)
+        m.send(0x16, varint(villager) + varint(0) + varint(0) + b"\0")
+        check(m.wait(lambda: m.got(0x2D)), "no trade list")
+        offer = m.got(0x2D)[-1]
+        window, at = offer[0], 1
+        count, at = read_varint(offer, at)
+        check(count >= 1, "the villager offers nothing")
+        wanted, at = read_varint(offer, at)
+        number, at = read_varint(offer, at)
+        _, at = read_varint(offer, at)
+        sold_count, at = read_varint(offer, at)
+        sold, at = read_varint(offer, at)
+        m.creative(36, wanted, 64)
+        time.sleep(0.3)
+        m.send(0x2D, varint(0))
+        paid = lambda: any(b[0] == window for b in m.got(0x13))
+        check(m.wait(lambda: paid() and m.slots.get(0) is not None and m.slots[0][0] == wanted),
+              f"choosing the offer did not lay down the payment: {m.slots.get(0)}")
+        check(m.slots.get(2) == (sold, sold_count), f"result slot {m.slots.get(2)}, offered {(sold, sold_count)}")
+        left = m.slots[0][1] - number
+        click(m, window, 2, [(2, empty), (0, stack(wanted, left) if left else empty)], stack(sold, sold_count))
+        check(m.wait(lambda: any(b.startswith(b"\xff") and varint(sold) in b for b in m.got(0x15))),
+              "the trade gave nothing")
+        m.send(0x0F, bytes([window]))
+        m.command("gamemode 1")
+
+        m.creative(36, ITEM_BOOK_AND_QUILL, 1)
+        m.send(0x2F, struct.pack(">h", 0))
+        time.sleep(0.3)
+        m.send(0x14, varint(0) + varint(2) + string("Page une") + string("Page deux") + b"\x01" + string("Mon livre"))
+        check(m.wait(lambda: m.got(0x15, b"Mon livre")), "the book was not signed")
+        signed = m.got(0x15, b"Mon livre")[-1]
+        check(b"Page deux" in signed and b"Bob" in signed, f"signed book: {signed!r}")
+        m.send(0x39, varint(0) + varint(99) + struct.pack(">ff", 0, 0))
+        check(m.wait(lambda: m.got(0x32)), "the signed book does not open")
+
+        m.creative(37, ITEM_EMPTY_MAP, 1)
+        m.send(0x2F, struct.pack(">h", 1))
+        time.sleep(0.3)
+        m.send(0x39, varint(0) + varint(100) + struct.pack(">ff", 0, 0))
+        check(m.wait(lambda: m.got(0x2C)), "no map picture")
+        check(len(m.got(0x2C)[-1]) > 16000, "the map picture is incomplete")
+        filled = varint(ITEM_FILLED_MAP) + varint(1) + varint(0) + varint(26)
+        check(m.wait(lambda: m.got(0x13, filled)), "the filled map has no number")
+
+        m.command("give Bob 373 1 8194")  # potion of swiftness
+        swiftness = varint(ITEM_POTION) + varint(1) + varint(0) + varint(31) + b"\x01" + varint(13)
+        check(m.wait(lambda: m.got(0x15, swiftness) or m.got(0x13, swiftness)), "the potion is not swiftness")
+        m.close()
+        return "a villager trade, a signed book that opens, a drawn map and a potion of swiftness"
 
 
 if __name__ == "__main__":

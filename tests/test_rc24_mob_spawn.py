@@ -453,8 +453,10 @@ def run_all(bin_path):
             # Test 4b: Immediate despawn when player teleports > 128 blocks away
             # -----------------------------------------------------------------
             c1.set_time(18000)
-            c1.tp(2400, 85, 0)
+            # Mark before the teleport: the cap fills within a few ticks of arriving,
+            # often before the client has its new position.
             m = c1.mark()
+            c1.tp(2400, 85, 0)
             active = {}
             deadline = time.time() + 15.0  # spawning is random: give it time
             while time.time() < deadline and len(active) < 10:

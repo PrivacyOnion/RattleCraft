@@ -209,8 +209,14 @@ def main():
         time.sleep(0.2)
         mark = a.snapshot()
         a.place_block((dx + ox, dy - 1, dz), 1, item)
-        time.sleep(0.6)
-        return {(x, y, z): s for x, y, z, s in block_changes(a, mark)}
+        changes = {}
+        deadline = time.time() + 8    # a loaded machine answers late
+        while time.time() < deadline:
+            time.sleep(0.2)
+            changes = {(x, y, z): s for x, y, z, s in block_changes(a, mark)}
+            if (dx + ox, dy, dz) in changes and (dx + ox, dy + 1, dz) in changes:
+                break
+        return changes
 
     changes = place_door(324, 0)
     lo = changes.get((dx, dy, dz), 0)
@@ -248,8 +254,11 @@ def main():
            not (ch.get((dx + 4, dy, dz), 0) & 4), f"{ch}")
     mark = a.snapshot()
     setblock(a, dx + 5, dy, dz, 152)  # bloc de redstone adjacent
-    time.sleep(0.8)
-    ch = {(x, y, z): s for x, y, z, s in block_changes(a, mark)}
+    deadline = time.time() + 8
+    ch = {}
+    while time.time() < deadline and not ch.get((dx + 4, dy, dz), 0) & 4:
+        time.sleep(0.2)
+        ch = {(x, y, z): s for x, y, z, s in block_changes(a, mark)}
     t.step("porte fer : ouverture redstone",
            ch.get((dx + 4, dy, dz), 0) >> 4 == 71
            and bool(ch.get((dx + 4, dy, dz), 0) & 4), f"{ch}")

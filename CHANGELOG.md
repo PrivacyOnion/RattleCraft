@@ -22,11 +22,21 @@ called AURA-Rattle, are in [docs/history](docs/history/CHANGELOG-aura-v2-v26.md)
   the official game. Signs, chests and beds are drawn, and scoreboards, titles, boss bars, particles,
   explosions and riding reach the modern client. Stairs turn their corners, items keep their enchantments
   and names.
+- 1.21.1 players can enchant at the table, rename on the anvil, set a beacon, trade with villagers, write and
+  read books, see maps and tell potions apart.
+- **Faster join and exploration.** A player is placed as soon as the 9 chunks around them are sent
+  (10 joining at once: 800 ms to 150 ms here). Chunks are generated about three times faster, with the
+  same world block for block.
+- `/give` takes the data value, as in vanilla: `/give <player> <item> <count> <data>`.
 - Fix: the operator status packet now has the 1.8.9 layout.
+- Fix: a villager flees the nearest zombie, not the first one of the world, and ignores zombies more than
+  3 blocks above or below, as in vanilla (a zombie in a cave under a village no longer sends it running).
 - Mobs that are not chasing no longer walk off drops of more than 3 blocks.
 - Fix: mobs walk through a thin snow layer; a snow golem no longer climbs its own trail.
 - Fix: picked-up items go to the hotbar, then the backpack, never into the crafting grid or armour slots.
 - Faster chunk translation for 1.21.1 clients, with one lock per connection.
+- Fix: players exploring apart no longer stall the server. The terrain and biome caches were emptied
+  whenever they overflowed, so each tick rebuilt them (10 players: about 2 s a tick, now 7 ms).
 - Much less CPU: biome cells are now kept, where every block lookup of the physics rebuilt them
   (3 players and 200 mobs: 76 % of a core down to 6 %).
 - Faster chunk lighting: empty sky is skipped and each block's opacity is read once. Same light as before.

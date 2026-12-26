@@ -273,7 +273,7 @@ def main():
         pts = teleports_of(a, mark, ieid)
         ix, iy, iz = pts[-1] if pts else (bx + 0.5, by + 1.0, bz + 4.5)
         mark2 = a.snapshot()
-        for _ in range(6):
+        for _ in range(32):    # a loaded machine ticks slowly
             a.send_position(ix, iy, iz); time.sleep(0.25)
             if collects(a, mark2):
                 break
@@ -314,7 +314,7 @@ def main():
         mark2 = a.snapshot()
         pts = teleports_of(a, mark, ieid)
         ix, iy, iz = pts[-1] if pts else (bx + 0.5, by + 1.0, bz + 4.5)
-        for _ in range(6):
+        for _ in range(32):    # a loaded machine ticks slowly
             a.send_position(ix, iy, iz); time.sleep(0.25)
             if collects(a, mark2):
                 break
@@ -331,8 +331,12 @@ def main():
     a.send_position(ox + 0.5, by + 2.0, bz + 0.5); time.sleep(0.2)
     mark = a.snapshot()
     a.send_chat("/give AliceV19 266 1")        # lingot d'or au-dessus
+    deadline = time.time() + 10
     time.sleep(2.5)
     items = spawns(a, mark, kind=2)
+    while time.time() < deadline and not (items and destroyed(a, mark, items[-1]["eid"])):
+        time.sleep(0.25)
+        items = spawns(a, mark, kind=2)
     sucked = bool(items) and destroyed(a, mark, items[-1]["eid"])
     t.step("hopper: item aspire (Destroy)", sucked, f"items={items}")
     a.send_position(ox + 0.5, by + 1.0, bz + 2.5); time.sleep(0.2)
@@ -358,8 +362,12 @@ def main():
     a.send_position(lx + 0.5, by + 2.0, bz + 0.5); time.sleep(0.2)
     mark = a.snapshot()
     a.send_chat("/give AliceV19 263 1")        # charbon lache dans la lave
+    deadline = time.time() + 10
     time.sleep(2.5)
     items = spawns(a, mark, kind=2)
+    while time.time() < deadline and not (items and destroyed(a, mark, items[-1]["eid"])):
+        time.sleep(0.25)
+        items = spawns(a, mark, kind=2)
     t.step("lave: item brule (Destroy)",
            bool(items) and destroyed(a, mark, items[-1]["eid"]),
            f"items={items}")

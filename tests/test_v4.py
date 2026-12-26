@@ -776,6 +776,7 @@ def main():
     mark = a.snapshot()
     a.place_block((bx, by, bz+4), 1, -1)
     ok = wait_pkt(a, mark, 0x2D, 3, lambda pl: b"enchanting_table" in pl)
+    a.wait_until(lambda c: sum(1 for p, _ in c.events_since(mark) if p == 0x31) >= 3, 3)
     props = [pl for pid, pl in a.events_since(mark) if pid == 0x31]
     step("fenetre enchantement + proprietes", ok and len(props) >= 3, f"{len(props)} proprietes")
     creative_set(a, 36, 276, 1); creative_set(a, 37, 351, 64, 4)

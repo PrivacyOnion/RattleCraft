@@ -5,13 +5,15 @@
 <br><br>
 
 **A Minecraft 1.8.9 server written from scratch in [Rattle](https://github.com/rattle-foundation/rattle).**<br>
-No Java. No dependencies. One 3.5 MB binary.
+1.21.1 players can join it too. No Java. No dependencies. One 4.6 MB binary.
 
 <br>
 
 [![Minecraft 1.8.9](https://img.shields.io/badge/Minecraft-1.8.9-0E3B43?style=flat-square&labelColor=FFB81C)](#what-works)
-[![Protocol 47](https://img.shields.io/badge/protocol-47-0E3B43?style=flat-square&labelColor=FFB81C)](#what-works)
+[![Minecraft 1.21.1](https://img.shields.io/badge/Minecraft-1.21.1-0E3B43?style=flat-square&labelColor=FFB81C)](#minecraft-1211)
+[![Protocols 47 and 767](https://img.shields.io/badge/protocols-47%20%7C%20767-0E3B43?style=flat-square&labelColor=FFB81C)](#what-works)
 [![Scoreboard](https://img.shields.io/badge/scoreboard-321%20%2F%20329-0E3B43?style=flat-square&labelColor=FFB81C)](FEATURES.md)
+[![Lines](https://img.shields.io/badge/lines-87k-0E3B43?style=flat-square&labelColor=FFB81C)](#size)
 [![Dependencies](https://img.shields.io/badge/dependencies-0-0E3B43?style=flat-square&labelColor=FFB81C)](#how-it-is-built)
 [![License](https://img.shields.io/badge/license-Apache--2.0-0E3B43?style=flat-square&labelColor=FFB81C)](LICENSE)
 [![Status](https://img.shields.io/badge/status-experimental-FF4F64?style=flat-square&labelColor=0E3B43)](#before-you-host-it)
@@ -34,14 +36,30 @@ The target is simple to state and hard to reach: **behave exactly like vanilla 1
 
 | Measure | Value |
 |:--|:--|
-| **Vanilla scoreboard** | 321 of 329 features proven by a live test, 2 still need a real proof |
-| **Memory at boot** | about 2 MB |
+| **Vanilla 1.8.9 scoreboard** | 321 of 329 features proven by a live test, 2 partial, 6 outside the target |
+| **Client versions** | 1.8.9, and 1.21.1 through a translation layer |
+| **CPU, 3 players and 200 mobs** | 6 % of one core |
+| **Memory at boot** | about 10 MB |
 | **Status ping, median** | 0.024 ms on loopback |
 | **Login with 25 chunks** | 9.4 ms warm, 1.6 s cold |
-| **Release binary** | 3.9 MB |
-| **Source** | about 52,200 lines of Rattle, in 14 files |
+| **Release binary** | 4.6 MB |
 
-<sub>Measured by the maintainers on v26, on a shared VM over loopback. Your numbers will differ. Repeat them with <code>python3 bench/run_benchmark.py</code>.</sub>
+<sub>Measured on a shared VM over loopback, ping and login on v26. Your numbers will differ. Repeat them with <code>python3 bench/run_benchmark.py</code>.</sub>
+
+<br>
+
+## Size
+
+**86,840 lines** of code and documentation.
+
+| Part | Files | Lines |
+|:--|--:|--:|
+| The server, in Rattle | 15 | 56,262 |
+| Tests, tools and benchmark, in Python | 64 | 26,391 |
+| Documentation | 13 | 4,187 |
+| **Total** | **92** | **86,840** |
+
+<sub>Every line of the tracked <code>.rt</code>, <code>.py</code> and <code>.md</code> files, blank lines and comments included. Generated tables, images and saves are not counted.</sub>
 
 <br>
 
@@ -94,6 +112,19 @@ Small sandboxed text scripts that reload when you save the file. They have no fi
 
 Worlds can be exported to and imported from the vanilla Anvil format.
 
+### Minecraft 1.21.1
+
+A 1.21.1 client plays in the same world as 1.8.9 players. The server translates at the edge, so the rules of the game stay those of 1.8.9: blocks and items added after 1.8.9 do not exist.
+
+| Works | Missing |
+|:--|:--|
+| World, blocks, chat, players and mobs | Blocks and items newer than 1.8.9 |
+| Inventory, crafting, chests, furnaces | The −64 to 319 world height |
+| Enchanting, anvil, beacon, brewing potions | Command suggestions and the recipe book |
+| Villager trading, books, maps | Some mob details |
+| Signs, scoreboards, titles, boss bars | A play-through with the official client |
+| Particles, sounds, explosions, riding | |
+
 <br>
 
 ## Run it
@@ -121,7 +152,7 @@ cargo-rattle build --release
 
 **3. Join**
 
-Open Minecraft **1.8.9**, choose *Multiplayer*, then *Direct Connect*, and enter `localhost:25565`.
+Open Minecraft **1.8.9** or **1.21.1**, choose *Multiplayer*, then *Direct Connect*, and enter `localhost:25565`.
 
 **4. Grant operator rights**
 
@@ -193,8 +224,7 @@ Any other key is ignored without a message. For a server icon, put a 64 × 64 `s
 RattleCraft is an experiment. It is fun to run with friends on a private network, and not ready for the open internet.
 
 - **Names are not verified.** The server runs in offline mode, so anyone can join under any name. Use the whitelist, and put the server behind a VPN or a trusted tunnel.
-- **It has not been played through with the real game client.** Tests speak the protocol directly.
-- **117 lines of the scoreboard lost their green mark** in an [audit](docs/audit-rc11-294-greens.md): their tests only showed that a block or window appears, not that it behaves like vanilla. The [v28 milestone](ROADMAP.md#v28-true-to-vanilla) covers this.
+- **It has not been played through with the real game client**, in either version. Tests speak the protocol directly.
 - **Rattle itself is a research preview.** Its authors say it is unaudited and not meant for production.
 
 <br>
@@ -204,12 +234,15 @@ RattleCraft is an experiment. It is fun to run with friends on a private network
 ```mermaid
 flowchart LR
     client(["Minecraft 1.8.9 client"]) <-->|"protocol 47"| main
+    modern(["Minecraft 1.21.1 client"]) <-->|"protocol 767"| translate
 
     subgraph server ["RattleCraft"]
         main["<b>main.rt</b><br>network, tick loop, state"]
         bridges["<b>bridge/</b><br>connect rules to the live server"]
         rules["<b>rules/</b><br>world, gameplay, entities"]
         plugins["<b>plugin host</b><br>sandboxed scripts"]
+        translate["<b>modern.rt</b><br>1.21.1 translation"]
+        translate <--> main
         main <--> bridges <--> rules
         main <--> plugins
     end
@@ -218,9 +251,9 @@ flowchart LR
 
     classDef gold fill:#FFB81C,stroke:#0E3B43,color:#0E3B43
     classDef teal fill:#0E3B43,stroke:#0E3B43,color:#FFF6DC
-    class client,disk gold
+    class client,modern,disk gold
     style server fill:#FFF6DC,stroke:#0E3B43,color:#0E3B43
-    class main,bridges,rules,plugins teal
+    class main,bridges,rules,plugins,translate teal
 ```
 
 | Path | What it holds |
@@ -228,7 +261,8 @@ flowchart LR
 | `src/main.rt` | Network, tick loop, saving, commands and the plugin host |
 | `src/rules/` | Vanilla rules as plain functions: world, gameplay, entities and protocol |
 | `src/bridge/` | Code that connects those rules to the running server |
-| `tests/` | Fake 1.8.9 clients, in Python, that test the server over TCP |
+| `src/modern.rt` | The 1.21.1 translation, with tables built by `tools/gen_modern.py` |
+| `tests/` | Fake 1.8.9 and 1.21.1 clients, in Python, that test the server over TCP |
 | `plugins/` | Five small example plugins |
 | `bench/` | The benchmark, with 1 to 100 simulated players |
 | `FEATURES.md` | The full scoreboard, line by line |
@@ -263,7 +297,7 @@ python3 tests/run_all.py -j 4 --json results.json
 
 The most useful things you can do right now:
 
-- **Play it with a real 1.8.9 client** and report anything that feels wrong.
+- **Play it with a real 1.8.9 or 1.21.1 client** and report anything that feels wrong.
 - **Pick an issue** from the [current milestone](https://github.com/PrivacyOnion/RattleCraft/milestones). Each one says what "done" means.
 - **Compare a mechanic with vanilla** and write a test that shows the difference.
 
