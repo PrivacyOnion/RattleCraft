@@ -4744,6 +4744,7 @@ E o77 63
 E o78 3
 E o90 129
 E player 128
+E lightning 64
 M 0 35
 M 1 39
 M 2 14

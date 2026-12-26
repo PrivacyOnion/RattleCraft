@@ -186,6 +186,7 @@ def entity_table():
                 name = "boat"
             out.append((f"{prefix}{old}", ENTITIES[name]))
     out.append(("player", ENTITIES["player"]))
+    out.append(("lightning", ENTITIES["lightning_bolt"]))
     return out
 
 

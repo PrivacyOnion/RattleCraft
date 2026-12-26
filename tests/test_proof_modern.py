@@ -17,6 +17,7 @@ STONE, DIRT, COBBLESTONE, CHEST, CHEST_LEFT, CHEST_RIGHT = 1, 10, 14, 2955, 2957
 FENCE_ALONE, FENCE_EAST, FENCE_WEST, FENCE_BOTH = 5848, 5832, 5847, 5831
 WIRE_CROSS, DOOR_LOWER, DOOR_UPPER = 3558, 4653, 4645
 ITEM_STONE, ITEM_DIRT, TYPE_ZOMBIE, TYPE_PLAYER = 1, 28, 124, 128
+ITEM_SIGN, TYPE_MINECART = 886, 69
 
 
 def varint(n):
@@ -86,6 +87,8 @@ class Modern:
         self.name = name
         self.blocks, self.changes, self.ents, self.chats = {}, {}, {}, []
         self.slots, self.registries, self.seen = {}, [], {}
+        self.block_entities, self.packets = {}, []
+        self.eid = None
         self.pos = None
         self.health = None
         self.kicked = None
@@ -153,6 +156,7 @@ class Modern:
                 pid, body = self.receive()
                 with self.lock:
                     self.seen[pid] = self.seen.get(pid, 0) + 1
+                    self.packets.append((pid, body))
                     self._play(pid, body)
         except (OSError, zlib.error):
             self.closed = True
@@ -174,6 +178,8 @@ class Modern:
             teleport, _ = read_varint(body, 33)
             self.send(0x00, varint(teleport))
             self.pos = (x, y, z)
+        elif pid == 0x2B:
+            self.eid = struct.unpack_from(">i", body, 0)[0]
         elif pid == 0x27:
             self._chunk(body)
         elif pid == 0x09:
@@ -231,6 +237,12 @@ class Modern:
                     self.blocks[cx * 16 + (i & 15), section * 16 + (i >> 8), cz * 16 + (i >> 4 & 15)] = state
             section += 1
         check(section == 20, f"{section + 4} sections in the overworld")
+        n, at = read_varint(body, end)
+        for _ in range(n):
+            packed, y = struct.unpack_from(">Bh", body, at)
+            kind, at = read_varint(body, at + 3)
+            at += 1
+            self.block_entities[cx * 16 + (packed >> 4), y, cz * 16 + (packed & 15)] = kind
 
     def block(self, x, y, z):
         with self.lock:
@@ -244,6 +256,10 @@ class Modern:
                     return True
             time.sleep(0.05)
         return False
+
+    def got(self, pid, containing=b""):
+        with self.lock:
+            return [body for p, body in self.packets if p == pid and containing in body]
 
     def chat(self, text):
         self.send(0x06, string(text) + struct.pack(">qq", 0, 0) + b"\0\0\0\0\0")
@@ -387,6 +403,48 @@ def entities():
         check(again.slots.get(37) is None, f"the dirt is still in 37: {again.slots.get(37)}")
         again.close()
     return "sees mobs and players with their 1.21.1 types, is seen moving, and its survival clicks are saved"
+
+
+@proof("1.21.1 : titres, scores, panneaux, boss et monture")
+def extras():
+    with Arena(size=24, at=(8, 8)) as w:
+        a = w.a
+        a.setblock(13, Y, 6, 54, 2)
+        time.sleep(0.3)
+        m = join(w)
+        show(m, a)
+        check(m.wait(lambda: m.block_entities.get((13, Y, 6)) == 1), f"the chest has no block entity: {m.block_entities}")
+        a.cmd("/title Bob title Salut la 1.21")
+        check(m.wait(lambda: m.got(0x65, b"Salut la 1.21")), "no title")
+        a.cmd("/scoreboard objectives add pts dummy Points")
+        a.cmd("/scoreboard objectives setdisplay sidebar pts")
+        a.cmd("/scoreboard players set Bob pts 7")
+        check(m.wait(lambda: m.got(0x5E, b"Points") and m.got(0x57, b"\x01\x03pts")
+                     and m.got(0x61, b"\x03Bob\x03pts\x07")), "no sidebar score")
+        m.command("gamemode 1")
+        m.creative(36, ITEM_SIGN); m.send(0x2F, struct.pack(">h", 0))
+        time.sleep(0.4)
+        m.place(11, Y - 1, 10)
+        check(m.wait(lambda: m.got(0x34)), "the sign editor does not open")
+        m.send(0x35, position(11, Y, 10) + b"\x01" + b"".join(string(t) for t in ("Bonjour", "la 1.8", "", "")))
+        check(m.wait(lambda: m.got(0x07, b"Bonjour")), "the sign text does not come back")
+        a.cmd(f"/summon WitherBoss 8 {Y + 3} 16", 0.5)
+        check(m.wait(lambda: m.got(0x0A, b"Wither")), "no boss bar")
+        a.cmd("/kill @e[type=WitherBoss]", 0.5)
+        check(m.wait(lambda: any(body[16:] == b"\x01" for body in m.got(0x0A))), "the boss bar stays")
+        a.cmd("/vehicle cart", 0.5)
+        check(m.wait(lambda: TYPE_MINECART in {k for k, _ in m.ents.values()}), "no minecart")
+        cart = next(e for e, (k, _) in m.ents.items() if k == TYPE_MINECART)
+        m.send(0x16, varint(cart) + varint(0) + varint(0) + b"\0")
+        aboard = varint(cart) + varint(1) + varint(m.eid)
+        check(m.wait(lambda: m.got(0x5F, aboard)), f"not seen as riding: {m.got(0x5F)}")
+        m.send(0x25, varint(m.eid) + varint(0) + varint(0))
+        check(m.wait(lambda: m.got(0x5F, varint(cart) + varint(0))), "never gets off")
+        a.setblock(18, Y, 18, 46); a.setblock(19, Y, 18, 152)
+        check(m.wait(lambda: m.got(0x20), 9), "no explosion")
+        check(not m.closed and not m.kicked, "the 1.21 client was dropped")
+        m.close()
+    return "chest block entity, title, sidebar score, sign written from 1.21, wither bar, minecart ride and TNT all arrive"
 
 
 if __name__ == "__main__":

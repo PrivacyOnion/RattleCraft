@@ -461,6 +461,8 @@ struct Conn {
     mobs: HashMap<i32, u8>,
     items: HashSet<i32>,
     players: HashSet<i32>,
+    riding: HashMap<i32, i32>, // cavalier -> monture
+    bosses: HashMap<i32, f32>, // boss affiche -> vie maximale
 }
 
 static COUNT: AtomicUsize = AtomicUsize::new(0);
@@ -485,6 +487,7 @@ pub fn register(tx: &Arc<Mutex<TcpStream>>) {
         window: vec![(-1, 0, 0); 46],
         open: Vec::new(), size: 0, brewing: false, action: 0, chunks: HashMap::new(),
         mobs: HashMap::new(), items: HashSet::new(), players: HashSet::new(),
+        riding: HashMap::new(), bosses: HashMap::new(),
     })));
     COUNT.fetch_add(1, Ordering::SeqCst);
 }
@@ -726,6 +729,232 @@ fn container(values: &[u32], min_bits: u32, max_bits: u32, direct: u32, out: W) 
     pack(&mapped, bits, out)
 }
 
+// Type d'entite de bloc 1.21.1 d'un bloc 1.8.9.
+fn block_entity(id: u16) -> Option<u32> {
+    Some(match id {
+        54 => 1, 146 => 2, 130 => 3, 61 | 62 => 0, 84 => 4, 23 => 5, 158 => 6, 63 | 68 => 7, 52 => 9,
+        117 => 11, 116 => 12, 119 => 13, 138 => 14, 144 => 15, 151 | 178 => 16, 154 => 17, 149 | 150 => 18,
+        176 | 177 => 19, 137 => 22, 26 => 24,
+        _ => return None,
+    })
+}
+
+// Particules 1.8 -> identifiant 1.21.1.
+fn particle(old: i32) -> Option<u32> {
+    Some(match old {
+        0 => 53, 1 => 22, 2 => 21, 3 => 29, 4 => 3, 5 => 64, 6 => 30, 7 => 63, 8 | 22 => 51, 9 => 5,
+        10 => 17, 11 => 56, 12 => 49, 13 => 15, 14 => 43, 15 | 16 => 20, 17 => 65, 18 => 11, 19 => 8,
+        20 => 0, 21 => 40, 23 => 52, 24 => 54, 25 => 18, 26 => 31, 27 => 50, 29 => 4, 30 => 13,
+        31 | 32 => 48, 33 => 46, 34 => 42, 37 | 38 => 1, 39 => 55, 41 => 16,
+        _ => return None,
+    })
+}
+
+fn particles_out(r: &mut R, out: &mut Vec<(u32, Vec<u8>)>) {
+    let old = r.i32();
+    let long = r.u8() != 0;
+    let at = (r.f32(), r.f32(), r.f32());
+    let spread = (r.f32(), r.f32(), r.f32());
+    let speed = r.f32();
+    let count = r.i32();
+    let Some(id) = particle(old) else { return };
+    let mut w = W::new().flag(long).f64(at.0 as f64).f64(at.1 as f64).f64(at.2 as f64)
+        .f32(spread.0).f32(spread.1).f32(spread.2).f32(speed).i32(count).varint(id);
+    match id {
+        1 => {
+            let v = r.varint();
+            w = w.varint(block_state((((v & 0xFFF) << 4) | ((v >> 12) & 15)) as u16));
+        }
+        13 => w = w.f32(1.0).f32(0.0).f32(0.0).f32(1.0),
+        20 => w = w.i32(-1),
+        _ => {}
+    }
+    out.push((0x29, w.b));
+}
+
+// Effets du monde (0x28) : memes numeros pour la plupart, disques a part.
+fn world_effect(r: &mut R, out: &mut Vec<(u32, Vec<u8>)>) {
+    let effect = r.i32();
+    let (x, y, z) = pos_read_old(r.i64() as u64);
+    let data = r.i32();
+    let (effect, data) = match effect {
+        1005 if data < 0 => (1011, 0),
+        // Place du disque dans le registre jukebox_song envoye a la connexion.
+        1005 => (1010, [1, 4, 3, 5, 8, 9, 10, 15, 16, 18, 0, 17].get((data - 2256).clamp(0, 11) as usize)
+            .copied().unwrap_or(1)),
+        2000 | 2002 | 2003 | 2004 => (effect, data),
+        2001 => (2001, block_state((((data & 0xFFF) << 4) | ((data >> 12) & 15)) as u16) as i32),
+        2005 => (1505, data),
+        _ => return,
+    };
+    out.push((0x28, W::new().i32(effect).i64(pos_new(x, y, z)).i32(data).flag(false).b));
+}
+
+// Explosion : le client 1.21 retire lui-meme les blocs de la liste.
+fn explosion(conn: &mut Conn, r: &mut R, out: &mut Vec<(u32, Vec<u8>)>) {
+    let at = (r.f32(), r.f32(), r.f32());
+    let radius = r.f32();
+    let n = r.i32().clamp(0, 4096) as usize;
+    let records = r.take(n * 3);
+    let motion = (r.f32(), r.f32(), r.f32());
+    let origin = (crate::block_coord(at.0 as f64), crate::block_coord(at.1 as f64), crate::block_coord(at.2 as f64));
+    for rec in records.chunks_exact(3) {
+        let d = |i: usize| rec.get(i).copied().unwrap_or(0) as i8 as i32;
+        put(&mut conn.chunks, origin.0 + d(0), origin.1 + d(1), origin.2 + d(2), 0);
+    }
+    let w = W::new().f64(at.0 as f64).f64(at.1 as f64).f64(at.2 as f64).f32(radius)
+        .varint((records.len() / 3) as u32).raw(&records)
+        .f32(motion.0).f32(motion.1).f32(motion.2)
+        .varint(1).varint(22).varint(21)
+        .varint(0).string("minecraft:entity.generic.explode").flag(false);
+    out.push((0x20, w.b));
+}
+
+// Panneau : le texte devient les donnees de l'entite de bloc.
+fn sign(r: &mut R, out: &mut Vec<(u32, Vec<u8>)>) {
+    let (x, y, z) = pos_read_old(r.i64() as u64);
+    let lines: Vec<String> = (0..4).map(|_| r.string()).collect();
+    let mut nbt: Vec<u8> = vec![10];
+    for side in ["front_text", "back_text"] {
+        nbt.push(10);
+        nbt_name(&mut nbt, side);
+        nbt.push(9);
+        nbt_name(&mut nbt, "messages");
+        nbt.push(8);
+        nbt.extend_from_slice(&4i32.to_be_bytes());
+        for i in 0..4 {
+            let line = lines.get(i).filter(|_| side == "front_text").map(|s| s.as_str());
+            nbt_name(&mut nbt, line.unwrap_or("\"\""));
+        }
+        nbt.push(8);
+        nbt_name(&mut nbt, "color");
+        nbt_name(&mut nbt, "black");
+        nbt.push(1);
+        nbt_name(&mut nbt, "has_glowing_text");
+        nbt.push(0);
+        nbt.push(0);
+    }
+    nbt.push(1);
+    nbt_name(&mut nbt, "is_waxed");
+    nbt.push(0);
+    nbt.push(0);
+    out.push((0x07, W::new().i64(pos_new(x, y, z)).varint(7).raw(&nbt).b));
+}
+
+// Attache : laisse (lien) ou monture (passagers).
+fn attach(conn: &mut Conn, r: &mut R, out: &mut Vec<(u32, Vec<u8>)>) {
+    let rider = r.i32();
+    let holder = r.i32();
+    if r.u8() != 0 {
+        out.push((0x59, W::new().i32(rider).i32(holder.max(0)).b));
+        return;
+    }
+    if let Some(old) = conn.riding.remove(&rider) {
+        out.push((0x5F, W::new().varint(old as u32).varint(0).b));
+    }
+    if holder >= 0 {
+        conn.riding.insert(rider, holder);
+        out.push((0x5F, W::new().varint(holder as u32).varint(1).varint(rider as u32).b));
+    }
+}
+
+fn title(r: &mut R, out: &mut Vec<(u32, Vec<u8>)>) {
+    match r.varint() {
+        0 => out.push((0x65, component(&r.string()))),
+        1 => out.push((0x63, component(&r.string()))),
+        2 => out.push((0x66, r.rest())),
+        3 => out.push((0x0F, vec![0])),
+        4 => out.push((0x0F, vec![1])),
+        _ => {}
+    }
+}
+
+fn plain(text: &str) -> Vec<u8> {
+    component(&format!("\"{}\"", crate::json_escape(text)))
+}
+
+fn objective(r: &mut R, out: &mut Vec<(u32, Vec<u8>)>) {
+    let name = r.string();
+    let mode = r.u8();
+    let mut w = W::new().string(&name).u8(mode);
+    if mode == 0 || mode == 2 {
+        let title = r.string();
+        let hearts = r.string() == "hearts";
+        w = w.raw(&plain(&title)).varint(if hearts { 1 } else { 0 }).flag(false);
+    }
+    out.push((0x5E, w.b));
+}
+
+fn score(r: &mut R, out: &mut Vec<(u32, Vec<u8>)>) {
+    let entry = r.string();
+    let action = r.u8();
+    let objective = r.string();
+    if action == 0 {
+        let value = r.varint();
+        out.push((0x61, W::new().string(&entry).string(&objective).varint(value).flag(false).flag(false).b));
+    } else {
+        let w = W::new().string(&entry).flag(!objective.is_empty());
+        out.push((0x44, if objective.is_empty() { w.b } else { w.string(&objective).b }));
+    }
+}
+
+fn team(r: &mut R, out: &mut Vec<(u32, Vec<u8>)>) {
+    let name = r.string();
+    let mode = r.u8();
+    let mut w = W::new().string(&name).u8(mode);
+    if mode == 0 || mode == 2 {
+        let (display, prefix, suffix) = (r.string(), r.string(), r.string());
+        let friendly = r.u8();
+        let visibility = r.string();
+        let color = r.u8();
+        w = w.raw(&plain(&display)).u8(friendly).string(&visibility).string("always")
+            .varint(if color < 16 { color as u32 } else { 21 })
+            .raw(&plain(&prefix)).raw(&plain(&suffix));
+    }
+    if mode == 0 || mode == 3 || mode == 4 {
+        let n = r.varint().min(1024);
+        w = w.varint(n);
+        for _ in 0..n {
+            w = w.string(&r.string());
+        }
+    }
+    out.push((0x60, w.b));
+}
+
+// Le client 1.8 dessine la barre de vie des boss a partir de l'entite ; le 1.21 veut un paquet.
+fn boss_bar(conn: &mut Conn, eid: i32, kind: u8, out: &mut Vec<(u32, Vec<u8>)>) {
+    let (name, max, color) = match kind {
+        63 => ("Ender Dragon", 200.0f32, 0u32),
+        64 => ("Wither", 300.0f32, 5u32),
+        _ => return,
+    };
+    conn.bosses.insert(eid, max);
+    out.push((0x0A, W::new().raw(&entity_uuid(eid)).varint(0).raw(&plain(name)).f32(1.0)
+        .varint(color).varint(0).u8(0).b));
+}
+
+// La vie d'un boss dans ses metadonnees 1.8, si elle y est.
+fn health_of(data: &[u8]) -> Option<f32> {
+    let mut r = R::new(data);
+    while !r.done() {
+        let head = r.u8();
+        if head == 0x7F { break; }
+        match head >> 5 {
+            0 => { r.u8(); }
+            1 => { r.i16(); }
+            2 => { r.i32(); }
+            3 => {
+                let v = r.f32();
+                if head & 31 == 6 { return Some(v); }
+            }
+            4 => { r.string(); }
+            5 => { read_old_slot(&mut r); }
+            _ => { r.take(12); }
+        }
+    }
+    None
+}
+
 fn chunk_packet(conn: &Conn, x: i32, z: i32, mask: u16, data: &[u8], sky: bool) -> Vec<u8> {
     let sections = mask.count_ones() as usize;
     let blocks_len = sections * SECTION * 2;
@@ -737,6 +966,8 @@ fn chunk_packet(conn: &Conn, x: i32, z: i32, mask: u16, data: &[u8], sky: bool) 
     let t = tables();
     let mut body: Vec<u8> = Vec::new();
     let mut heights = vec![0u32; 256];
+    let mut entities = W::new();
+    let mut entity_count = 0u32;
     let biome_values: Vec<u32> = (0..64).map(|i| {
         let (bx, bz) = (i % 4, (i / 4) % 4);
         let old = biomes.get(((bz * 4 + 2) * 16 + bx * 4 + 2) as usize).copied().unwrap_or(1);
@@ -760,6 +991,11 @@ fn chunk_packet(conn: &Conn, x: i32, z: i32, mask: u16, data: &[u8], sky: bool) 
                     t.blocks.get(old as usize).copied().unwrap_or(1)
                 };
                 if state == 0 { continue; }
+                // Coffres, lits, panneaux... : sans entite de bloc le client ne les dessine pas.
+                if let Some(kind) = block_entity(old >> 4) {
+                    entities = entities.u8(((bx as u8) << 4) | bz as u8).i16((s * 16 + y) as i16).varint(kind).u8(0);
+                    entity_count += 1;
+                }
                 *slot = state;
                 solid += 1;
                 if let Some(h) = heights.get_mut(i & 255) {
@@ -784,7 +1020,7 @@ fn chunk_packet(conn: &Conn, x: i32, z: i32, mask: u16, data: &[u8], sky: bool) 
     w = w.i32(longs.len() as i32);
     for v in longs { w = w.i64(v as i64); }
     w = w.u8(0);
-    w = w.varint(body.len() as u32).raw(&body).varint(0);
+    w = w.varint(body.len() as u32).raw(&body).varint(entity_count).raw(&entities.b);
 
     // Lumiere : une section de marge sous et sur le monde.
     let light_block = blocks_len;
@@ -1048,6 +1284,10 @@ fn translate_out(conn: &mut Conn, id: u32, payload: &[u8]) -> Vec<(u32, Vec<u8>)
             conn.mobs.clear();
             conn.items.clear();
             conn.players.clear();
+            conn.riding.clear();
+            for (eid, _) in conn.bosses.drain() {
+                out.push((0x0A, W::new().raw(&entity_uuid(eid)).varint(1).b));
+            }
             out.push((0x47, spawn_info(W::new(), dim, gamemode).u8(0).b));
             out.push((0x22, W::new().u8(13).f32(0.0).b));
         }
@@ -1115,6 +1355,7 @@ fn translate_out(conn: &mut Conn, id: u32, payload: &[u8]) -> Vec<(u32, Vec<u8>)
             conn.players.remove(&eid);
             out.push((0x01, spawn(eid, &entity_uuid(eid), entity_type(&format!("{}", kind)),
                                   at, yaw, pitch, 0, velocity)));
+            boss_bar(conn, eid, kind, &mut out);
             if let Some(m) = metadata(conn, eid, &mut r) { out.push((0x58, m)); }
         }
         0x11 => {
@@ -1132,6 +1373,10 @@ fn translate_out(conn: &mut Conn, id: u32, payload: &[u8]) -> Vec<(u32, Vec<u8>)
                 conn.mobs.remove(&eid);
                 conn.items.remove(&eid);
                 conn.players.remove(&eid);
+                conn.riding.remove(&eid);
+                if conn.bosses.remove(&eid).is_some() {
+                    out.push((0x0A, W::new().raw(&entity_uuid(eid)).varint(1).b));
+                }
             }
             out.push((0x42, payload.to_vec()));
         }
@@ -1158,6 +1403,11 @@ fn translate_out(conn: &mut Conn, id: u32, payload: &[u8]) -> Vec<(u32, Vec<u8>)
         0x1A => out.push((0x1F, payload.to_vec())),
         0x1C => {
             let eid = r.varint() as i32;
+            if let Some(max) = conn.bosses.get(&eid).copied() {
+                if let Some(hp) = health_of(payload.get(r.p..).unwrap_or(&[])) {
+                    out.push((0x0A, W::new().raw(&entity_uuid(eid)).varint(2).f32((hp / max).clamp(0.0, 1.0)).b));
+                }
+            }
             if let Some(m) = metadata(conn, eid, &mut r) { out.push((0x58, m)); }
         }
         0x1D => {
@@ -1322,6 +1572,42 @@ fn translate_out(conn: &mut Conn, id: u32, payload: &[u8]) -> Vec<(u32, Vec<u8>)
                 out.push((0x3E, w.b));
             }
         }
+        0x0A => {
+            // Au lit : pose et position du dormeur.
+            let eid = r.varint();
+            let (x, y, z) = pos_read_old(r.i64() as u64);
+            out.push((0x58, W::new().varint(eid).u8(6).varint(21).varint(2)
+                .u8(14).varint(11).flag(true).i64(pos_new(x, y, z)).u8(0xFF).b));
+        }
+        0x1B => attach(conn, &mut r, &mut out),
+        0x25 => {
+            let eid = r.varint();
+            let (x, y, z) = pos_read_old(r.i64() as u64);
+            out.push((0x06, W::new().varint(eid).i64(pos_new(x, y, z)).u8(r.u8()).b));
+        }
+        0x27 => explosion(conn, &mut r, &mut out),
+        0x28 => world_effect(&mut r, &mut out),
+        0x2A => particles_out(&mut r, &mut out),
+        0x2C => {
+            let eid = r.varint() as i32;
+            let _kind = r.u8();
+            let at = fixed(&mut r);
+            out.push((0x01, spawn(eid, &entity_uuid(eid), entity_type("lightning"), at, 0, 0, 0, (0, 0, 0))));
+        }
+        0x33 => sign(&mut r, &mut out),
+        0x36 => {
+            let (x, y, z) = pos_read_old(r.i64() as u64);
+            out.push((0x34, W::new().i64(pos_new(x, y, z)).flag(true).b));
+        }
+        0x39 => out.push((0x38, payload.to_vec())),
+        0x3B => objective(&mut r, &mut out),
+        0x3C => score(&mut r, &mut out),
+        0x3D => {
+            let slot = r.u8();
+            out.push((0x57, W::new().varint(slot as u32).string(&r.string()).b));
+        }
+        0x3E => team(&mut r, &mut out),
+        0x45 => title(&mut r, &mut out),
         0x40 => {
             let text = r.string();
             out.push((0x1D, component(&text)));
@@ -1437,6 +1723,17 @@ pub fn incoming(tx: &Arc<Mutex<TcpStream>>, body: &[u8]) -> (Option<Vec<u8>>, Ve
                 if let Some(s) = conn.window.get_mut(slot as usize) { *s = item; }
             }
             Some(W::new().u8(0x10).i16(slot).raw(&old_slot(item)))
+        }
+        0x26 => Some(W::new().u8(0x0C).raw(&r.rest())),
+        0x35 => {
+            let (x, y, z) = pos_read_new(r.i64() as u64);
+            let _front = r.u8();
+            let mut w = W::new().u8(0x12).i64(pos_old(x, y, z));
+            for _ in 0..4 {
+                let line: String = r.string().chars().take(64).collect();
+                w = w.string(&format!("{{\"text\":\"{}\"}}", crate::json_escape(&line)));
+            }
+            Some(w)
         }
         0x36 => Some(W::new().u8(0x0A)),
         0x38 => {

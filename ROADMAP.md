@@ -179,11 +179,12 @@ Protocol 340. It is the closest useful step, because it still uses the old block
 
 Protocol 767. A first version is in: `src/modern.rt` translates at the edge, so the game rules still run in 1.8.9
 terms and a 1.21.1 player shares the world with 1.8.9 players. Join, chunks, blocks and their joined states, chat,
-entities, chests, furnaces and inventory clicks work. The block and item numbers come from
+entities, chests, furnaces, inventory clicks, signs, scoreboards, titles, boss bars, particles, explosions and
+riding work. The block and item numbers come from
 [minecraft-data](https://github.com/PrismarineJS/minecraft-data) (`tools/gen_modern.py`).
 
-Still to do: a test with the official client, enchantments, boss bars, scoreboards, titles, particles,
-resource sounds beyond the common ones, stair shapes, and the worlds from -64 to 319 that the modern game expects.
+Still to do: a test with the official client, enchantments, sounds beyond the common ones, stair shapes, and
+the worlds from -64 to 319 that the modern game expects.
 
 <br>
 
