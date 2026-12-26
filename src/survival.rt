@@ -1,0 +1,1406 @@
+// Survie et combat vanilla 1.8.9 : un seul chemin pour blesser un joueur
+// (invulnerabilite, blocage, armure, resistance, protection, absorption),
+// la faim, le feu, les projectiles et l'etat visible par les autres.
+use super::*;
+
+pub const HURT_MELEE: i32 = 0;
+pub const HURT_FIRE: i32 = 1;
+pub const HURT_BLAST: i32 = 2;
+pub const HURT_ARROW: i32 = 3;
+pub const HURT_FALL: i32 = 4;
+// Degats absolus : ni armure, ni enchantement (faim, vide).
+pub const HURT_ABSOLUTE: i32 = 5;
+
+pub fn mortal(gamemode: i32) -> bool { gamemode == 0 || gamemode == 2 }
+
+// EntityLivingBase.attackEntityFrom : vrai si le coup a porte.
+pub fn player_hurt(pl: &mut PlayerInfo, raw: f32, kind: i32,
+                   through_armor: bool, tick: u64) -> bool {
+    if !mortal(pl.gamemode) || pl.health <= 0.0 || raw <= 0.0 { return false; }
+    if kind == HURT_FIRE && v19_effect_get(&pl.effects, 12) >= 0 { return false; }
+    let mut amount = raw;
+    if tick < pl.hurt_until_tick {
+        if raw <= pl.last_hurt { return false; }
+        amount = raw - pl.last_hurt;
+        pl.last_hurt = raw;
+    } else {
+        pl.last_hurt = raw;
+        pl.hurt_until_tick = tick.wrapping_add(10);
+        pl.hurt_shown = true;
+    }
+    if !through_armor {
+        if pl.blocking { amount = (1.0 + amount) * 0.5; }
+        pl.armor_wear += rules::gameplay::armor_durability_wear(amount);
+        amount *= armor_reduction(&pl.armor);
+        pl.exhaustion = (pl.exhaustion + 0.3).min(40.0);
+    }
+    if kind != HURT_ABSOLUTE {
+        let resistance = v19_effect_get(&pl.effects, 11) as i32;
+        if resistance >= 0 {
+            amount *= (1.0 - 0.2 * (resistance + 1) as f32).max(0.0);
+        }
+        let seed = tick.wrapping_mul(0x9E37_79B9) ^ (pl.eid as u64) << 7;
+        amount *= ench_epf_multiplier(&pl.armor, &pl.armor_nbt, kind, seed);
+    }
+    if pl.absorption > 0.0 {
+        let soaked = pl.absorption.min(amount);
+        pl.absorption -= soaked;
+        amount -= soaked;
+    }
+    pl.health = (pl.health - amount).max(0.0);
+    true
+}
+
+// Epines : degats rendus a l'attaquant (15 % par niveau et par piece).
+pub fn thorns(pl: &PlayerInfo, seed: u64) -> f32 {
+    let mut total = 0.0f32;
+    for (i, piece) in pl.armor.iter().enumerate() {
+        let nbt = match pl.armor_nbt.get(i) { Some(v) => v.clone(), None => Vec::new() };
+        let level = ench_level_of(*piece, &nbt, 7);
+        let mut rng = hash2i(seed as i32, i as i32, 0x7407);
+        let (fired, dmg) = rules::gameplay::ench_thorns_retaliation(level, &mut rng);
+        if fired { total += dmg; }
+    }
+    total
+}
+
+// Joueur vivant le plus proche d'un point, dans la portee donnee.
+pub fn nearest_target(g: &Shared, dim: i32, x: f64, y: f64, z: f64,
+                      range: f64) -> Option<i32> {
+    let mut best: Option<(f64, i32)> = None;
+    for p in g.players.iter() {
+        if p.dim != dim || !mortal(p.gamemode) || p.health <= 0.0 { continue; }
+        let (dx, dy, dz) = (p.x - x, p.y - y, p.z - z);
+        let d = dx * dx + dy * dy + dz * dz;
+        if d > range * range { continue; }
+        if best.map(|b| d < b.0).unwrap_or(true) { best = Some((d, p.eid)); }
+    }
+    best.map(|b| b.1)
+}
+
+pub fn exhaust(world: &World, eid: i32, amount: f32) {
+    let mut g = world.lock();
+    for pl in g.players.iter_mut() {
+        if pl.eid == eid && mortal(pl.gamemode) {
+            pl.exhaustion = (pl.exhaustion + amount).min(40.0);
+        }
+    }
+}
+
+// FoodStats.onUpdate, noyade, lave, feu, un tick.
+pub fn vitals_tick(world: &World, counter: u64) {
+    let natural = gamerule_bool(world, "naturalRegeneration", true);
+    let who: Vec<(i32, i32, f64, f64, f64)> = {
+        let g = world.lock();
+        g.players.iter().filter(|p| mortal(p.gamemode) && p.health > 0.0)
+            .map(|p| (p.eid, p.dim, p.x, p.y, p.z)).collect()
+    };
+    let raining = { let g = world.lock(); g.weather > 0 };
+    for (eid, dim, x, y, z) in who.iter() {
+        let (bx, by, bz) = (block_coord(*x), block_coord(*y), block_coord(*z));
+        let feet = block_at_dim(world, *dim, bx, by, bz) >> 4;
+        let head = block_at_dim(world, *dim, bx, by + 1, bz) >> 4;
+        let eye = block_at_dim(world, *dim, bx, block_coord(*y + 1.62), bz) >> 4;
+        let in_water = feet == 8 || feet == 9 || head == 8 || head == 9;
+        let in_lava = feet == 10 || feet == 11 || head == 10 || head == 11;
+        let in_flames = feet == 51 || head == 51;
+        let wet = in_water || (raining && *dim == 0 && open_sky(world, bx, by + 2, bz));
+        let mut air_note: Option<(Arc<Mutex<TcpStream>>, i32)> = None;
+        {
+            let mut g = world.lock();
+            let tick = g.tick;
+            let difficulty = g.difficulty;
+            let mut rng = g.world_rng;
+            for pl in g.players.iter_mut() {
+                if pl.eid != *eid || pl.health <= 0.0 { continue; }
+                let max_health = v19_max_health(&pl.effects);
+                if pl.exhaustion > 4.0 {
+                    pl.exhaustion -= 4.0;
+                    if pl.saturation > 0.0 { pl.saturation = (pl.saturation - 1.0).max(0.0); }
+                    else if difficulty != 0 { pl.food = (pl.food - 1).max(0); }
+                }
+                if natural && pl.food >= 18 && pl.health < max_health {
+                    pl.regen_timer += 1;
+                    if pl.regen_timer >= 80 {
+                        pl.regen_timer = 0;
+                        pl.health = (pl.health + 1.0).min(max_health);
+                        pl.exhaustion = (pl.exhaustion + 3.0).min(40.0);
+                    }
+                } else if pl.food <= 0 {
+                    pl.regen_timer += 1;
+                    if pl.regen_timer >= 80 {
+                        pl.regen_timer = 0;
+                        let floor = if difficulty >= 3 { 0.0 } else if difficulty == 2 { 1.0 } else { 10.0 };
+                        if pl.health > floor {
+                            let _ = player_hurt(pl, 1.0, HURT_ABSOLUTE, true, tick);
+                        }
+                    }
+                } else {
+                    pl.regen_timer = 0;
+                }
+                // Paisible : la vie et la faim remontent toutes seules.
+                if difficulty == 0 && natural {
+                    if counter % 20 == 0 && pl.health < max_health {
+                        pl.health = (pl.health + 1.0).min(max_health);
+                    }
+                    if counter % 10 == 0 && pl.food < 20 { pl.food += 1; }
+                }
+                // Noyade
+                let helmet = match pl.armor.get(0) { Some(v) => *v, None => (-1, 0, 0, 0) };
+                let helmet_nbt = match pl.armor_nbt.get(0) { Some(v) => v.clone(), None => Vec::new() };
+                let respiration = ench_level_of(helmet, &helmet_nbt, 5);
+                let breathing = v19_effect_get(&pl.effects, 13) >= 0;
+                let submerged = (eye == 8 || eye == 9) && !breathing;
+                let (air, drown) = rules::world::drowning_air_tick(pl.air, submerged, respiration, &mut rng);
+                if air != pl.air && (submerged || counter % 5 == 0 || air == 300) {
+                    air_note = Some((Arc::clone(&pl.tx), air));
+                }
+                pl.air = air;
+                if drown > 0.0 { let _ = player_hurt(pl, drown, HURT_MELEE, true, tick); }
+                // Lave 4 puis 15 s de feu ; flammes 1 puis 8 s ; brulure 1/s.
+                if in_lava {
+                    let _ = player_hurt(pl, 4.0, HURT_FIRE, false, tick);
+                    pl.fire_ticks = pl.fire_ticks.max(300);
+                } else if in_flames && !wet {
+                    let _ = player_hurt(pl, 1.0, HURT_FIRE, false, tick);
+                    pl.fire_ticks = pl.fire_ticks.max(160);
+                }
+                if wet && !in_lava { pl.fire_ticks = 0; }
+                if pl.fire_ticks > 0 {
+                    if pl.fire_ticks % 20 == 0 {
+                        let _ = player_hurt(pl, 1.0, HURT_FIRE, true, tick);
+                    }
+                    pl.fire_ticks -= 1;
+                }
+                if pl.food <= 6 { pl.sprinting = false; }
+            }
+            g.world_rng = rng;
+        }
+        if let Some((tx, air)) = air_note {
+            let mut mp: Vec<u8> = Vec::new();
+            write_varint(&mut mp, *eid as u32);
+            mp.push((1u8 << 5) | 1u8);
+            mp.extend_from_slice(&(air.clamp(-20, 300) as i16).to_be_bytes());
+            mp.push(0x7F);
+            let _ = send_packet(&tx, true, 0x1C, &mp);
+        }
+    }
+}
+
+pub fn open_sky(world: &World, x: i32, y: i32, z: i32) -> bool {
+    let mut yy = y.max(0);
+    while yy < 256 {
+        let id = block_at_dim(world, 0, x, yy, z) >> 4;
+        if id != 0 { return false; }
+        yy += 1;
+    }
+    true
+}
+
+// EntityPlayerMP.onUpdateEntity : vie/faim au joueur quand elles changent,
+// etat visible (feu, accroupi, sprint, objet en main) et coups aux autres.
+pub fn broadcast_state(world: &World) {
+    let mut own: Vec<(Arc<Mutex<TcpStream>>, Vec<u8>)> = Vec::new();
+    let mut shown: Vec<(i32, i32, u32, Vec<u8>)> = Vec::new();
+    {
+        let mut g = world.lock();
+        for pl in g.players.iter_mut() {
+            let starving = pl.saturation <= 0.0;
+            if pl.sent_health != pl.health || pl.sent_food != pl.food
+                || pl.sent_starving != starving {
+                let mut p = Vec::new();
+                p.extend_from_slice(&pl.health.max(0.0).to_be_bytes());
+                write_varint(&mut p, pl.food.clamp(0, 20) as u32);
+                p.extend_from_slice(&pl.saturation.to_be_bytes());
+                own.push((Arc::clone(&pl.tx), p));
+                pl.sent_health = pl.health;
+                pl.sent_food = pl.food;
+                pl.sent_starving = starving;
+            }
+            if pl.hurt_shown {
+                pl.hurt_shown = false;
+                let dead = pl.health <= 0.0;
+                let mut st = Vec::new();
+                st.extend_from_slice(&pl.eid.to_be_bytes());
+                st.push(if dead { 3 } else { 2 });
+                shown.push((pl.dim, -1, 0x1A, st));
+                shown.push((pl.dim, -1, 0x29, sound_payload(
+                    if dead { "game.player.die" } else { "game.player.hurt" },
+                    pl.x, pl.y, pl.z, 1.0, 63)));
+            }
+            let mut flags = 0u8;
+            if pl.fire_ticks > 0 { flags |= 1; }
+            if pl.sneaking { flags |= 2; }
+            if pl.sprinting { flags |= 8; }
+            if pl.blocking || pl.using_item { flags |= 0x10; }
+            if v19_effect_get(&pl.effects, 14) >= 0 || pl.gamemode == 3 { flags |= 0x20; }
+            if flags as i32 != pl.sent_flags {
+                pl.sent_flags = flags as i32;
+                let mut m = Vec::new();
+                write_varint(&mut m, pl.eid as u32);
+                m.push(0);
+                m.push(flags);
+                m.push(0x7F);
+                shown.push((pl.dim, -1, 0x1C, m));
+            }
+        }
+    }
+    for (tx, p) in own.iter() { let _ = send_packet(tx, true, 0x06, p); }
+    for (dim, skip, id, p) in shown.iter() { broadcast_dim(world, *dim, *skip, *id, p); }
+}
+
+// Projectile en vol : ce que la 1.8.9 garde sur l'entite fleche/potion.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Shot {
+    pub damage: f32,
+    pub crit: bool,
+    pub punch: i32,
+    pub flame: bool,
+    pub pickup: bool,
+    pub potion: i16,
+}
+pub fn plain_shot() -> Shot {
+    Shot { damage: 2.0, crit: false, punch: 0, flame: false, pickup: false, potion: 0 }
+}
+
+// Fleche plantee, ramassable si elle vient d'un joueur en survie.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Stuck {
+    pub eid: i32, pub dim: i32,
+    pub x: f64, pub y: f64, pub z: f64,
+    pub block: (i32, i32, i32),
+    pub age: i32,
+    pub pickup: bool,
+}
+
+fn half_width(kind: i32) -> f64 {
+    match kind {
+        52 => 0.7, 56 => 2.0, 63 => 4.0, 64 => 0.45, 90 | 91 | 92 | 95 | 96 => 0.45,
+        99 => 0.7, 100 => 0.7, 93 | 101 | 65 | 60 | 67 => 0.2, _ => 0.3,
+    }
+}
+fn body_height(kind: i32) -> f64 {
+    match kind {
+        52 => 0.9, 59 => 0.5, 56 => 4.0, 58 => 2.9, 63 => 8.0, 64 => 3.5, 90 => 0.9,
+        93 | 101 => 0.7, 60 | 67 => 0.3, 99 => 2.7, 100 => 1.6, 91 | 92 | 96 => 1.3, _ => 1.95,
+    }
+}
+
+// Entree du segment dans la boite, en fraction 0..1.
+fn segment_box(a: (f64, f64, f64), d: (f64, f64, f64),
+               lo: (f64, f64, f64), hi: (f64, f64, f64)) -> Option<f64> {
+    let mut t0 = 0.0f64;
+    let mut t1 = 1.0f64;
+    for (p, v, l, h) in [(a.0, d.0, lo.0, hi.0), (a.1, d.1, lo.1, hi.1), (a.2, d.2, lo.2, hi.2)].iter() {
+        if v.abs() < 1e-9 {
+            if *p < *l || *p > *h { return None; }
+        } else {
+            let (mut n, mut f) = ((*l - *p) / *v, (*h - *p) / *v);
+            if n > f { let t = n; n = f; f = t; }
+            t0 = t0.max(n);
+            t1 = t1.min(f);
+            if t0 > t1 { return None; }
+        }
+    }
+    Some(t0)
+}
+
+pub fn projectile_tick(world: &World) {
+    let flying: Vec<(i32, i32, f64, f64, f64, f64, f64, f64, i32, i32, i32)> = {
+        let g = world.lock();
+        g.projectiles.iter().map(|p| *p).collect()
+    };
+    let mut gone: Vec<(i32, i32)> = Vec::new();
+    let mut events: Vec<(i32, i32, i32, i32, i32)> = Vec::new();
+    for pr in flying.iter() {
+        let (eid, kind, x, y, z, vx, vy, vz, dim, age, owner) = *pr;
+        let shot = { let g = world.lock(); g.shots.get(&eid).map(|s| *s) }.unwrap_or(plain_shot());
+        // 1. Premier bloc touche
+        let speed = (vx * vx + vy * vy + vz * vz).sqrt();
+        let steps = ((speed / 0.2).ceil() as i32).clamp(1, 40);
+        let mut wall: Option<(f64, (i32, i32, i32))> = None;
+        for s in 1..=steps {
+            let t = s as f64 / steps as f64;
+            let c = (block_coord(x + vx * t), block_coord(y + vy * t), block_coord(z + vz * t));
+            let state = block_at_dim(world, dim, c.0, c.1, c.2);
+            if is_solid_id(state >> 4) {
+                wall = Some(((s - 1) as f64 / steps as f64, c));
+                break;
+            }
+        }
+        let reach = wall.map(|w| w.0).unwrap_or(1.0);
+        // 2. Premiere entite touchee avant ce bloc
+        let mut struck: Option<(f64, bool, i32)> = None;
+        {
+            let g = world.lock();
+            for p in g.players.iter() {
+                if p.dim != dim || p.gamemode == 3 || p.health <= 0.0 { continue; }
+                if p.eid == owner && age < 5 { continue; }
+                if let Some(t) = segment_box((x, y, z), (vx, vy, vz),
+                    (p.x - 0.6, p.y - 0.3, p.z - 0.6), (p.x + 0.6, p.y + 2.1, p.z + 0.6)) {
+                    if t <= reach && struck.map(|s| t < s.0).unwrap_or(true) { struck = Some((t, true, p.eid)); }
+                }
+            }
+            for m in g.mobs.iter() {
+                if m.dim != dim || (m.eid == owner && age < 5) || m.hp <= 0 { continue; }
+                let w = half_width(m.kind) + 0.3;
+                if let Some(t) = segment_box((x, y, z), (vx, vy, vz),
+                    (m.x - w, m.y - 0.3, m.z - w), (m.x + w, m.y + body_height(m.kind) + 0.3, m.z + w)) {
+                    if t <= reach && struck.map(|s| t < s.0).unwrap_or(true) { struck = Some((t, false, m.eid)); }
+                }
+            }
+        }
+        if let Some((t, is_player, target)) = struck {
+            let at = (x + vx * t, y + vy * t, z + vz * t);
+            let owner_is_player = { let g = world.lock(); g.players.iter().any(|p| p.eid == owner) };
+            let mut dmg = match kind {
+                60 => {
+                    let mut d = ((speed as f32) * shot.damage).ceil();
+                    if shot.crit {
+                        let mut rng = hash2i(eid, age, 0xC817);
+                        d += ench_rand_below(&mut rng, (d as i32) / 2 + 2) as f32;
+                    }
+                    d
+                }
+                63 => 6.0, 64 => 5.0, 66 | 166 => 8.0,
+                _ => 0.0,
+            };
+            if is_player {
+                let mut g = world.lock();
+                let tick = g.tick;
+                let pvp = g.pvp_on;
+                let mut push: Option<(Arc<Mutex<TcpStream>>, Vec<u8>)> = None;
+                for p in g.players.iter_mut() {
+                    if p.eid != target || (owner_is_player && owner != target && !pvp) { continue; }
+                    let hk = if kind == 60 { HURT_ARROW } else if kind == 64 { HURT_FIRE } else { HURT_ARROW };
+                    let landed = player_hurt(p, dmg, hk, false, tick);
+                    if landed || (dmg == 0.0 && mortal(p.gamemode)) {
+                        let h = (vx * vx + vz * vz).sqrt().max(0.001);
+                        let f = 0.4 + 0.6 * shot.punch as f64;
+                        push = Some((Arc::clone(&p.tx), velocity_payload(target, vx / h * f, 0.36, vz / h * f)));
+                    }
+                    if (shot.flame || kind == 64) && landed { p.fire_ticks = p.fire_ticks.max(100); }
+                    if p.gamemode == 1 { dmg = 0.0; }
+                }
+                drop(g);
+                if let Some((tx, p)) = push { let _ = send_packet(&tx, true, 0x12, &p); }
+                if kind == 60 && owner_is_player && dmg > 0.0 {
+                    // Ding : l'archer entend le coup reussi.
+                    let tx = { let g = world.lock(); g.players.iter().filter(|p| p.eid == owner).map(|p| Arc::clone(&p.tx)).next() };
+                    if let Some(tx) = tx {
+                        let mut p = vec![6u8];
+                        p.extend_from_slice(&0.0f32.to_be_bytes());
+                        let _ = send_packet(&tx, true, 0x2B, &p);
+                    }
+                }
+            } else {
+                let mut g = world.lock();
+                let blocked = g.bosses.iter().any(|b| b.eid == target
+                    && (b.invul > 0 || (b.kind == 64 && b.last_hp <= 150 && kind == 60)));
+                let target_kind = g.mobs.iter().filter(|m| m.eid == target).map(|m| m.kind).next().unwrap_or(0);
+                if kind == 61 && target_kind == 61 { dmg = 3.0; }
+                // Un enderman esquive les fleches en se teleportant.
+                if kind == 60 && target_kind == 58 {
+                    let to = crate::enderman_blink(&mut g, dim, target);
+                    drop(g);
+                    if let Some((nx, ny, nz)) = to {
+                        broadcast_dim(world, dim, -1, 0x18, &teleport_payload(target, nx, ny, nz, 0.0, 0.0));
+                        broadcast_dim(world, dim, -1, 0x29, &sound_payload("mob.endermen.portal", at.0, at.1, at.2, 1.0, 63));
+                    }
+                    gone.push((eid, dim));
+                    continue;
+                }
+                if !blocked && dmg > 0.0 {
+                    let source = if kind == 60 && !owner_is_player { 1 } else if kind == 60 { 0 } else { 2 };
+                    let whole = mob_whole_damage(&mut g, target, dmg);
+                    let mut evs = ent_damage_locked(&mut g, target, whole, source, 0);
+                    events.append(&mut evs);
+                }
+                if shot.flame || kind == 64 {
+                    if !matches!(target_kind, 57 | 61 | 62 | 63 | 64) { g.mob_fire.insert(target, 100); }
+                }
+                let h = (vx * vx + vz * vz).sqrt().max(0.001);
+                let f = 0.4 + 0.6 * shot.punch as f64;
+                for m in g.mobs.iter_mut() {
+                    if m.eid == target && !blocked && kind != 65 { m.x += vx / h * f; m.z += vz / h * f; }
+                }
+            }
+            if kind == 60 {
+                broadcast_dim(world, dim, -1, 0x29, &sound_payload("random.bowhit", at.0, at.1, at.2, 1.0, 70));
+            }
+            impact(world, kind, eid, owner, at, dim, shot);
+            gone.push((eid, dim));
+            continue;
+        }
+        if let Some((t, block)) = wall {
+            let at = (x + vx * t, y + vy * t, z + vz * t);
+            if kind == 60 {
+                broadcast_dim(world, dim, -1, 0x18, &teleport_payload(eid, at.0, at.1, at.2, 0.0, 0.0));
+                broadcast_dim(world, dim, -1, 0x29, &sound_payload("random.bowhit", at.0, at.1, at.2, 1.0, 70));
+                let mut g = world.lock();
+                g.projectiles.retain(|p| p.0 != eid);
+                g.shots.remove(&eid);
+                g.stuck_arrows.push(Stuck { eid, dim, x: at.0, y: at.1, z: at.2, block, age: 0, pickup: shot.pickup });
+                drop(g);
+                arrow_on_block(world, dim, block, owner);
+            } else {
+                impact(world, kind, eid, owner, at, dim, shot);
+                gone.push((eid, dim));
+            }
+            continue;
+        }
+        if age > 1200 || y < -10.0 { gone.push((eid, dim)); continue; }
+        // 3. Vol : position puis frottement puis gravite, comme EntityArrow
+        let (nx, ny, nz) = (x + vx, y + vy, z + vz);
+        let fluid = block_at_dim(world, dim, block_coord(nx), block_coord(ny), block_coord(nz)) >> 4;
+        let wet = fluid == 8 || fluid == 9;
+        let fireball = matches!(kind, 63 | 64 | 66 | 166);
+        let drag = if fireball { 1.0 } else if wet { if kind == 60 { 0.6 } else { 0.8 } } else { 0.99 };
+        let grav = if fireball { 0.0 } else if kind == 60 || kind == 73 { 0.05 } else if kind == 75 { 0.07 } else { 0.03 };
+        {
+            let mut g = world.lock();
+            for p in g.projectiles.iter_mut() {
+                if p.0 == eid {
+                    *p = (eid, kind, nx, ny, nz, vx * drag, vy * drag - grav, vz * drag, dim, age + 1, owner);
+                }
+            }
+        }
+        broadcast_dim(world, dim, -1, 0x18, &teleport_payload(eid, nx, ny, nz, 0.0, 0.0));
+    }
+    if !gone.is_empty() {
+        let mut g = world.lock();
+        g.projectiles.retain(|p| !gone.iter().any(|d| d.0 == p.0));
+        for d in gone.iter() { g.shots.remove(&d.0); }
+    }
+    for (eid, dim) in gone.iter() { broadcast_dim(world, *dim, -1, 0x13, &destroy_payload(*eid)); }
+    ent_apply_events(world, events);
+    stuck_tick(world);
+}
+
+// Les mobs ont des points de vie entiers : le reste est garde pour le
+// coup suivant, le total des degats reste exact.
+pub fn mob_whole_damage(g: &mut Shared, eid: i32, dmg: f32) -> i32 {
+    let rest = match g.mob_frac.get(&eid) { Some(v) => *v, None => 0.0 };
+    let total = dmg.max(0.0) + rest;
+    let whole = (total + 0.0001).floor();
+    g.mob_frac.insert(eid, (total - whole).max(0.0));
+    whole as i32
+}
+
+fn stuck_tick(world: &World) {
+    let stuck: Vec<Stuck> = { let g = world.lock(); g.stuck_arrows.iter().map(|s| *s).collect() };
+    if stuck.is_empty() { return; }
+    let mut gone: Vec<(i32, i32)> = Vec::new();
+    let mut loose: Vec<Stuck> = Vec::new();
+    for s in stuck.iter() {
+        if s.age >= 1200 { gone.push((s.eid, s.dim)); continue; }
+        if !is_solid_id(block_at_dim(world, s.dim, s.block.0, s.block.1, s.block.2) >> 4) { loose.push(*s); }
+    }
+    let mut g = world.lock();
+    g.stuck_arrows.retain(|s| !gone.iter().any(|d| d.0 == s.eid) && !loose.iter().any(|l| l.eid == s.eid));
+    for s in g.stuck_arrows.iter_mut() { s.age += 1; }
+    for s in loose.iter() {
+        // Le bloc support a disparu : la fleche retombe.
+        g.projectiles.push((s.eid, 60, s.x, s.y, s.z, 0.0, -0.05, 0.0, s.dim, 6, -1));
+        g.shots.insert(s.eid, Shot { damage: 2.0, crit: false, punch: 0, flame: false, pickup: s.pickup, potion: 0 });
+    }
+    drop(g);
+    for (eid, dim) in gone.iter() { broadcast_dim(world, *dim, -1, 0x13, &destroy_payload(*eid)); }
+}
+
+pub fn pickup_arrows(world: &World, dim: i32, px: f64, py: f64, pz: f64, eid: i32,
+                     gamemode: i32, inventory: &mut Vec<(i16, u8, i16, i32)>) -> bool {
+    if gamemode == 3 { return false; }
+    let near: Vec<Stuck> = {
+        let g = world.lock();
+        g.stuck_arrows.iter().filter(|s| s.dim == dim && s.pickup && s.age > 7
+            && (s.x - px).abs() < 1.8 && (s.z - pz).abs() < 1.8 && s.y > py - 1.0 && s.y < py + 2.8)
+            .map(|s| *s).collect()
+    };
+    let mut changed = false;
+    for s in near.iter() {
+        if gamemode != 1 && !store_item(inventory, (262, 1, 0, 0)) { continue; }
+        { let mut g = world.lock(); g.stuck_arrows.retain(|o| o.eid != s.eid); }
+        let mut p = Vec::new();
+        write_varint(&mut p, s.eid as u32);
+        write_varint(&mut p, eid as u32);
+        broadcast_dim(world, dim, -1, 0x0D, &p);
+        broadcast_dim(world, dim, -1, 0x13, &destroy_payload(s.eid));
+        changed = true;
+    }
+    changed
+}
+
+// Range un objet comme InventoryPlayer : piles entamees, barre, sac.
+pub fn store_item(inventory: &mut Vec<(i16, u8, i16, i32)>, item: (i16, u8, i16, i32)) -> bool {
+    let limit = stack_limit(item.0);
+    let order: Vec<usize> = (36..45usize).chain(9..36usize).collect();
+    for i in order.iter() {
+        if let Some(s) = inventory.get_mut(*i) {
+            if s.0 == item.0 && s.2 == item.2 && s.3 == item.3 && s.1 as i32 + item.1 as i32 <= limit as i32 {
+                s.1 = s.1.wrapping_add(item.1);
+                return true;
+            }
+        }
+    }
+    for i in order.iter() {
+        if let Some(s) = inventory.get_mut(*i) {
+            if s.0 <= 0 || s.1 == 0 { *s = item; return true; }
+        }
+    }
+    false
+}
+
+// Eau source dans la ligne de mire (le client 1.8 envoie alors face 255).
+pub fn water_in_sight(world: &World, dim: i32, at: (f64, f64, f64), yaw: f32, pitch: f32) -> bool {
+    let d = aim(yaw, pitch, 0.05);
+    let (mut x, mut y, mut z) = (at.0, at.1 + 1.62, at.2);
+    for _ in 0..100 {
+        x += d.0; y += d.1; z += d.2;
+        let state = block_at_dim(world, dim, block_coord(x), block_coord(y), block_coord(z));
+        if (state >> 4 == 8 || state >> 4 == 9) && state & 15 == 0 { return true; }
+        if is_solid_id(state >> 4) { return false; }
+    }
+    false
+}
+
+// La pile en main perd un objet et le joueur recoit le resultat (fiole, seau).
+pub fn trade_held(world: &World, inventory: &mut Vec<(i16, u8, i16, i32)>, inv_nbt: &mut Vec<Vec<u8>>,
+                  held: usize, result: i16, at: (f64, f64, f64), dim: i32) {
+    let slot = 36 + held;
+    let count = match inventory.get(slot) { Some(s) => s.1, None => return };
+    if count <= 1 {
+        if let Some(s) = inventory.get_mut(slot) { *s = (result, 1, 0, 0); }
+        if let Some(n) = inv_nbt.get_mut(slot) { *n = Vec::new(); }
+        return;
+    }
+    if let Some(s) = inventory.get_mut(slot) { s.1 = count - 1; }
+    if !store_item(inventory, (result, 1, 0, 0)) {
+        spawn_drop(world, result, block_coord(at.0), block_coord(at.1) + 1, block_coord(at.2), dim);
+    }
+}
+
+fn arrow_on_block(world: &World, dim: i32, block: (i32, i32, i32), _owner: i32) {
+    // Bouton en bois : une fleche le declenche (BlockButtonWood).
+    let state = block_at_dim(world, dim, block.0, block.1, block.2);
+    if state >> 4 == 143 && state & 8 == 0 {
+        set_block_dim(world, dim, block.0, block.1, block.2, state | 8);
+    }
+}
+
+fn impact(world: &World, kind: i32, eid: i32, owner: i32, at: (f64, f64, f64), dim: i32, shot: Shot) {
+    let (x, y, z) = at;
+    match kind {
+        66 | 166 => wither_skull_impact(world, dim, x, y, z, kind == 166),
+        63 => explode(world, dim, block_coord(x), block_coord(y), block_coord(z)),
+        64 => {
+            let (bx, by, bz) = (block_coord(x), block_coord(y), block_coord(z));
+            if block_at_dim(world, dim, bx, by, bz) == 0 && gamerule_bool(world, "mobGriefing", true) {
+                set_block_dim(world, dim, bx, by, bz, 51 << 4);
+            }
+        }
+        65 => pearl_land(world, owner, at, dim),
+        62 => {
+            // Oeuf : 1 chance sur 8 d'un poussin, 1 sur 32 de quatre.
+            let mut rng = hash2i(eid, block_coord(x * 7.0), 0xE66);
+            if ench_rand_below(&mut rng, 8) == 0 {
+                let n = if ench_rand_below(&mut rng, 32) == 0 { 4 } else { 1 };
+                for _ in 0..n { spawn_baby(world, 93, x, y, z, dim); }
+            }
+            broadcast_dim(world, dim, -1, 0x2A, &particle_payload(31, x, y, z, 8));
+        }
+        61 => broadcast_dim(world, dim, -1, 0x2A, &particle_payload(31, x, y, z, 8)),
+        73 => splash(world, at, dim, shot.potion),
+        75 => {
+            let mut rng = hash2i(eid, block_coord(x), 0x384);
+            let total = 3 + ench_rand_below(&mut rng, 5) + ench_rand_below(&mut rng, 5);
+            effect_at(world, dim, 2002, at, 0);
+            xp_orbs(world, dim, x, y, z, total);
+        }
+        _ => {}
+    }
+}
+
+pub fn effect_at(world: &World, dim: i32, effect: i32, at: (f64, f64, f64), data: i32) {
+    let mut ep = Vec::new();
+    ep.extend_from_slice(&effect.to_be_bytes());
+    ep.extend_from_slice(&encode_pos(block_coord(at.0), block_coord(at.1), block_coord(at.2)).to_be_bytes());
+    ep.extend_from_slice(&data.to_be_bytes());
+    ep.push(0);
+    broadcast_dim(world, dim, -1, 0x28, &ep);
+}
+
+fn pearl_land(world: &World, owner: i32, at: (f64, f64, f64), dim: i32) {
+    // 5 % des perles font naitre un endermite la ou l'on arrive.
+    let mite = { let g = world.lock(); (g.tick.wrapping_mul(0x9E37_79B9).wrapping_add(owner as u64) >> 7) % 20 == 0 };
+    if mite { let _ = crate::spawn_mob(world, 67, at.0, at.1, at.2, dim); }
+    let tx = {
+        let mut g = world.lock();
+        let tick = g.tick;
+        let mut out: Option<Arc<Mutex<TcpStream>>> = None;
+        for pl in g.players.iter_mut() {
+            if pl.eid == owner && pl.dim == dim && pl.health > 0.0 {
+                pl.x = at.0; pl.y = at.1; pl.z = at.2;
+                let _ = player_hurt(pl, 5.0, HURT_FALL, true, tick);
+                pl.warped = Some(at);
+                out = Some(Arc::clone(&pl.tx));
+            }
+        }
+        out
+    };
+    if let Some(tx) = tx {
+        broadcast_dim(world, dim, -1, 0x29, &sound_payload("mob.endermen.portal", at.0, at.1, at.2, 1.0, 63));
+        let mut p = Vec::new();
+        p.extend_from_slice(&at.0.to_be_bytes());
+        p.extend_from_slice(&at.1.to_be_bytes());
+        p.extend_from_slice(&at.2.to_be_bytes());
+        p.extend_from_slice(&0.0f32.to_be_bytes());
+        p.extend_from_slice(&0.0f32.to_be_bytes());
+        p.push(0x18);
+        let _ = send_packet(&tx, true, 0x08, &p);
+    }
+}
+
+// EntityPotion.onImpact : l'effet diminue avec la distance (4 blocs).
+pub fn splash(world: &World, at: (f64, f64, f64), dim: i32, damage: i16) {
+    effect_at(world, dim, 2002, at, damage as i32);
+    let pm = bridge::gameplay::potion_decode_live(damage);
+    if pm.effect_id == 0 { return; }
+    let (players, mobs): (Vec<(i32, f64)>, Vec<(i32, i32, f64)>) = {
+        let g = world.lock();
+        let near = |x: f64, y: f64, z: f64| -> f64 {
+            ((x - at.0) * (x - at.0) + (y - at.1) * (y - at.1) + (z - at.2) * (z - at.2)).sqrt()
+        };
+        (g.players.iter().filter(|p| p.dim == dim && p.gamemode != 3).map(|p| (p.eid, near(p.x, p.y, p.z)))
+            .filter(|p| p.1 < 4.0).collect(),
+         g.mobs.iter().filter(|m| m.dim == dim).map(|m| (m.eid, m.kind, near(m.x, m.y, m.z)))
+            .filter(|m| m.2 < 4.0).collect())
+    };
+    let instant = pm.effect_id == 6 || pm.effect_id == 7;
+    for (eid, dist) in players.iter() {
+        let f = 1.0 - dist / 4.0;
+        if instant { instant_player(world, *eid, pm.effect_id, pm.amplifier, f as f32); }
+        else {
+            let ticks = (f * pm.duration_ticks as f64 * 0.75 + 0.5) as i32;
+            if ticks > 20 { v19_apply_effect_world(world, *eid, pm.effect_id, pm.amplifier, ticks); }
+        }
+    }
+    for (eid, kind, dist) in mobs.iter() {
+        let f = 1.0 - dist / 4.0;
+        if pm.effect_id == 18 {
+            let mut g = world.lock();
+            let until = g.tick + (f * pm.duration_ticks as f64 * 0.75) as u64;
+            g.weak_mobs.insert(*eid, until);
+        }
+        if !instant { continue; }
+        let undead = matches!(*kind, 51 | 54 | 57 | 64);
+        let hurts = (pm.effect_id == 7) != undead;
+        let power = (4 << (pm.amplifier.min(4) as i32)) as f64;
+        let mut g = world.lock();
+        if hurts {
+            let whole = (f * power * 1.5 + 0.5) as i32;
+            let evs = ent_damage_locked(&mut g, *eid, whole, 2, 0);
+            drop(g);
+            ent_apply_events(world, evs);
+        } else {
+            mob_heal(&mut g, *eid, (f * power + 0.5) as i32);
+        }
+    }
+}
+
+pub fn mob_heal(g: &mut Shared, eid: i32, amount: i32) {
+    let found = g.mobs.iter().filter(|m| m.eid == eid).map(|m| (m.kind, m.dim, m.hp)).next();
+    if let Some((kind, dim, hp)) = found {
+        let top = ent_mob_stats(kind as u8, 0).0.max(hp);
+        let next = (hp + amount).min(top);
+        for m in g.mobs.iter_mut() { if m.eid == eid { m.hp = next; } }
+        if ent_managed(kind) {
+            let store = ent_store_mut(g, dim);
+            let idx = store.index_of(eid);
+            if idx >= 0 { ent_set_i32(&mut store.hp, idx as usize, next); }
+        }
+    }
+}
+
+pub fn instant_player(world: &World, eid: i32, effect: u8, amp: u8, scale: f32) {
+    let mut g = world.lock();
+    let tick = g.tick;
+    for pl in g.players.iter_mut() {
+        if pl.eid != eid || pl.health <= 0.0 { continue; }
+        if effect == 6 {
+            let top = v19_max_health(&pl.effects);
+            pl.health = (pl.health + ((4 << (amp.min(4) as i32)) as f32 * scale + 0.5).floor()).min(top);
+        } else {
+            let _ = player_hurt(pl, ((6 << (amp.min(4) as i32)) as f32 * scale + 0.5).floor(), HURT_MELEE, true, tick);
+        }
+    }
+}
+
+// Attaque de mob au corps a corps sur le joueur le plus proche du mob.
+// Rend l'eid du joueur touche.
+pub fn mob_melee(world: &World, mob_eid: i32, dim: i32, at: (f64, f64, f64), dmg: f32,
+                 effect: Option<(u8, i32)>) -> Option<i32> {
+    let mut push: Option<(Arc<Mutex<TcpStream>>, Vec<u8>)> = None;
+    let mut back = 0.0f32;
+    let victim = {
+        let mut g = world.lock();
+        let tick = g.tick;
+        let target = match nearest_target(&g, dim, at.0, at.1, at.2, 6.0) { Some(v) => v, None => return None };
+        let mut hit = false;
+        for p in g.players.iter_mut() {
+            if p.eid != target { continue; }
+            if player_hurt(p, dmg, HURT_MELEE, false, tick) {
+                hit = true;
+                let (dx, dz) = (p.x - at.0, p.z - at.2);
+                let d = (dx * dx + dz * dz).sqrt().max(0.01);
+                push = Some((Arc::clone(&p.tx), velocity_payload(p.eid, dx / d * 0.4, 0.36, dz / d * 0.4)));
+                back = thorns(p, tick ^ mob_eid as u64);
+            }
+        }
+        if hit { Some(target) } else { None }
+    };
+    if let Some((tx, p)) = push { let _ = send_packet(&tx, true, 0x12, &p); }
+    if let (Some(v), Some((id, ticks))) = (victim, effect) {
+        if ticks > 0 { v19_apply_effect_world(world, v, id, 0, ticks); }
+    }
+    if back > 0.0 {
+        let evs = { let mut g = world.lock(); ent_damage_locked(&mut g, mob_eid, back as i32, 2, 0) };
+        ent_apply_events(world, evs);
+    }
+    victim
+}
+
+pub fn spawn_baby(world: &World, kind: i32, x: f64, y: f64, z: f64, dim: i32) -> i32 {
+    let eid = spawn_mob(world, kind, x, y, z, dim);
+    let packet = {
+        let mut g = world.lock();
+        for m in g.mobs.iter_mut() { if m.eid == eid { m.age = -24000; } }
+        let store = ent_store_mut(&mut g, dim);
+        let idx = store.index_of(eid);
+        if idx < 0 { None } else {
+            let i = idx as usize;
+            ent_set_i32(&mut store.age, i, -24000);
+            let flags = ent_get_i32(&store.flags, i) | 8;
+            ent_set_i32(&mut store.flags, i, flags);
+            Some(ent_metadata_payload(eid, kind, ent_get_i32(&store.variant, i),
+                                      ent_get_i32(&store.hp, i), flags, -24000))
+        }
+    };
+    if let Some(p) = packet { broadcast_dim(world, dim, -1, 0x1C, &p); }
+    eid
+}
+
+// Orbe d'experience : une vraie entite, attiree par le joueur proche.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Orb {
+    pub eid: i32, pub dim: i32,
+    pub x: f64, pub y: f64, pub z: f64,
+    pub vx: f64, pub vy: f64, pub vz: f64,
+    pub value: i32, pub age: i32,
+}
+
+pub fn xp_orbs(world: &World, dim: i32, x: f64, y: f64, z: f64, total: i32) {
+    if total <= 0 { return; }
+    let packets = {
+        let mut g = world.lock();
+        let first = g.next_eid;
+        let split = bridge::gameplay::xp_orb_0x11_split(total, first, x, y, z);
+        g.next_eid = g.next_eid.wrapping_add(split.len() as i32);
+        for (i, (eid, value, _)) in split.iter().enumerate() {
+            let h = hash2i(*eid, i as i32, 0x0B0);
+            g.orbs.push(Orb {
+                eid: *eid, dim, x, y, z,
+                vx: ((h % 200) as f64 - 100.0) * 0.001,
+                vy: 0.2,
+                vz: (((h >> 9) % 200) as f64 - 100.0) * 0.001,
+                value: *value as i32, age: 0,
+            });
+        }
+        split
+    };
+    for (_, _, p) in packets.iter() { broadcast_dim(world, dim, -1, 0x11, p); }
+}
+
+pub fn orb_tick(world: &World) {
+    let (orbs, players): (Vec<Orb>, Vec<(i32, i32, f64, f64, f64)>) = {
+        let g = world.lock();
+        (g.orbs.iter().map(|o| *o).collect(),
+         g.players.iter().filter(|p| p.gamemode != 3 && p.health > 0.0)
+            .map(|p| (p.eid, p.dim, p.x, p.y, p.z)).collect())
+    };
+    if orbs.is_empty() { return; }
+    let mut next: Vec<Orb> = Vec::new();
+    let mut taken: Vec<(Orb, i32)> = Vec::new();
+    let mut expired: Vec<Orb> = Vec::new();
+    for orb in orbs.iter() {
+        let mut o = *orb;
+        o.age += 1;
+        if o.age >= 6000 { expired.push(o); continue; }
+        o.vy -= 0.03;
+        let mut target: Option<(f64, f64, f64, f64, i32)> = None;
+        for p in players.iter() {
+            if p.1 != o.dim { continue; }
+            let (dx, dy, dz) = (p.2 - o.x, p.3 + 0.81 - o.y, p.4 - o.z);
+            let d = (dx * dx + dy * dy + dz * dz).sqrt();
+            if d < 8.0 && target.map(|t| d < t.3).unwrap_or(true) { target = Some((dx, dy, dz, d, p.0)); }
+        }
+        if let Some((dx, dy, dz, d, eid)) = target {
+            if d < 1.6 && o.age > 10 { taken.push((o, eid)); continue; }
+            let pull = 1.0 - d / 8.0;
+            let f = pull * pull * 0.1 / d.max(0.05);
+            o.vx += dx * f; o.vy += dy * f; o.vz += dz * f;
+        }
+        let ny = o.y + o.vy;
+        if is_solid_id(block_at_dim(world, o.dim, block_coord(o.x), block_coord(ny), block_coord(o.z)) >> 4) {
+            o.y = block_coord(ny) as f64 + 1.0;
+            o.vy = o.vy.abs() * 0.5;
+            if o.vy < 0.06 { o.vy = 0.0; }
+            o.vx *= 0.588; o.vz *= 0.588;
+        } else { o.y = ny; }
+        let (nx, nz) = (o.x + o.vx, o.z + o.vz);
+        if !is_solid_id(block_at_dim(world, o.dim, block_coord(nx), block_coord(o.y + 0.1), block_coord(nz)) >> 4) {
+            o.x = nx; o.z = nz;
+        }
+        o.vx *= 0.98; o.vy *= 0.98; o.vz *= 0.98;
+        next.push(o);
+    }
+    {
+        let mut g = world.lock();
+        // Orbes ajoutees pendant le calcul : gardees telles quelles.
+        let known: Vec<i32> = orbs.iter().map(|o| o.eid).collect();
+        for o in g.orbs.iter() { if !known.contains(&o.eid) { next.push(*o); } }
+        for (o, eid) in taken.iter() {
+            for p in g.players.iter_mut() { if p.eid == *eid { p.xp_gain += o.value; } }
+        }
+        g.orbs = next.iter().map(|o| *o).collect();
+    }
+    for o in next.iter() {
+        if o.age % 10 == 0 { broadcast_dim(world, o.dim, -1, 0x18, &teleport_payload(o.eid, o.x, o.y, o.z, 0.0, 0.0)); }
+    }
+    for o in expired.iter() { broadcast_dim(world, o.dim, -1, 0x13, &destroy_payload(o.eid)); }
+    for (o, eid) in taken.iter() {
+        let mut p = Vec::new();
+        write_varint(&mut p, o.eid as u32);
+        write_varint(&mut p, *eid as u32);
+        broadcast_dim(world, o.dim, -1, 0x0D, &p);
+        broadcast_dim(world, o.dim, -1, 0x13, &destroy_payload(o.eid));
+        broadcast_dim(world, o.dim, -1, 0x29, &sound_payload("random.orb", o.x, o.y, o.z, 0.1, 80));
+    }
+}
+
+// Ce que le monde depose pour le joueur ; son fil l'applique a l'inventaire.
+#[derive(Drop)]
+pub struct Inbox { pub wear: i32, pub xp: i32, pub warped: Option<(f64, f64, f64)> }
+pub fn take_inbox(world: &World, eid: i32) -> Inbox {
+    let mut g = world.lock();
+    for pl in g.players.iter_mut() {
+        if pl.eid == eid {
+            let out = Inbox { wear: pl.armor_wear, xp: pl.xp_gain, warped: pl.warped };
+            pl.armor_wear = 0;
+            pl.xp_gain = 0;
+            pl.warped = None;
+            return out;
+        }
+    }
+    Inbox { wear: 0, xp: 0, warped: None }
+}
+
+// Objets qu'on tient 32 ticks avant l'effet : nourriture, lait, potions a boire.
+pub fn is_consumed(item: i16, meta: i16) -> bool {
+    item == 335 || (item == 373 && meta & 16384 == 0) || food_value(item) > 0
+}
+
+// SIGTERM / Ctrl+C : previent les joueurs, sauvegarde, quitte.
+pub fn watch_signals(signals: std::signal::Signals, world: World) {
+    thread::spawn(move || {
+        if signals.wait().is_err() { return; }
+        println!("[stop] signal recu, sauvegarde du monde");
+        broadcast(&world, -1, 0x40, &chat_payload("Serveur arrete"));
+        { let mut g = world.lock(); g.autosave_on = false; }
+        let ok = save_state(&world);
+        if ok { println!("[stop] monde sauvegarde, arret propre"); }
+        else { eprintln!("[stop] ATTENTION: echec de la sauvegarde lors de l'arret"); }
+        let _ = std::io::stdout().flush();
+        std::process::exit(if ok { 0 } else { 1 });
+    });
+}
+
+pub fn set_using(world: &World, eid: i32, using: bool, blocking: bool) {
+    let mut g = world.lock();
+    for pl in g.players.iter_mut() {
+        if pl.eid == eid { pl.using_item = using; pl.blocking = blocking; }
+    }
+}
+
+// Ce qui reste en main apres avoir mange ou bu.
+pub fn leftover(item: i16, meta: i16) -> i16 {
+    if item == 335 { 325 } else if item == 373 { 374 }
+    else { rules::gameplay::food_info_1to1(item, meta).returns_item }
+}
+
+pub fn consume(world: &World, eid: i32, gamemode: i32, item: i16, meta: i16) {
+    if item == 335 {
+        let cleared = {
+            let mut g = world.lock();
+            let mut list: Vec<u8> = Vec::new();
+            for pl in g.players.iter_mut() {
+                if pl.eid == eid { list = v19_effect_clear(&mut pl.effects); pl.absorption = 0.0; }
+            }
+            list
+        };
+        let dim = { let g = world.lock(); g.players.iter().filter(|p| p.eid == eid).map(|p| p.dim).next().unwrap_or(0) };
+        for eff in cleared.iter() {
+            let mut p = Vec::new();
+            write_varint(&mut p, eid as u32);
+            p.push(*eff);
+            broadcast_dim(world, dim, -1, 0x1E, &p);
+        }
+        return;
+    }
+    if item == 373 {
+        let pm = bridge::gameplay::potion_decode_live(meta);
+        if pm.effect_id == 6 || pm.effect_id == 7 { instant_player(world, eid, pm.effect_id, pm.amplifier, 1.0); }
+        else if pm.effect_id > 0 { v19_apply_effect_world(world, eid, pm.effect_id, pm.amplifier, pm.duration_ticks); }
+        return;
+    }
+    let info = rules::gameplay::food_info_1to1(item, meta);
+    let mut roll = { let mut g = world.lock(); let mut r = g.world_rng; let v = ench_rand_below(&mut r, 100); g.world_rng = r; v };
+    {
+        let mut g = world.lock();
+        for pl in g.players.iter_mut() {
+            if pl.eid == eid && gamemode != 1 {
+                pl.food = (pl.food + info.hunger).min(20);
+                pl.saturation = (pl.saturation + rules::gameplay::food_saturation_gain(&info)).min(pl.food as f32);
+            }
+        }
+    }
+    if info.effect_id > 0 && info.effect_chance >= 100 { roll = 0; }
+    if info.effect_id > 0 && roll < info.effect_chance {
+        v19_apply_effect_world(world, eid, info.effect_id, info.effect_amp, info.effect_duration);
+    }
+    for (eff, dur, amp) in rules::gameplay::food_extra_effects_1to1(item, meta).iter() {
+        v19_apply_effect_world(world, eid, *eff, *amp, *dur);
+    }
+}
+
+fn aim(yaw: f32, pitch: f32, speed: f64) -> (f64, f64, f64) {
+    let (y, p) = ((yaw as f64).to_radians(), (pitch as f64).to_radians());
+    (-y.sin() * p.cos() * speed, -p.sin() * speed, y.cos() * p.cos() * speed)
+}
+
+pub fn shoot_bow(world: &World, eid: i32, gamemode: i32, at: (f64, f64, f64), yaw: f32, pitch: f32,
+                 dim: i32, charge: i32, bow: (i16, u8, i16, i32), nbt: &Vec<u8>) -> bool {
+    let f = charge.max(0) as f32 / 20.0;
+    let power = ((f * f + f * 2.0) / 3.0).min(1.0);
+    if power < 0.1 { return false; }
+    let v = aim(yaw, pitch, power as f64 * 3.0);
+    let level = |id: i16| -> i32 { ench_level_of(bow, nbt, id) };
+    let p = level(48);
+    let shot = Shot {
+        damage: if p > 0 { 2.0 + p as f32 * 0.5 + 0.5 } else { 2.0 },
+        crit: power >= 1.0, punch: level(49), flame: level(50) > 0,
+        pickup: gamemode != 1 && level(51) <= 0, potion: 0,
+    };
+    launch(world, 60, (at.0, at.1 + 1.52, at.2), v, dim, eid, shot);
+    broadcast_dim(world, dim, -1, 0x29, &sound_payload("random.bow", at.0, at.1, at.2, 1.0, (63.0 * (0.9 + power * 0.5)) as u8));
+    true
+}
+
+pub fn launch(world: &World, kind: i32, at: (f64, f64, f64), v: (f64, f64, f64), dim: i32,
+              owner: i32, shot: Shot) -> i32 {
+    let eid = {
+        let mut g = world.lock();
+        let eid = g.next_eid;
+        g.next_eid = g.next_eid.wrapping_add(1);
+        g.shots.insert(eid, shot);
+        g.projectiles.push((eid, kind, at.0, at.1, at.2, v.0, v.1, v.2, dim, 0, owner));
+        eid
+    };
+    let data = if kind == 73 { shot.potion as i32 } else { owner.max(1) };
+    broadcast_dim(world, dim, -1, 0x0E, &spawn_moving_payload(eid, kind, at, v, data));
+    broadcast_dim(world, dim, -1, 0x12, &velocity_payload(eid, v.0.clamp(-3.9, 3.9), v.1.clamp(-3.9, 3.9), v.2.clamp(-3.9, 3.9)));
+    if kind == 60 && (shot.crit || shot.flame) {
+        let mut m = Vec::new();
+        write_varint(&mut m, eid as u32);
+        m.push(0); m.push(if shot.flame { 1 } else { 0 });
+        m.push(16); m.push(if shot.crit { 1 } else { 0 });
+        m.push(0x7F);
+        broadcast_dim(world, dim, -1, 0x1C, &m);
+    }
+    eid
+}
+
+fn spawn_moving_payload(eid: i32, kind: i32, at: (f64, f64, f64), v: (f64, f64, f64), data: i32) -> Vec<u8> {
+    let mut p = Vec::new();
+    write_varint(&mut p, eid as u32);
+    p.push(kind as u8);
+    for c in [at.0, at.1, at.2].iter() { p.extend_from_slice(&((*c * 32.0).floor() as i32).to_be_bytes()); }
+    p.push(0); p.push(0);
+    p.extend_from_slice(&data.to_be_bytes());
+    if data > 0 {
+        for c in [v.0, v.1, v.2].iter() { p.extend_from_slice(&((c.clamp(-3.9, 3.9) * 8000.0) as i16).to_be_bytes()); }
+    }
+    p
+}
+
+// Boule de neige, oeuf, perle, potion jetable, fiole d'XP.
+pub fn throw_item(world: &World, eid: i32, item: i16, meta: i16, at: (f64, f64, f64), yaw: f32, pitch: f32, dim: i32) {
+    let (kind, speed, lift) = match item {
+        332 => (61, 1.5, 0.0), 344 => (62, 1.5, 0.0), 368 => (65, 1.5, 0.0),
+        384 => (75, 0.7, -20.0), _ => (73, 0.5, -20.0),
+    };
+    let v = aim(yaw, pitch + lift, speed);
+    let mut shot = plain_shot();
+    shot.potion = meta;
+    let _ = launch(world, kind, (at.0, at.1 + 1.52, at.2), v, dim, eid, shot);
+    broadcast_dim(world, dim, -1, 0x29, &sound_payload("random.bow", at.0, at.1, at.2, 0.5, 30));
+}
+
+pub fn attack_wear(item: i16) -> i32 {
+    match item { 268 | 272 | 267 | 283 | 276 => 1, 256..=258 | 269..=271 | 273..=275 | 277..=279 | 284..=286 => 2, _ => 0 }
+}
+
+// EntityPlayer.attackTargetEntityWithCurrentItem : coup critique permis ?
+pub fn can_crit(pl: &PlayerInfo, wet_or_ladder: bool) -> bool {
+    !wet_or_ladder && v19_effect_get(&pl.effects, 15) < 0
+}
+
+pub fn player_attacks_player(world: &World, eid: i32, target: i32, weapon: (i16, u8, i16, i32), nbt: &Vec<u8>,
+                             falling: bool, yaw: f32, dim: i32, _gamemode: i32, name: &str) {
+    let feet = {
+        let at = { let g = world.lock(); g.players.iter().filter(|p| p.eid == eid).map(|p| (p.x, p.y, p.z)).next() };
+        match at { Some(a) => block_at_dim(world, dim, block_coord(a.0), block_coord(a.1), block_coord(a.2)) >> 4, None => 0 }
+    };
+    let knock = ench_level_of(weapon, nbt, 19);
+    let fire = ench_level_of(weapon, nbt, 20);
+    let mut out: Option<(Arc<Mutex<TcpStream>>, Vec<u8>, bool, String)> = None;
+    let mut crit = false;
+    {
+        let mut g = world.lock();
+        let tick = g.tick;
+        let mut dmg = weapon_damage(weapon.0);
+        let mut sprint = 0;
+        let mut from = (0.0f64, 0.0f64);
+        for p in g.players.iter_mut() {
+            if p.eid != eid { continue; }
+            if p.gamemode == 3 || p.health <= 0.0 { return; }
+            dmg = v19_melee_damage(&p.effects, dmg);
+            crit = falling && can_crit(p, matches!(feet, 8 | 9 | 65 | 106));
+            if crit { dmg *= 1.5; }
+            dmg += ench_melee_bonus(weapon, nbt, 0);
+            p.exhaustion += 0.3;
+            from = (p.x, p.z);
+            if p.sprinting { sprint = 1; }
+        }
+        let mut back = 0.0f32;
+        let mut hit = false;
+        for p in g.players.iter_mut() {
+            if p.eid != target { continue; }
+            if !player_hurt(p, dmg, HURT_MELEE, false, tick) { continue; }
+            hit = true;
+            if fire > 0 { p.fire_ticks = p.fire_ticks.max(fire * 80); }
+            let (dx, dz) = (p.x - from.0, p.z - from.1);
+            let d = (dx * dx + dz * dz).sqrt().max(0.01);
+            let (lx, lz) = v19_look_xz(yaw);
+            let extra = (knock + sprint) as f64 * 0.5;
+            let v = velocity_payload(target, dx / d * 0.4 + lx * extra, if extra > 0.0 { 0.46 } else { 0.36 }, dz / d * 0.4 + lz * extra);
+            back = thorns(p, tick ^ eid as u64);
+            out = Some((Arc::clone(&p.tx), v, p.health <= 0.0, p.name.clone()));
+        }
+        for p in g.players.iter_mut() {
+            if p.eid != eid || !hit { continue; }
+            if sprint > 0 || knock > 0 { p.sprinting = false; }
+            if back > 0.0 { let _ = player_hurt(p, back, HURT_MELEE, true, tick); }
+        }
+    }
+    if let Some((tx, v, dead, victim)) = out {
+        let _ = send_packet(&tx, true, 0x12, &v);
+        if crit { broadcast_dim(world, dim, -1, 0x0B, &rules::entities::animation_payload_0x0b(target, 4)); }
+        if dead {
+            broadcast(world, -1, 0x02, &chat_payload(&format!("{} a ete tue par {}", victim, name)));
+            let mut g = world.lock();
+            let e = g.stats.entry(format!("{}:playerKills", name)).or_insert(0);
+            *e += 1;
+        }
+    }
+}
+
+// Laisse : la bete suit son maitre ; au-dela de 10 blocs la laisse casse.
+pub fn leash_tick(world: &World) {
+    let mut moved: Vec<(i32, f64, f64, f64, i32)> = Vec::new();
+    let mut snapped: Vec<(i32, f64, f64, f64, i32)> = Vec::new();
+    {
+        let mut g = world.lock();
+        if g.leashes.is_empty() { return; }
+        let pairs: Vec<(i32, i32)> = g.leashes.iter().map(|(a, b)| (*a, *b)).collect();
+        for (mob, holder) in pairs.iter() {
+            let at = g.mobs.iter().filter(|m| m.eid == *mob && m.hp > 0).map(|m| (m.x, m.y, m.z, m.dim)).next();
+            let (x, y, z, dim) = match at { Some(v) => v, None => { g.leashes.remove(mob); continue; } };
+            let who = g.players.iter().filter(|p| p.eid == *holder && p.dim == dim).map(|p| (p.x, p.y, p.z)).next();
+            let (px, py, pz) = match who { Some(v) => v, None => { g.leashes.remove(mob); snapped.push((*mob, x, y, z, dim)); continue; } };
+            let (dx, dz) = (px - x, pz - z);
+            let dist = (dx * dx + dz * dz + (py - y) * (py - y)).sqrt();
+            if dist > 10.0 {
+                g.leashes.remove(mob);
+                snapped.push((*mob, x, y, z, dim));
+            } else if dist > 4.0 {
+                let flat = (dx * dx + dz * dz).sqrt().max(0.001);
+                let (nx, nz) = (x + dx / flat * 0.3, z + dz / flat * 0.3);
+                for m in g.mobs.iter_mut() { if m.eid == *mob { m.x = nx; m.z = nz; } }
+                let store = ent_store_mut(&mut g, dim);
+                let i = store.index_of(*mob);
+                if i >= 0 {
+                    ent_set_f32(&mut store.x, i as usize, nx as f32);
+                    ent_set_f32(&mut store.z, i as usize, nz as f32);
+                }
+                moved.push((*mob, nx, y, nz, dim));
+            }
+        }
+    }
+    for (eid, x, y, z, dim) in moved.iter() {
+        broadcast_dim(world, *dim, -1, 0x18, &teleport_payload(*eid, *x, *y, *z, 0.0, 0.0));
+    }
+    for (eid, x, y, z, dim) in snapped.iter() {
+        broadcast_dim(world, *dim, -1, 0x1B, &attach_payload(*eid, -1));
+        spawn_drop(world, 420, block_coord(*x), block_coord(*y) + 1, block_coord(*z), *dim);
+    }
+}
+
+// 0x1B : la bete `eid` est tenue en laisse par `holder` (-1 : lachee).
+pub fn attach_payload(eid: i32, holder: i32) -> Vec<u8> {
+    let mut p = Vec::new();
+    p.extend_from_slice(&eid.to_be_bytes());
+    p.extend_from_slice(&holder.to_be_bytes());
+    p.push(1);
+    p
+}
+
+// Courant : direction d'ecoulement d'une eau courante (vanilla getFlowVector),
+// normee ; (0,0) pour une source au calme ou hors de l'eau.
+pub fn flow_at(edits: &ChunkEdits, x: i32, y: i32, z: i32) -> (f64, f64) {
+    let at = |ax: i32, ay: i32, az: i32| -> u16 { edits.get(&(ax, ay, az)).copied().unwrap_or(0) };
+    let level = |s: u16| -> i32 { if matches!(s >> 4, 8 | 9) { let m = (s & 15) as i32; if m >= 8 { 0 } else { m } } else { -1 } };
+    let here = level(at(x, y, z));
+    if here < 0 { return (0.0, 0.0); }
+    let (mut vx, mut vz) = (0.0f64, 0.0f64);
+    for (dx, dz) in [(1i32, 0i32), (-1, 0), (0, 1), (0, -1)].iter() {
+        let side = at(x + dx, y, z + dz);
+        let mut diff = None;
+        if level(side) >= 0 {
+            diff = Some(level(side) - here);
+        } else if !is_solid_id(side >> 4) {
+            let under = level(at(x + dx, y - 1, z + dz));
+            if under >= 0 { diff = Some(under - (here - 8)); }
+        }
+        if let Some(d) = diff { vx += (*dx * d) as f64; vz += (*dz * d) as f64; }
+    }
+    let len = (vx * vx + vz * vz).sqrt();
+    if len < 0.001 { (0.0, 0.0) } else { (vx / len, vz / len) }
+}
+
+// Les betes dans un courant derivent avec lui.
+pub fn current_tick(world: &World, counter: u64) {
+    let mut moved: Vec<(i32, f64, f64, f64, i32)> = Vec::new();
+    {
+        let mut g = world.lock();
+        let mut drift: Vec<(i32, f64, f64, f64, i32)> = Vec::new();
+        for m in g.mobs.iter() {
+            let (fx, fz) = flow_at(edits_ref(&g, m.dim), block_coord(m.x), block_coord(m.y), block_coord(m.z));
+            if fx == 0.0 && fz == 0.0 { continue; }
+            let (nx, nz) = (m.x + fx * 0.07, m.z + fz * 0.07);
+            let ahead = edits_ref(&g, m.dim).get(&(block_coord(nx + fx * 0.3), block_coord(m.y), block_coord(nz + fz * 0.3))).copied().unwrap_or(0);
+            if !is_solid_id(ahead >> 4) { drift.push((m.eid, nx, m.y, nz, m.dim)); }
+        }
+        for (eid, nx, y, nz, dim) in drift.iter() {
+            for m in g.mobs.iter_mut() { if m.eid == *eid { m.x = *nx; m.z = *nz; } }
+            let store = ent_store_mut(&mut g, *dim);
+            let i = store.index_of(*eid);
+            if i >= 0 {
+                ent_set_f32(&mut store.x, i as usize, *nx as f32);
+                ent_set_f32(&mut store.z, i as usize, *nz as f32);
+            }
+            if counter % 2 == 0 { moved.push((*eid, *nx, *y, *nz, *dim)); }
+        }
+    }
+    for (eid, x, y, z, dim) in moved.iter() {
+        broadcast_dim(world, *dim, -1, 0x18, &teleport_payload(*eid, *x, *y, *z, 0.0, 0.0));
+    }
+}
+
+// ---------------------------------------------------------------- peche
+// Le flotteur vole, se pose sur l'eau, puis une touche arrive apres
+// 100 a 900 ticks (moins 100 par niveau d'Appat). Il faut ferrer a temps.
+#[derive(Drop)]
+pub struct Bobber {
+    pub eid: i32, pub owner: i32, pub dim: i32,
+    pub x: f64, pub y: f64, pub z: f64,
+    pub vx: f64, pub vy: f64, pub vz: f64,
+    pub wait: i32, pub bite: i32, pub luck: i32, pub lure: i32,
+    pub rng: u64,
+}
+
+pub fn cast(world: &World, owner: i32, dim: i32, at: (f64, f64, f64), yaw: f32, pitch: f32, luck: i32, lure: i32) {
+    let v = aim(yaw, pitch, 0.6);
+    let start = (at.0, at.1 + 1.52, at.2);
+    let eid = {
+        let mut g = world.lock();
+        let eid = g.next_eid;
+        g.next_eid = g.next_eid.wrapping_add(1);
+        let mut rng = (g.world_rng as u64) ^ (g.tick as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ eid as u64;
+        let wait = bridge::gameplay::fishing_loot_live(luck, lure, &mut rng).wait_ticks;
+        g.bobbers.retain(|b| b.owner != owner);
+        g.bobbers.push(Bobber { eid, owner, dim, x: start.0, y: start.1, z: start.2,
+            vx: v.0, vy: v.1, vz: v.2, wait, bite: 0, luck, lure, rng });
+        eid
+    };
+    let speed = |n: f64| -> i16 { (n.clamp(-3.9, 3.9) * 8000.0) as i16 };
+    let packet = bridge::gameplay::fishing_bobber_0x0e(eid, owner, start.0, start.1, start.2, speed(v.0), speed(v.1), speed(v.2));
+    broadcast_dim(world, dim, -1, 0x0E, &packet);
+    broadcast_dim(world, dim, -1, 0x29, &sound_payload("random.bow", at.0, at.1, at.2, 0.5, 25));
+}
+
+// Ramene la ligne. None : pas de ligne. Some(None) : rien au bout.
+pub fn reel(world: &World, owner: i32) -> Option<Option<bridge::gameplay::FishingLiveOut>> {
+    let (eid, dim, catch) = {
+        let mut g = world.lock();
+        let i = g.bobbers.iter().position(|b| b.owner == owner)?;
+        let mut b = g.bobbers.remove(i);
+        let catch = if b.bite > 0 { Some(bridge::gameplay::fishing_loot_live(b.luck, b.lure, &mut b.rng)) } else { None };
+        (b.eid, b.dim, catch)
+    };
+    broadcast_dim(world, dim, -1, 0x13, &destroy_payload(eid));
+    Some(catch)
+}
+
+pub fn bobber_tick(world: &World, counter: u64) {
+    let mut moves: Vec<(i32, i32, (f64, f64, f64), (f64, f64, f64))> = Vec::new();
+    let mut bites: Vec<(i32, i32, f64, f64, f64)> = Vec::new();
+    let mut gone: Vec<(i32, i32)> = Vec::new();
+    let mut list: Vec<Bobber> = {
+        let mut g = world.lock();
+        std::mem::take(&mut g.bobbers)
+    };
+    if list.is_empty() { return; }
+    let owners: Vec<(i32, i32, f64, f64, f64)> = {
+        let g = world.lock();
+        g.players.iter().filter(|p| p.health > 0.0).map(|p| (p.eid, p.dim, p.x, p.y, p.z)).collect()
+    };
+    let mut keep: Vec<Bobber> = Vec::new();
+    while let Some(mut b) = list.pop() {
+        let near = owners.iter().any(|o| o.0 == b.owner && o.1 == b.dim
+            && (o.2 - b.x).abs() < 32.0 && (o.3 - b.y).abs() < 32.0 && (o.4 - b.z).abs() < 32.0);
+        if !near || b.y < -10.0 { gone.push((b.eid, b.dim)); continue; }
+        let id = block_at_dim(world, b.dim, block_coord(b.x), block_coord(b.y), block_coord(b.z)) >> 4;
+        let old = (b.x, b.y, b.z);
+        if id == 8 || id == 9 {
+            b.vx = 0.0; b.vy = 0.0; b.vz = 0.0;
+            b.y = block_coord(b.y) as f64 + 0.85;
+            if b.bite > 0 {
+                b.bite -= 1;
+                if b.bite == 0 {
+                    b.wait = bridge::gameplay::fishing_loot_live(b.luck, b.lure, &mut b.rng).wait_ticks;
+                }
+            } else {
+                b.wait -= 1;
+                if b.wait <= 0 { b.bite = 30; bites.push((b.eid, b.dim, b.x, b.y, b.z)); }
+            }
+        } else {
+            b.vy -= 0.03;
+            let next = (b.x + b.vx, b.y + b.vy, b.z + b.vz);
+            let hit = block_at_dim(world, b.dim, block_coord(next.0), block_coord(next.1), block_coord(next.2)) >> 4;
+            if hit == 0 || hit == 8 || hit == 9 {
+                b.x = next.0; b.y = next.1; b.z = next.2;
+                b.vx *= 0.92; b.vy *= 0.92; b.vz *= 0.92;
+            } else {
+                b.vx = 0.0; b.vy = 0.0; b.vz = 0.0;
+            }
+        }
+        if counter % 2 == 0 && old != (b.x, b.y, b.z) { moves.push((b.eid, b.dim, old, (b.x, b.y, b.z))); }
+        keep.push(b);
+    }
+    {
+        let mut g = world.lock();
+        // Un nouveau lancer a pu arriver pendant le calcul.
+        for b in keep {
+            if !g.bobbers.iter().any(|n| n.owner == b.owner) { g.bobbers.push(b); }
+            else { gone.push((b.eid, b.dim)); }
+        }
+    }
+    for (eid, dim, old, new) in moves.iter() {
+        let (pid, payload) = rules::entities::choose_entity_move_packet(*eid, old.0, old.1, old.2, new.0, new.1, new.2, 0.0, 0.0, false);
+        broadcast_dim(world, *dim, -1, pid as u32, &payload);
+    }
+    for (eid, dim, x, y, z) in bites.iter() {
+        broadcast_dim(world, *dim, -1, 0x12, &velocity_payload(*eid, 0.0, -0.2, 0.0));
+        broadcast_dim(world, *dim, -1, 0x29, &sound_payload("random.splash", *x, *y, *z, 0.25, 63));
+        broadcast_dim(world, *dim, -1, 0x2A, &particle_payload(5, *x, *y, *z, 12));
+    }
+    for (eid, dim) in gone.iter() { broadcast_dim(world, *dim, -1, 0x13, &destroy_payload(*eid)); }
+}
+
+// ---------------------------------------------------------------- oeil de l'Ender
+// L'oeil monte vers le stronghold le plus proche, puis retombe en objet
+// quatre fois sur cinq ; sinon il se brise.
+#[derive(Drop)]
+pub struct Eye {
+    pub eid: i32,
+    pub x: f64, pub y: f64, pub z: f64,
+    pub tx: f64, pub ty: f64, pub tz: f64,
+    pub age: i32, pub lost: bool,
+}
+
+pub fn throw_eye(world: &World, at: (f64, f64, f64)) {
+    let mut goal = bridge::world::stronghold_coords(world_seed(), 0);
+    let dist2 = |c: (i32, i32)| -> f64 { (c.0 as f64 - at.0).powi(2) + (c.1 as f64 - at.2).powi(2) };
+    for i in 1..3 {
+        let c = bridge::world::stronghold_coords(world_seed(), i);
+        if dist2(c) < dist2(goal) { goal = c; }
+    }
+    let (dx, dz) = (goal.0 as f64 - at.0, goal.1 as f64 - at.2);
+    let far = (dx * dx + dz * dz).sqrt();
+    let (tx, ty, tz) = if far > 12.0 { (at.0 + dx / far * 12.0, at.1 + 9.0, at.2 + dz / far * 12.0) }
+        else { (goal.0 as f64, at.1 + 2.0, goal.1 as f64) };
+    let start = (at.0, at.1 + 1.1, at.2);
+    let eid = {
+        let mut g = world.lock();
+        let eid = g.next_eid;
+        g.next_eid = g.next_eid.wrapping_add(1);
+        let lost = (g.tick as i32).wrapping_add(eid) % 5 == 0;
+        g.eyes.push(Eye { eid, x: start.0, y: start.1, z: start.2, tx, ty, tz, age: 0, lost });
+        eid
+    };
+    broadcast_dim(world, 0, -1, 0x0E, &spawn_object_payload(eid, 72, start.0, start.1, start.2, 0));
+    broadcast_dim(world, 0, -1, 0x29, &sound_payload("random.bow", at.0, at.1, at.2, 0.5, 25));
+}
+
+pub fn eye_tick(world: &World, counter: u64) {
+    let mut moves: Vec<(i32, (f64, f64, f64), (f64, f64, f64))> = Vec::new();
+    let mut ended: Vec<(i32, f64, f64, f64, bool)> = Vec::new();
+    {
+        let mut g = world.lock();
+        if g.eyes.is_empty() { return; }
+        let mut i = 0usize;
+        while i < g.eyes.len() {
+            let mut done = false;
+            if let Some(e) = g.eyes.get_mut(i) {
+                let old = (e.x, e.y, e.z);
+                e.age += 1;
+                e.x += (e.tx - e.x) * 0.06;
+                e.y += (e.ty - e.y) * 0.06;
+                e.z += (e.tz - e.z) * 0.06;
+                if counter % 2 == 0 { moves.push((e.eid, old, (e.x, e.y, e.z))); }
+                if e.age >= 80 { done = true; ended.push((e.eid, e.x, e.y, e.z, e.lost)); }
+            }
+            if done { let _ = g.eyes.remove(i); } else { i += 1; }
+        }
+    }
+    for (eid, old, new) in moves.iter() {
+        let (pid, payload) = rules::entities::choose_entity_move_packet(*eid, old.0, old.1, old.2, new.0, new.1, new.2, 0.0, 0.0, false);
+        broadcast_dim(world, 0, -1, pid as u32, &payload);
+    }
+    for (eid, x, y, z, lost) in ended.iter() {
+        broadcast_dim(world, 0, -1, 0x13, &destroy_payload(*eid));
+        if *lost { broadcast_dim(world, 0, -1, 0x2A, &particle_payload(24, *x, *y, *z, 20)); }
+        else { let _ = spawn_drop_stack(world, 381, 0, 1, 0, *x, *y, *z, 0, 10, 0.0, 0.0, 0.0); }
+    }
+}

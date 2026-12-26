@@ -68,7 +68,7 @@ def main():
     # 2. repeteur delai setting 3 = 8 ticks (+1 tick de detection)
     z = 302; floor(a, z)
     sb(a, X + 3, Y, z, 123); sb(a, X + 2, Y, z, 55)
-    sb(a, X + 1, Y, z, 93, 15)          # facing +x, delai 3
+    sb(a, X + 1, Y, z, 93, 13)          # entree a l'ouest (meta vanilla 1), delai 3
     sb(a, X, Y, z, 69, 5)               # levier off
     time.sleep(0.4); refresh(a)
     t0 = time.monotonic()
@@ -145,7 +145,7 @@ def main():
     # 6. comparateur compare (bloc RS derriere -> sortie 15)
     z = 320; floor(a, z)
     sb(a, X + 3, Y, z, 123); sb(a, X + 2, Y, z, 55)
-    sb(a, X + 1, Y, z, 149, 3)          # facing +x
+    sb(a, X + 1, Y, z, 149, 1)          # entree a l'ouest (meta vanilla 1), sortie +x
     sb(a, X, Y, z, 152)
     ok = wait_state(a, (X + 3, Y, z), want_id=124, timeout=2.0)
     t.step("comparateur sortie -> lampe", ok

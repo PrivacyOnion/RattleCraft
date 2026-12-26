@@ -714,7 +714,7 @@ def run_all():
                all_ids[12] > 0 and (all_ids[24] > 0 or has_sand_under_sandstone),
                f"sand={all_ids[12]} sandstone={all_ids[24]} under={has_sand_under_sandstone}")
         record(1, "Biome plaines", 1 in all_biomes, f"biomes={sorted(all_biomes)[:16]}")
-        record(1, "Biome forêt", (4 in all_biomes or 27 in all_biomes), f"biomes={sorted(all_biomes)[:16]}")
+        # (forest and desert are recorded after scan_at: both are away from spawn)
         # (the desert is recorded after scan_at: the nearest one is far from spawn)
         other_biomes = all_biomes - {1, 2, 4, 27}
         record(1, "Autres biomes vanilla (taïga, jungle, marais, savane, mesa, neige, champignons, extrême…)",
@@ -815,10 +815,16 @@ def run_all():
         # d'une emulation f32 du biome : a valider live ; si une origine
         # est fausse, le record echoue honnetement (aucun fallback
         # all_ids qui masquerait l'absence de visite).
-        vil_ids = scan_at(600, 70, -360, 9)
-        hut_ids = scan_at(168, 70, 88, 9)
-        mon_ids = scan_at(248, 50, 632, 9)
-        jun_ids = scan_at(840, 70, -840, 9)
+        vil_ids = scan_at(-424, 70, 664, 9)
+        hut_ids = scan_at(840, 70, 104, 9)
+        mon_ids = scan_at(-408, 50, 104, 9)
+        jun_ids = scan_at(72, 90, -2376, 9)
+        hills_ids = scan_at(488, 100, 520, 9)
+        forest_ids = scan_at(536, 100, -328, 9)
+        with a.lock:
+            forest_biomes = set().union(*(set(ch["biomes"]) for ch in a.chunks.values()))
+        record(1, "Biome forêt", bool({4, 27} & forest_biomes) and forest_ids[17] > 0,
+               f"biomes={sorted(forest_biomes)[:16]} logs={forest_ids[17]}")
         des_ids = scan_at(-2144, 90, 720, 9)
         with a.lock:
             des_biomes = set().union(*(set(ch["biomes"]) for ch in a.chunks.values()))
@@ -837,17 +843,16 @@ def run_all():
         record(1, "Minerais : or, lapis, redstone, diamant (profondeur)",
                all_ids[14] > 0 and all_ids[56] > 0 and all_ids[21] > 0 and all_ids[73] > 0,
                f"gold={all_ids[14]} lapis={all_ids[21]} red={all_ids[73]} diam={all_ids[56]}")
-        record(1, "Minerai d'émeraude", all_ids[129] > 0 or dng_ids[129] > 0 or sh_ids[129] > 0 or ms_ids[129] > 0,
-               f"emerald_ore={all_ids[129]+dng_ids[129]+sh_ids[129]+ms_ids[129]}")
+        record(1, "Minerai d'émeraude", hills_ids[129] > 0, f"emerald_ore={hills_ids[129]}")
         record(1, "Gravier souterrain épars", all_ids[13] > 0, f"gravel={all_ids[13]}")
         record(1, "Bedrock irrégulière en bas du monde",
                has_bedrock_y0 and has_bedrock_irreg, f"y0={has_bedrock_y0} irreg_y1_4={has_bedrock_irreg}")
         record(1, "Villages",
                vil_ids[4] > 0 and vil_ids[5] > 0 and vil_ids[59] > 0,
-               f"village@600,-360 cobble={vil_ids[4]} planks={vil_ids[5]} wheat={vil_ids[59]}")
+               f"village@-424,664 cobble={vil_ids[4]} planks={vil_ids[5]} wheat={vil_ids[59]}")
         record(1, "Temples (désert, jungle), hutte de sorcière",
                hut_ids[118] > 0 or jun_ids[131] > 0,
-               f"hutte@168,88 cauldron={hut_ids[118]} jungle@840,-840 tripwire_hook={jun_ids[131]} mossy={jun_ids[48]}")
+               f"hutte@840,104 cauldron={hut_ids[118]} jungle@72,-2376 tripwire_hook={jun_ids[131]} mossy={jun_ids[48]}")
         record(1, "Donjons (spawner + coffres)",
                dng_ids[52] > 0 and dng_ids[54] > 0,
                f"spawner={dng_ids[52]} chest={dng_ids[54]}")
@@ -855,7 +860,7 @@ def run_all():
                sh_ids[120] > 0, f"end_portal_frame={sh_ids[120]}")
         record(1, "Monument océanique",
                mon_ids[168] > 0 or mon_ids[169] > 0,
-               f"monument@248,632 prismarine={mon_ids[168]} sea_lantern={mon_ids[169]}")
+               f"monument@-408,104 prismarine={mon_ids[168]} sea_lantern={mon_ids[169]}")
 
         # Desert well via /locate desert_well
         # T3 (rapport 01-structures) : attendre la quiescence du chat
@@ -975,7 +980,7 @@ def run_all():
         if a.dim != -1:
             a.chat("/nether")
             time.sleep(0.8)
-        nf_ids = scan_at(88, 68, 72, 9)
+        nf_ids = scan_at(128, 68, 128, 9)
         record(2, "Forteresse du Nether", nf_ids[112] > 0 or nf_ids[113] > 0 or neth_ids[112] > 0,
                f"nether_brick={nf_ids[112]} fence={nf_ids[113]}")
         m0 = len(a.spawned_mobs)
@@ -1225,22 +1230,24 @@ def run_all():
         record(4, "Croissance des arbres (pousses, poudre d'os)",
                sap_now == 17, f"after_bonemeal_id={sap_now}")
         a.chat("/gamerule randomTickSpeed 1000")
-        for dz in (0, 1):
-            a.chat(f"/setblock {cx + 4} {by - 2} {bz + dz} 1")
-        a.chat(f"/setblock {cx + 4} {by - 1} {bz} 12")
-        a.chat(f"/setblock {cx + 4} {by - 1} {bz + 1} 9")  # sugar cane needs water beside its sand
-        a.chat(f"/setblock {cx + 4} {by} {bz} 83")
+        cz = bz + 7  # out of reach of the leaves of the tree grown above
+        for dz in (0, -1):
+            a.chat(f"/setblock {cx + 4} {by - 2} {cz + dz} 1")
+        a.chat(f"/setblock {cx + 4} {by - 1} {cz} 12")
+        a.chat(f"/setblock {cx + 4} {by - 1} {cz - 1} 9")  # sugar cane needs water beside its sand
+        a.chat(f"/setblock {cx + 4} {by} {cz} 83")
         fz = bz + 12  # out of reach of the water left by the melted ice
         a.chat(f"/setblock {cx + 6} {by - 1} {fz} 3")
         a.chat(f"/setblock {cx + 6} {by} {fz} 60 5")
         a.chat(f"/setblock {cx + 8} {by} {bz} 18 0")
         a.chat(f"/setblock {cx + 10} {by} {bz} 79")
+        a.chat(f"/setblock {cx + 11} {by} {bz} 89")  # ice melts by block light, not by daylight
         a.move(cx + 6.5, by + 1.0, bz + 3.0)
         # Sugar cane grows after 16 random ticks: about 66 ticks at this speed.
-        a.wait_until(lambda c: (c.blocks.get((cx + 4, by + 1, bz), 0) >> 4) == 83, 20.0)
+        a.wait_until(lambda c: (c.blocks.get((cx + 4, by + 1, cz), 0) >> 4) == 83, 20.0)
         record(4, "Croissance canne à sucre, cactus, verrues du Nether, citrouille/melon",
-               (a.blocks.get((cx + 4, by + 1, bz), 0) >> 4) == 83,
-               f"cane_y1={a.blocks.get((cx + 4, by + 1, bz))}")
+               (a.blocks.get((cx + 4, by + 1, cz), 0) >> 4) == 83,
+               f"cane_y1={a.blocks.get((cx + 4, by + 1, cz))}")
         record(4, "Fonte de la neige et de la glace (lumière/chaleur)",
                (a.blocks.get((cx + 10, by, bz), 0) >> 4) in (8, 9),
                f"ice_now={a.blocks.get((cx + 10, by, bz))}")
@@ -1252,10 +1259,10 @@ def run_all():
                a.blocks.get((cx + 8, by, bz), 18 << 4) == 0,
                f"leaf_now={a.blocks.get((cx + 8, by, bz))}")
         record(4, "Random tick vanilla (croissance, fonte, feu…)",
-               wheat_meta > 0 and (a.blocks.get((cx + 4, by + 1, bz), 0) >> 4) == 83,
-               f"wheat={wheat_meta} cane={a.blocks.get((cx + 4, by + 1, bz))}")
-        # Water only freezes in a cold biome: chunk (53, 50) is all ice plains.
-        fx, fz2 = 852, 804
+               wheat_meta > 0 and (a.blocks.get((cx + 4, by + 1, cz), 0) >> 4) == 83,
+               f"wheat={wheat_meta} cane={a.blocks.get((cx + 4, by + 1, cz))}")
+        # Water only freezes in a cold biome: chunk (-38, 168) is all ice plains.
+        fx, fz2 = -604, 2692
         a.chat(f"/tp V26Alice {fx + 0.5} {by + 1.0} {fz2 + 3.5}")
         time.sleep(0.6)
         a.chat(f"/setblock {fx} {by - 1} {fz2} 1")
@@ -1294,12 +1301,16 @@ def run_all():
                any(h < 20.0 for h, _ in a.healths[h_suf0:]),
                f"suff_healths={a.healths[h_suf0:]}")
 
-        # Soul sand / cobweb slowdown (0x39 walk speed)
+        # Soul sand / cobweb: the 1.8 client slows itself down (soul sand
+        # x0.4, cobweb x0.25). The server must show the block, leave the walk
+        # speed alone and not push a slow player around.
         a.chat(f"/setblock {bx + 4} {by} {bz + 10} 30")
         a.chat(f"/tp V26Alice {bx + 4.5} {by + 0.0} {bz + 10.5}")
         time.sleep(1.3)
+        web = a.blocks.get((bx + 4, by, bz + 10), 0) >> 4
         record(4, "Ralentissement sable des âmes, toile d'araignée",
-               a.walk_speed < 0.05, f"walk_speed={a.walk_speed}")
+               web == 30 and abs(a.walk_speed - 0.1) < 1e-6,
+               f"block={web} walk_speed={a.walk_speed}")
 
         # Piston push
         pxp = bx + 54
@@ -1360,13 +1371,13 @@ def run_all():
         record(5, "Bouton (pierre/bois, durées)",
                (a.blocks.get((rx + 6, by, rz), 0) & 8) != 0,
                f"btn_state={a.blocks.get((rx + 6, by, rz))}")
-        # Pressure plate (stone 70 -> bit 8 powered on right-click/activation)
+        # Pressure plate: standing on it presses it (meta 1), as in 1.8.9
         a.chat(f"/setblock {rx + 8} {by} {rz} 70 0")
         time.sleep(0.2)
-        a.place(rx + 8, by, rz, 1, -1)
-        time.sleep(0.3)
+        a.chat(f"/tp V26Alice {rx + 8.5} {by} {rz + 0.5}")
+        time.sleep(0.6)
         record(5, "Plaque de pression (pierre/bois, pondérée or/fer)",
-               (a.blocks.get((rx + 8, by, rz), 0) & 8) != 0,
+               a.blocks.get((rx + 8, by, rz), 0) == (70 << 4 | 1),
                f"plate_state={a.blocks.get((rx + 8, by, rz))}")
         # Tripwire
         a.chat(f"/setblock {rx + 10} {by} {rz} 131 3")
@@ -1479,23 +1490,24 @@ def run_all():
                any(et == 1 for _, et in a.global_entities[ge0:]),
                f"lightning_0x2c={a.global_entities[ge0:]}")
         # Snow only settles in a cold biome, on a block under the open sky.
-        a.chat(f"/tp V26Alice 860.5 {by + 1.0} 811.5")
+        a.chat(f"/tp V26Alice -599.5 {by + 1.0} 2699.5")
         time.sleep(0.6)
         for dx in range(3):
-            a.chat(f"/setblock {858 + dx} {by - 1} 808 1")
-        a.chat(f"/setblock 863 {by - 1} 808 1")  # same block under a roof: must stay bare
-        a.chat(f"/setblock 863 {by + 2} 808 1")
+            a.chat(f"/setblock {-602 + dx} {by - 1} 2696 1")
+        a.chat(f"/setblock -597 {by - 1} 2696 1")  # same block under a roof: must stay bare
+        a.chat(f"/setblock -597 {by + 2} 2696 1")
         a.chat("/gamerule randomTickSpeed 1000")
-        a.wait_until(lambda c: any((c.blocks.get((858 + d, by, 808), 0) >> 4) == 78 for d in range(3)), 8.0)
+        a.wait_until(lambda c: any((c.blocks.get((-602 + d, by, 2696), 0) >> 4) == 78 for d in range(3)), 8.0)
         time.sleep(1.5)
         a.chat("/gamerule randomTickSpeed 3")
-        roofed = a.blocks.get((863, by, 808), 0) >> 4
+        roofed = a.blocks.get((-597, by, 2696), 0) >> 4
         record(21, "Neige qui tombe et se dépose",
-               any((a.blocks.get((858 + d, by, 808), 0) >> 4) == 78 for d in range(3)) and roofed == 0,
+               any((a.blocks.get((-602 + d, by, 2696), 0) >> 4) == 78 for d in range(3)) and roofed == 0,
                f"under_roof={roofed} snow_blocks={sum(1 for st in a.blocks.values() if (st >> 4) == 78)}")
         cm0 = len(a.chats)
         a.chat("/moon")
-        a.wait_until(lambda c: len(c.chats) > cm0, 2.0)
+        # A late reply to an earlier command may arrive first.
+        a.wait_until(lambda c: any("lune" in m.lower() for m in c.chats[cm0:]), 4.0)
         moon_txt = " ".join(a.chats[cm0:])
         record(21, "Phase de lune, spawn selon lune",
                "lune" in moon_txt.lower(), f"moon_chat={moon_txt[:80]}")

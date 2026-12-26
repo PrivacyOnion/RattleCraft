@@ -39,6 +39,8 @@ def main():
 
     # Spawner: poser 52 pres du joueur, attendre spawn
     a.send_chat("/kill @e"); time.sleep(0.5)
+    # @e comprend le joueur : comme le client vanilla, il reapparait.
+    a.conn.send_packet(0x16, b"\x00"); time.sleep(0.5)
     a.send_chat(f"/setblock {bx} {by+1} {bz+4} 52")
     a.send_position(bx + 0.5, by + 1.0, bz + 0.5)
     mark = a.snapshot(); time.sleep(3.0)
@@ -55,6 +57,11 @@ def main():
     wins = [p for pid, p in a.events_since(mark) if pid == 0x2D]
     t.step("beacon fenetre minecraft:beacon",
            any(b"beacon" in p for p in wins), f"{wins}")
+    # 1.8.9 : aucun effet sans paiement (lingot) ni effet choisi (MC|Beacon).
+    t.creative_set(a, 36, 265, 1); time.sleep(0.2)
+    t.click(a, 9, 28); time.sleep(0.2)
+    t.click(a, 9, 0); time.sleep(0.2)
+    a.conn.send_packet(0x17, t.encode_varint(9) + b"MC|Beacon" + struct.pack(">ii", 1, 0)); time.sleep(0.4)
     a.close_window(9)
     a.send_chat("/gamemode 0")
     a.send_position(bx + 0.5, by + 2.0, bz - 3.5)
@@ -78,6 +85,9 @@ def main():
     t.step("wagonnet coffre spawn objet", len(objs) >= 1, f"{len(objs)}")
 
     # Tripwire: fil 132, marcher dessus -> click son
+    # En vanilla le clic vient des crochets : un fil seul reste muet.
+    a.send_chat(f"/setblock {bx-1} {by+1} {bz+6} 131 3")
+    a.send_chat(f"/setblock {bx+1} {by+1} {bz+6} 131 1")
     a.send_chat(f"/setblock {bx} {by+1} {bz+6} 132"); time.sleep(0.3)
     a.send_position(bx + 0.5, by + 1.0, bz + 6.5)
     mark = a.snapshot(); time.sleep(1.2)

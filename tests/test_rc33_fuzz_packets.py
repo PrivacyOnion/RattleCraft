@@ -687,7 +687,7 @@ def build_play_corpus(rng: random.Random) -> list[tuple[int, bytes]]:
         (0x17, enc_str("MC|TrSel") + struct.pack(">i", -1)),
         (0x17, enc_str("MC|TrSel") + struct.pack(">i", 0x7FFFFFFF)),
         (0x17, enc_str("MC|ItemName") + enc_str("A" * 100)),
-        (0x17, enc_str("MC|AdvCdm") + b"\x00" + enc_pos(0, 64, 0) + enc_str("/say hi") + b"\x01"),
+        (0x17, enc_str("MC|AdvCdm") + b"\x00" + struct.pack(">iii", 0, 64, 0) + enc_str("/say hi") + b"\x01"),
         (0x17, enc_str("MC|BEdit") + struct.pack(">hBh", 386, 1, 0) + nbt_samples[0]),
         (0x17, enc_str("MC|BSign") + struct.pack(">hBh", 386, 1, 0) + nbt_samples[4]),
         (0x17, enc_str("MC|Beacon") + struct.pack(">ii", -1, 99999)),

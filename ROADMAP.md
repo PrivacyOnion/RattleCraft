@@ -12,7 +12,7 @@
 
 ## Where things stand
 
-RattleCraft runs Minecraft 1.8.9. An audit of the scoreboard (RC-11) checked each green line against the test behind it: 177 of the 294 claimed features held up. Today 178 of 329 are proven, 144 wait for a real proof and 7 are out of reach for now. The server did not lose anything, the claim got honest.
+RattleCraft runs Minecraft 1.8.9. An audit of the scoreboard (RC-11) checked each green line against the test behind it: 177 of the 294 claimed features held up. Today 321 of 329 are proven, 2 wait for a real proof and 7 are out of reach for now. The server did not lose anything, the claim got honest.
 
 The next step is still **not more features**. It is making sure that what exists can be built by others, behaves as claimed, and holds up when something goes wrong.
 
@@ -20,15 +20,15 @@ The next step is still **not more features**. It is making sure that what exists
 
 | Version | Theme | Minecraft | State |
 |:--|:--|:--|:--|
-| [**v27**](#v27-foundations) | Foundations | 1.8.9 | **In progress**, 5 of 9 done |
-| [**v28**](#v28-true-to-vanilla) | True to vanilla | 1.8.9 | Started, 4 of 16 done |
+| [**v27**](#v27-foundations) | Foundations | 1.8.9 | **In progress**, 6 of 9 done |
+| [**v28**](#v28-true-to-vanilla) | True to vanilla | 1.8.9 | **In progress**, 9 of 16 done |
 | [**v29**](#v29-hardened) | Hardened | 1.8.9 | Started, 4 of 8 done |
 | [**v30**](#v30-speed) | Speed | 1.8.9 | Started, 4 of 8 done |
 | [**v31**](#v31-yours-to-run) | Yours to run | 1.8.9 | Started |
 | [**v32**](#v32-release-candidate) | Release candidate | 1.8.9 | Not started |
 | [**v33**](#v33-one-server-several-protocols) | One server, several protocols | 1.8.9 | Proposed |
 | [**v34**](#v34-minecraft-1122) | Second version | 1.8.9 and 1.12.2 | Proposed |
-| [**v35**](#v35-minecraft-1211) | Modern version | 1.8.9, 1.12.2 and 1.21.1 | Proposed |
+| [**v35**](#v35-minecraft-1211) | Modern version | 1.8.9, 1.12.2 and 1.21.1 | Started |
 
 ```mermaid
 flowchart LR
@@ -66,7 +66,7 @@ In the tables below, ✅ is done and tested, 🟡 is partly done, ⬜ is open.
 | RC-02 | Fix the paths the live tests use | P0 | ✅ |
 | RC-03 | One command for every suite, on a clean world | P0 | ✅ |
 | RC-05 | Choose and add a license | P0 | ✅ Apache-2.0 |
-| RC-04 | Build and test every pull request | P1 | 🟡 workflow written, never run on GitHub yet |
+| RC-04 | Build and test every pull request | P1 | ✅ GitHub Actions, on every pull request |
 | RC-06 | Finish the rename to RattleCraft | P1 | ✅ |
 | RC-07 | Bring back the 525 unit tests, or stop claiming them | P1 | ⬜ |
 | RC-08 | Bring the missing proofs into the repository | P1 | ⬜ |
@@ -85,16 +85,16 @@ The scoreboard dropped from 294 to 177 with the [audit](docs/audit-rc11-294-gree
 | RC-12 | Correct tests that contradict vanilla | P0 | 🟡 |
 | RC-13 | Random ticks per chunk section | P0 | ✅ |
 | RC-16 | Decide what "1:1" means for world generation | P0 | 🟡 needs a decision |
-| RC-21 | Lava damage in the Nether, and burning | P0 | 🟡 burning is missing |
+| RC-21 | Lava damage in the Nether, and burning | P0 | 🟡 burning is done, the Nether case is not proven |
 | RC-24 | Natural mob spawning | P0 | ✅ |
-| RC-14 | Ice and snow melt from block light | P1 | ⬜ |
-| RC-15 | Leaves, grass and farmland | P1 | ⬜ |
+| RC-14 | Ice and snow melt from block light | P1 | ✅ |
+| RC-15 | Leaves, grass and farmland | P1 | ✅ |
 | RC-17 | Overworld structures | P1 | 🟡 found live, not compared |
 | RC-18 | Nether fortress and portal travel | P1 | 🟡 |
 | RC-19 | Water flow | P1 | ✅ |
-| RC-20 | TNT, by hand and by redstone | P1 | 🟡 |
-| RC-22 | Fall damage | P1 | ⬜ |
-| RC-23 | Leave currents and slowdown to the client | P1 | ⬜ |
+| RC-20 | TNT, by hand and by redstone | P1 | ✅ |
+| RC-22 | Fall damage | P1 | ✅ |
+| RC-23 | Leave currents and slowdown to the client | P1 | ✅ |
 | RC-25 | Mob spawners and command blocks | P2 | ⬜ |
 
 ## v29 Hardened
@@ -177,7 +177,14 @@ Protocol 340. It is the closest useful step, because it still uses the old block
 
 > **Finish line:** the official 1.21.1 client joins, builds and saves.
 
-Protocol 767. It adds a configuration phase at login, registries, named block states, and worlds from -64 to 319. World saves need a new format with a tested migration.
+Protocol 767. A first version is in: `src/modern.rt` translates at the edge, so the game rules still run in 1.8.9
+terms and a 1.21.1 player shares the world with 1.8.9 players. Join, chunks, blocks and their joined states, chat,
+entities, chests, furnaces, inventory clicks, signs, scoreboards, titles, boss bars, particles, explosions,
+riding and enchanted items work. The block and item numbers come from
+[minecraft-data](https://github.com/PrismarineJS/minecraft-data) (`tools/gen_modern.py`).
+
+Still to do: a test with the official client, more entity details, and the worlds from -64 to 319 that the
+modern game expects.
 
 <br>
 

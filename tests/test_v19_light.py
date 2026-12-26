@@ -288,8 +288,8 @@ def main():
     time.sleep(0.2)
     mark = a.snapshot()
     for _ in range(8):  # 3 pains/villageois suffisent, marge 8
-        # Dig status 3 = jeter 1 item (handler 0x07 existant).
-        a.conn.send_packet(0x07, b"\x03" + t.encode_position(0, 0, 0) + b"\x00")
+        # Dig status 4 = jeter 1 item (handler 0x07 existant).
+        a.conn.send_packet(0x07, b"\x04" + t.encode_position(0, 0, 0) + b"\x00")
         time.sleep(0.15)
     # Scan village toutes les 200 ticks (10 s) : bebe sous ~40 s.
     deadline = time.monotonic() + 40.0

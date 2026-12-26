@@ -57,6 +57,8 @@ class SuiteSpec:
     # RC-30: a fresh server has no operator, so suites that use admin commands
     # name the players the server must start with as operators.
     ops: Tuple[str, ...] = ()
+    # Suites that time the server run after the others, one at a time.
+    alone: bool = False
 
 
 def _fixture_v16(tmpdir: Path, port: int) -> None:
@@ -285,6 +287,7 @@ SUITES: Tuple[SuiteSpec, ...] = (
         kind="self_managed",
         pass_bin_arg=True,
         notes="RC-24 hostile spawning, caps and despawning (excluded by --fast)",
+        alone=True,
     ),
     SuiteSpec(
         name="test_rc32_atomic_save.py",
@@ -309,6 +312,96 @@ SUITES: Tuple[SuiteSpec, ...] = (
         file="test_rc54_plugins.py",
         kind="self_managed",
         notes="RC-54 example plugins (excluded by --fast)",
+    ),
+    SuiteSpec(
+        name="test_proof_survival.py",
+        file="test_proof_survival.py",
+        kind="self_managed",
+        notes="proofs of FEATURES.md sections 18, 19, 25 (excluded by --fast)",
+    ),
+    SuiteSpec(
+        name="test_proof_craft.py",
+        file="test_proof_craft.py",
+        kind="self_managed",
+        notes="proofs of FEATURES.md sections 8 to 12 (excluded by --fast)",
+    ),
+    SuiteSpec(
+        name="test_proof_blocks.py",
+        file="test_proof_blocks.py",
+        kind="self_managed",
+        notes="proofs of FEATURES.md sections 6 and 7 (excluded by --fast)",
+    ),
+    SuiteSpec(
+        name="test_proof_physics.py",
+        file="test_proof_physics.py",
+        kind="self_managed",
+        notes="proofs of FEATURES.md section 4 (excluded by --fast)",
+    ),
+    SuiteSpec(
+        name="test_proof_redstone.py",
+        file="test_proof_redstone.py",
+        kind="self_managed",
+        notes="proofs of FEATURES.md section 5 (excluded by --fast)",
+    ),
+    SuiteSpec(
+        name="test_proof_items.py",
+        file="test_proof_items.py",
+        kind="self_managed",
+        notes="proofs for items, tools and mob loot (excluded by --fast)",
+    ),
+    SuiteSpec(
+        name="test_proof_mobs.py",
+        file="test_proof_mobs.py",
+        kind="self_managed",
+        notes="proofs for the passive mobs (excluded by --fast)",
+    ),
+    SuiteSpec(
+        name="test_proof_hostiles.py",
+        file="test_proof_hostiles.py",
+        kind="self_managed",
+        notes="proofs for monsters and golems (excluded by --fast)",
+    ),
+    SuiteSpec(
+        name="test_proof_bosses.py",
+        file="test_proof_bosses.py",
+        kind="self_managed",
+        notes="proofs for the Ender Dragon, the Wither and the elder guardian (excluded by --fast)",
+    ),
+    SuiteSpec(
+        name="test_proof_villagers.py",
+        file="test_proof_villagers.py",
+        kind="self_managed",
+        notes="proofs for villagers, siege and curing; the cure takes minutes (excluded by --fast)",
+    ),
+    SuiteSpec(
+        name="test_proof_vehicles.py",
+        file="test_proof_vehicles.py",
+        kind="self_managed",
+        notes="proofs for boats, minecarts and ridden mobs (excluded by --fast)",
+    ),
+    SuiteSpec(
+        name="test_proof_world.py",
+        file="test_proof_world.py",
+        kind="self_managed",
+        notes="proofs for biomes, vegetation, underground and structures (excluded by --fast)",
+    ),
+    SuiteSpec(
+        name="test_proof_dimensions.py",
+        file="test_proof_dimensions.py",
+        kind="self_managed",
+        notes="proofs for the Nether and the End (excluded by --fast)",
+    ),
+    SuiteSpec(
+        name="test_proof_server.py",
+        file="test_proof_server.py",
+        kind="self_managed",
+        notes="proofs for snowfall, skins, anti-cheat, ambient sounds and load (excluded by --fast)",
+    ),
+    SuiteSpec(
+        name="test_proof_modern.py",
+        file="test_proof_modern.py",
+        kind="self_managed",
+        notes="proofs for 1.21.1 clients (excluded by --fast)",
     ),
     SuiteSpec(
         name="test_v26_live_world.py",
@@ -427,6 +520,10 @@ def _tail(text: str, max_lines: int = 30, max_chars: int = 2000) -> str:
     joined = "\n".join(lines[-max_lines:])
     if len(joined) > max_chars:
         joined = joined[-max_chars:]
+    # Keep every failure, even those printed long before the end.
+    lost = [l[:300] for l in lines if "[FAIL]" in l and l[:300] not in joined]
+    if lost:
+        joined = "\n".join(lost[:20]) + "\n...\n" + joined
     return joined
 
 
@@ -806,7 +903,12 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     # The report keeps the order of SUITES whatever the number of jobs.
     with ThreadPoolExecutor(max_workers=max(1, args.jobs)) as pool:
-        results = list(pool.map(run_one, selected))
+        shared = [s for s in selected if not s.alone]
+        done = dict(zip((s.name for s in shared), pool.map(run_one, shared)))
+    for suite in selected:
+        if suite.alone:
+            done[suite.name] = run_one(suite)
+    results = [done[s.name] for s in selected]
 
     total = len(results)
     passed = sum(1 for r in results if r["status"] == "PASS")

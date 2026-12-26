@@ -805,9 +805,15 @@ def main():
                       flush=True)
                 return acked
 
+            # Levier et fil exigent un support (vanilla) : deux pierres.
+            client_a.send_chat("/setblock 10 79 8 1")
+            client_a.send_chat("/setblock 11 79 8 1")
+            time.sleep(0.5)
             place_and_ack((10, 79, 8), 69, lever_pos, {69})       # levier
             place_and_ack((11, 79, 8), 55, wire_pos, {55})        # fil
             place_and_ack((12, 79, 8), 124, lamp_pos, {123, 124})  # lampe
+            # Un levier pose est eteint (vanilla) : clic droit pour l'actionner.
+            client_a.place_block(lever_pos, face=1, item_id=124)
 
             # Timeout genereux : la lampe doit finir allumee et le rester
             # (on laisse 1,5 s de stabilisation apres son dernier changement,

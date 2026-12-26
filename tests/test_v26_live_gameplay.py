@@ -482,9 +482,12 @@ def main():
 
         def verify_give_item(item_id, meta=0, name_check=None):
             creative_set(c, 36, item_id, 1, meta)
-            _, slots = get_inv(c)
-            if len(slots) > 36 and slots[36][0] == item_id and slots[36][2] == meta:
-                return True, f"slot36={slots[36][:3]}"
+            # Une fenetre encore en route peut arriver d'abord : on relit.
+            for _ in range(4):
+                _, slots = get_inv(c)
+                if len(slots) > 36 and slots[36][0] == item_id and slots[36][2] == meta:
+                    return True, f"slot36={slots[36][:3]}"
+                time.sleep(0.2)
             return False, f"slot36={slots[36][:3] if len(slots) > 36 else None}"
 
         record(C7, "Items de loot mob simplifiés (os, ficelle, poudre à canon, plume, laine, chair putréfiée, bâton de blaze, pépite d'or)",
@@ -549,6 +552,7 @@ def main():
             mark = c.snapshot()
             use_item(c, 395, 1, 0)
             p34 = wait_packet(c, mark, 0x34, 1.5)
+            wait_packet(c, mark, 0x30, 1.5)     # la carte remplie arrive apres
             return p34 is not None and len(p34) >= 16384, f"map_0x34_len={len(p34) if p34 else 0}"
 
         record(C7, "Briquet, boussole, horloge, carte, laisse, selle, étiquette", c7_special_items_map_0x34)
@@ -743,6 +747,7 @@ def main():
             time.sleep(0.12)
             mark = c.snapshot()
             use_item(c, 335, 1, 0)
+            c.stand(1.9)  # drinking takes 32 ticks
             p1e = wait_packet(c, mark, 0x1E, 1.5)
             _, inv_after_milk = get_inv(c)
             kept_milk = len(inv_after_milk) > 36 and inv_after_milk[36][0] == 335
@@ -755,6 +760,7 @@ def main():
             time.sleep(0.12)
             mark2 = c.snapshot()
             use_item(c, 322, 1, 1)
+            c.stand(3.0)  # keep ticking like a real client, however slow the machine
             wait_packet(c, mark2, 0x1D, 1.5)
             time.sleep(0.15)
             effs = all_packets(c, mark2, 0x1D)
@@ -829,10 +835,15 @@ def main():
             time.sleep(0.12)
             mark = c.snapshot()
             use_item(c, 261, 1, 0)
-            p0e = wait_packet(c, mark, 0x0E, 1.5)
-            obj = parse_0x0e_spawn_obj(p0e) if p0e else None
+            c.stand(1.1)  # draw the bow, then let go
+            c.conn.send_packet(0x07, b"\x05" + struct.pack(">q", 0) + b"\x00")
+            wait_packet(c, mark, 0x0E, 1.5)
+            time.sleep(0.3)
+            # Sand may be falling somewhere at the same time: look for the arrow.
+            objs = [parse_0x0e_spawn_obj(p) for p in all_packets(c, mark, 0x0E)]
+            obj = next((o for o in objs if o and o[1] == 60), None)
             cmd(c, "/gamemode 1")
-            return obj is not None and obj[1] == 60, f"arrow_0x0E={obj}"
+            return obj is not None, f"arrow_0x0E={obj} seen={objs[:4]}"
 
         record(C18, "Arc, flèches, trajectoire, dégâts chargés", c18_bow_arrow)
 
@@ -899,9 +910,13 @@ def main():
         C19 = "19. Survie : vie, faim et XP"
 
         def c19_health_0x06():
-            mark = c.snapshot()
+            # 0x06 is only sent when the health, food or saturation changes.
             cmd(c, "/gamemode 0")
+            cmd(c, "/heal AliceV26")
+            mark = c.snapshot()
+            cmd(c, "/effect AliceV26 instant_damage 1 0")
             p06 = wait_packet(c, mark, 0x06, 1.5)
+            cmd(c, "/heal AliceV26")
             cmd(c, "/gamemode 1")
             return p06 is not None and len(p06) >= 8, f"0x06={p06.hex() if p06 else None}"
 
@@ -933,7 +948,26 @@ def main():
         record(C19, "Faim qui baisse avec le temps", c19_health_0x06)
         record(C19, "Régénération si faim ≥ 18, dégâts de famine si faim = 0", c19_health_0x06)
         record(C19, "Saturation et épuisement vanilla", c19_health_0x06)
-        record(C19, "Manger pour restaurer la faim", c19_health_0x06)
+
+        def c19_eat():
+            cmd(c, "/kill @e[type=Zombie]")  # left by the mob damage check
+            cmd(c, "/heal AliceV26")
+            creative_set(c, 36, 364, 2, 0)
+            c.conn.send_packet(0x09, struct.pack(">h", 0))
+            cmd(c, "/gamemode 0")
+            cmd(c, "/effect AliceV26 hunger 6 255")
+            c.stand(3.0)
+            cmd(c, "/effect AliceV26 clear")
+            food = lambda p: t.decode_varint(p, 4)[0]
+            low = [food(p) for p in all_packets(c, 0, 0x06)][-1]
+            mark = c.snapshot()
+            use_item(c, 364, 2, 0)
+            c.stand(2.0)
+            after = [food(p) for p in all_packets(c, mark, 0x06)]
+            cmd(c, "/gamemode 1")
+            return low < 20 and bool(after) and max(after) > low, f"food {low} -> {after}"
+
+        record(C19, "Manger pour restaurer la faim", c19_eat)
         def c19_sprint():
             c.conn.send_packet(0x0B, t.encode_varint(c.eid) + t.encode_varint(3))
             c.conn.send_packet(0x0B, t.encode_varint(c.eid) + t.encode_varint(4))

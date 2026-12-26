@@ -1,0 +1,461 @@
+#!/usr/bin/env python3
+"""A 1.21.1 client (protocol 767) plays next to a 1.8.9 one.
+
+The expected block states, items and entity types are the vanilla 1.21.1
+numbers, written here by hand so that the server's own tables are checked."""
+import json
+import socket
+import struct
+import threading
+import time
+import zlib
+
+from prooflib import *
+
+Y = 101
+STONE, DIRT, COBBLESTONE, CHEST, CHEST_LEFT, CHEST_RIGHT = 1, 10, 14, 2955, 2957, 2959
+FENCE_ALONE, FENCE_EAST, FENCE_WEST, FENCE_BOTH = 5848, 5832, 5847, 5831
+WIRE_CROSS, DOOR_LOWER, DOOR_UPPER = 3558, 4653, 4645
+STAIR_EAST, STAIR_SOUTH = 2945, 2905  # oak, bottom, straight, dry
+ITEM_STONE, ITEM_DIRT, TYPE_ZOMBIE, TYPE_PLAYER = 1, 28, 124, 128
+ITEM_SIGN, TYPE_MINECART = 886, 69
+ITEM_SWORD = 838
+
+
+def varint(n):
+    n &= 0xFFFFFFFF
+    out = b""
+    while True:
+        byte = n & 0x7F
+        n >>= 7
+        if not n:
+            return out + bytes([byte])
+        out += bytes([byte | 0x80])
+
+
+def read_varint(data, at):
+    value = shift = 0
+    while True:
+        byte = data[at]
+        at += 1
+        value |= (byte & 0x7F) << shift
+        if not byte & 0x80:
+            return value, at
+        shift += 7
+
+
+def string(text):
+    raw = text.encode()
+    return varint(len(raw)) + raw
+
+
+def position(x, y, z):
+    return struct.pack(">Q", (x & 0x3FFFFFF) << 38 | (z & 0x3FFFFFF) << 12 | (y & 0xFFF))
+
+
+def unposition(value):
+    signed = lambda v, bits: v - (1 << bits) if v >> (bits - 1) else v
+    return signed(value >> 38, 26), signed(value & 0xFFF, 12), signed(value >> 12 & 0x3FFFFFF, 26)
+
+
+def container(data, at, size, direct_from):
+    bits = data[at]
+    at += 1
+    palette = None
+    if bits == 0:
+        value, at = read_varint(data, at)
+        _, at = read_varint(data, at)
+        return [value] * size, at
+    if bits < direct_from:
+        n, at = read_varint(data, at)
+        palette = []
+        for _ in range(n):
+            value, at = read_varint(data, at)
+            palette.append(value)
+    n, at = read_varint(data, at)
+    longs = struct.unpack_from(f">{n}Q", data, at)
+    at += 8 * n
+    per = 64 // bits
+    values = [longs[i // per] >> (i % per * bits) & ((1 << bits) - 1) for i in range(size)]
+    return [palette[v] for v in values] if palette else values, at
+
+
+class Modern:
+    def __init__(self, port, name):
+        self.sock = socket.create_connection(("127.0.0.1", port), timeout=20)
+        self.buffer = b""
+        self.threshold = None
+        self.lock = threading.RLock()
+        self.name = name
+        self.blocks, self.changes, self.ents, self.chats = {}, {}, {}, []
+        self.slots, self.registries, self.seen = {}, [], {}
+        self.block_entities, self.packets = {}, []
+        self.eid = None
+        self.pos = None
+        self.health = None
+        self.kicked = None
+        self.closed = False
+        self.sequence = 0
+        self.login(port)
+        threading.Thread(target=self._read, daemon=True).start()
+        threading.Thread(target=self._tick, daemon=True).start()
+
+    # -- frames
+    def send(self, pid, body=b""):
+        data = varint(pid) + body
+        if self.threshold is not None:
+            data = (varint(len(data)) + zlib.compress(data)) if len(data) >= self.threshold else b"\0" + data
+        with self.lock:
+            self.sock.sendall(varint(len(data)) + data)
+
+    def _exactly(self, n):
+        while len(self.buffer) < n:
+            got = self.sock.recv(65536)
+            if not got:
+                raise OSError("closed")
+            self.buffer += got
+        out, self.buffer = self.buffer[:n], self.buffer[n:]
+        return out
+
+    def receive(self):
+        length = shift = 0
+        while True:
+            byte = self._exactly(1)[0]
+            length |= (byte & 0x7F) << shift
+            if not byte & 0x80:
+                break
+            shift += 7
+        data = self._exactly(length)
+        if self.threshold is not None:
+            size, at = read_varint(data, 0)
+            data = zlib.decompress(data[at:]) if size else data[at:]
+        pid, at = read_varint(data, 0)
+        return pid, data[at:]
+
+    # -- login and configuration
+    def login(self, port):
+        self.send(0, varint(767) + string("127.0.0.1") + struct.pack(">H", port) + varint(2))
+        self.send(0, string(self.name) + bytes(16))
+        pid, body = self.receive()
+        check(pid == 3, f"expected Set Compression, got {pid} {body[:80]}")
+        self.threshold = read_varint(body, 0)[0]
+        pid, body = self.receive()
+        check(pid == 2, f"expected Login Success, got {pid}")
+        self.send(3)
+        while True:
+            pid, body = self.receive()
+            if pid == 7:
+                n, at = read_varint(body, 0)
+                self.registries.append(body[at:at + n].decode())
+            if pid == 3:
+                break
+        self.send(3)
+
+    # -- play
+    def _read(self):
+        try:
+            while True:
+                pid, body = self.receive()
+                with self.lock:
+                    self.seen[pid] = self.seen.get(pid, 0) + 1
+                    self.packets.append((pid, body))
+                    self._play(pid, body)
+        except (OSError, zlib.error):
+            self.closed = True
+
+    def _tick(self):
+        while not self.closed:
+            if self.pos:
+                try:
+                    self.send(0x1A, struct.pack(">ddd?", *self.pos, True))
+                except OSError:
+                    return
+            time.sleep(0.05)
+
+    def _play(self, pid, body):
+        if pid == 0x26:
+            self.send(0x18, body)
+        elif pid == 0x40:
+            x, y, z = struct.unpack_from(">ddd", body, 0)
+            teleport, _ = read_varint(body, 33)
+            self.send(0x00, varint(teleport))
+            self.pos = (x, y, z)
+        elif pid == 0x2B:
+            self.eid = struct.unpack_from(">i", body, 0)[0]
+        elif pid == 0x27:
+            self._chunk(body)
+        elif pid == 0x09:
+            x, y, z = unposition(struct.unpack_from(">Q", body, 0)[0])
+            self.changes[x, y, z] = read_varint(body, 8)[0]
+        elif pid == 0x6C:
+            self.chats.append(body)
+        elif pid == 0x01:
+            eid, at = read_varint(body, 0)
+            kind, at = read_varint(body, at + 16)
+            self.ents[eid] = (kind, struct.unpack_from(">ddd", body, at))
+        elif pid == 0x13:
+            at = 1
+            _, at = read_varint(body, at)
+            n, at = read_varint(body, at)
+            for slot in range(n):
+                at = self._slot(body, at, slot)
+        elif pid == 0x5D:
+            self.health = struct.unpack_from(">f", body, 0)[0]
+        elif pid == 0x1D:
+            self.kicked = body
+
+    def _slot(self, body, at, slot):
+        count, at = read_varint(body, at)
+        if not count:
+            self.slots[slot] = None
+            return at
+        item, at = read_varint(body, at)
+        added, at = read_varint(body, at)
+        _, at = read_varint(body, at)
+        for _ in range(added):
+            _, at = read_varint(body, at)
+            _, at = read_varint(body, at)
+        self.slots[slot] = (item, count)
+        return at
+
+    def _chunk(self, body):
+        cx, cz = struct.unpack_from(">ii", body, 0)
+        at = 8
+        check(body[at:at + 2] == b"\x0a\x0c", "heightmaps are not a compound of longs")
+        n = struct.unpack_from(">H", body, at + 2)[0]
+        at += 4 + n
+        longs = struct.unpack_from(">i", body, at)[0]
+        check(longs == 37, f"heightmap of {longs} longs")
+        at += 4 + 8 * longs + 1
+        size, at = read_varint(body, at)
+        end = at + size
+        section = -4
+        while at < end:
+            at += 2
+            states, at = container(body, at, 4096, 9)
+            _, at = container(body, at, 64, 4)
+            for i, state in enumerate(states):
+                if state:
+                    self.blocks[cx * 16 + (i & 15), section * 16 + (i >> 8), cz * 16 + (i >> 4 & 15)] = state
+            section += 1
+        check(section == 20, f"{section + 4} sections in the overworld")
+        n, at = read_varint(body, end)
+        for _ in range(n):
+            packed, y = struct.unpack_from(">Bh", body, at)
+            kind, at = read_varint(body, at + 3)
+            at += 1
+            self.block_entities[cx * 16 + (packed >> 4), y, cz * 16 + (packed & 15)] = kind
+
+    def block(self, x, y, z):
+        with self.lock:
+            return self.changes.get((x, y, z), self.blocks.get((x, y, z), 0))
+
+    def wait(self, what, seconds=8):
+        end = time.monotonic() + seconds
+        while time.monotonic() < end:
+            with self.lock:
+                if what():
+                    return True
+            time.sleep(0.05)
+        return False
+
+    def got(self, pid, containing=b""):
+        with self.lock:
+            return [body for p, body in self.packets if p == pid and containing in body]
+
+    def chat(self, text):
+        self.send(0x06, string(text) + struct.pack(">qq", 0, 0) + b"\0\0\0\0\0")
+
+    def command(self, text):
+        self.send(0x04, string(text))
+
+    def dig(self, x, y, z):
+        self.sequence += 1
+        self.send(0x24, varint(0) + position(x, y, z) + b"\x01" + varint(self.sequence))
+
+    def place(self, x, y, z, face=1):
+        self.sequence += 1
+        self.send(0x38, varint(0) + position(x, y, z) + varint(face)
+                  + struct.pack(">fff?", 0.5, 1.0, 0.5, False) + varint(self.sequence))
+
+    def creative(self, slot, item, count=64):
+        self.send(0x32, struct.pack(">h", slot) + varint(count) + varint(item) + varint(0) + varint(0))
+
+    def close(self):
+        self.closed = True
+        self.sock.close()
+
+
+def join(w):
+    m = Modern(w.srv.port, "Bob")        # Bob is an operator
+    check(m.wait(lambda: m.pos and m.blocks, 10), f"never spawned: pos {m.pos}, {len(m.blocks)} blocks")
+    return m
+
+
+def show(m, a, x=10, z=10):
+    a.tp(x + .5, Y, z + .5)
+    m.command(f"tp Bob {x + .5} {Y} {z - 1.5}")
+    check(m.wait(lambda: m.pos and abs(m.pos[0] - x - .5) < 1 and abs(m.pos[2] - z + 1.5) < 1), f"tp ignored: {m.pos}")
+
+
+@proof("1.21.1 : statut du serveur")
+def status():
+    with Arena(size=4) as w:
+        s = socket.create_connection(("127.0.0.1", w.srv.port), timeout=5)
+        hello = varint(0) + varint(767) + string("127.0.0.1") + struct.pack(">H", w.srv.port) + varint(1)
+        s.sendall(varint(len(hello)) + hello + b"\x01\x00")
+        data = b""
+        while b'"players"' not in data:
+            got = s.recv(4096)
+            check(got, "no status")
+            data += got
+        s.close()
+        text = data[data.index(b"{"):data.rindex(b"}") + 1]
+        version = json.loads(text)["version"]
+        check(version == {"name": "1.21.1", "protocol": 767}, f"status says {version}")
+    return "the server list shows 1.21.1 to a 1.21.1 client"
+
+
+@proof("1.21.1 : connexion, monde et blocs reliés à leurs voisins")
+def world():
+    with Arena(size=24) as w:
+        a = w.a
+        a.fill((4, Y, 6), (6, Y, 6), 85)
+        a.setblock(9, Y, 6, 55)
+        a.setblock(11, Y, 6, 64, 0); a.setblock(11, Y + 1, 6, 64, 9)  # upper half, hinge on the right
+        a.setblock(13, Y, 6, 54, 2); a.setblock(14, Y, 6, 54, 2)
+        a.setblock(16, Y, 6, 53, 0); a.setblock(17, Y, 6, 53, 2)  # a corner of stairs
+        time.sleep(0.5)
+        m = join(w)
+        check({"minecraft:dimension_type", "minecraft:worldgen/biome", "minecraft:damage_type"} <= set(m.registries),
+              f"registries {m.registries}")
+        check(m.wait(lambda: m.block(8, 100, 8) == STONE, 10), f"platform is {m.block(8, 100, 8)}")
+        show(m, a, 10, 10)
+        fences = [m.block(x, Y, 6) for x in (4, 5, 6)]
+        check(fences == [FENCE_EAST, FENCE_BOTH, FENCE_WEST], f"fences {fences}")
+        check(m.block(9, Y, 6) == WIRE_CROSS, f"lone wire {m.block(9, Y, 6)}")
+        door = (m.block(11, Y, 6), m.block(11, Y + 1, 6))
+        check(door == (DOOR_LOWER, DOOR_UPPER), f"door {door}")
+        chests = {m.block(13, Y, 6), m.block(14, Y, 6)}
+        check(chests == {CHEST_LEFT, CHEST_RIGHT}, f"double chest {chests}")
+        stairs = (m.block(16, Y, 6), m.block(17, Y, 6))
+        check(stairs == (STAIR_EAST + 8, STAIR_SOUTH), f"stair corner {stairs}")  # outer right
+        a.setblock(5, Y, 6, 0)
+        check(m.wait(lambda: m.block(5, Y, 6) == 0 and m.block(4, Y, 6) == FENCE_ALONE
+                     and m.block(6, Y, 6) == FENCE_ALONE), "fences stay joined to a removed one")
+        a.setblock(5, Y, 6, 85)
+        check(m.wait(lambda: m.block(5, Y, 6) == FENCE_BOTH and m.block(4, Y, 6) == FENCE_EAST), "fence not joined again")
+        m.close()
+    return "joins, gets the registries and the chunks; fences, wire, door and double chest have the right states"
+
+
+@proof("1.21.1 : poser, casser, parler avec un joueur 1.8.9")
+def play():
+    with Arena(size=24) as w:
+        a = w.a
+        m = join(w)
+        show(m, a)
+        a.setblock(8, Y, 8, 4)
+        check(m.wait(lambda: m.block(8, Y, 8) == COBBLESTONE), f"1.8 block seen as {m.block(8, Y, 8)}")
+        m.command("gamemode 1")
+        m.creative(36, ITEM_STONE); m.send(0x2F, struct.pack(">h", 0))
+        time.sleep(0.4)
+        m.place(12, Y - 1, 10)
+        check(a.wait_until(lambda c: c.block(12, Y, 10) == (1, 0), 5), f"1.8 does not see the stone: {a.block(12, Y, 10)}")
+        check(m.wait(lambda: m.block(12, Y, 10) == STONE), "no block change sent back")
+        m.dig(12, Y, 10)
+        check(a.wait_until(lambda c: c.block(12, Y, 10) == (0, 0), 5), "1.8 still sees the dug block")
+        m.chat("salut de la 1.21")
+        check(a.wait_until(lambda c: any("salut de la 1.21" in line for line in c.chats), 5), f"chat lost: {a.chats[-3:]}")
+        a.chat("salut de la 1.8")
+        check(m.wait(lambda: any(b"salut de la 1.8" in c for c in m.chats)), "1.8 chat not received")
+        time.sleep(12)
+        check(m.seen.get(0x26, 0) >= 1 and not m.closed and not m.kicked, f"keep alive {m.seen.get(0x26)}")
+        m.close()
+    return "blocks placed and dug on either side are seen on the other, chat passes both ways, keep alive held"
+
+
+@proof("1.21.1 : entités, joueurs et inventaire")
+def entities():
+    with Arena(size=24) as w:
+        a = w.a
+        a.cmd(f"/summon Zombie 6 {Y} 14", 0.5)
+        m = join(w)
+        show(m, a)
+        check(m.wait(lambda: {TYPE_ZOMBIE, TYPE_PLAYER} <= {k for k, _ in m.ents.values()}, 10),
+              f"entities {sorted({k for k, _ in m.ents.values()})}")
+        check(a.wait_until(lambda c: any(abs(e.get("x", 0) - 10.5) < 1 and abs(e.get("z", 0) - 8.5) < 1
+                                         for e in c.ents.values()), 5), "1.8 does not see the newcomer move")
+        m.command("gamemode 1")
+        m.creative(37, ITEM_DIRT, 5)
+        time.sleep(0.4)
+        m.command("gamemode 0")
+        time.sleep(0.4)
+        # Pick the dirt up in slot 37 and put it down in slot 9, as a survival player.
+        click = lambda slot, changes, cursor: m.send(
+            0x0E, b"\0" + varint(0) + struct.pack(">hb", slot, 0) + varint(0) + varint(len(changes))
+            + b"".join(struct.pack(">h", s) + i for s, i in changes) + cursor)
+        dirt = varint(5) + varint(ITEM_DIRT) + varint(0) + varint(0)
+        click(37, [(37, varint(0))], dirt)
+        time.sleep(0.3)
+        click(9, [(9, dirt)], varint(0))
+        time.sleep(0.5)
+        m.close()
+        time.sleep(0.8)
+        again = join(w)
+        check(again.wait(lambda: again.slots.get(9) == (ITEM_DIRT, 5), 5),
+              f"inventory after the clicks: {[(s, i) for s, i in again.slots.items() if i]}")
+        check(again.slots.get(37) is None, f"the dirt is still in 37: {again.slots.get(37)}")
+        again.close()
+    return "sees mobs and players with their 1.21.1 types, is seen moving, and its survival clicks are saved"
+
+
+@proof("1.21.1 : titres, scores, panneaux, boss et monture")
+def extras():
+    with Arena(size=24, at=(8, 8)) as w:
+        a = w.a
+        a.setblock(13, Y, 6, 54, 2)
+        time.sleep(0.3)
+        m = join(w)
+        show(m, a)
+        check(m.wait(lambda: m.block_entities.get((13, Y, 6)) == 1), f"the chest has no block entity: {m.block_entities}")
+        a.cmd("/title Bob title Salut la 1.21")
+        check(m.wait(lambda: m.got(0x65, b"Salut la 1.21")), "no title")
+        a.cmd("/scoreboard objectives add pts dummy Points")
+        a.cmd("/scoreboard objectives setdisplay sidebar pts")
+        a.cmd("/scoreboard players set Bob pts 7")
+        check(m.wait(lambda: m.got(0x5E, b"Points") and m.got(0x57, b"\x01\x03pts")
+                     and m.got(0x61, b"\x03Bob\x03pts\x07")), "no sidebar score")
+        m.command("gamemode 1")
+        m.creative(36, ITEM_SIGN); m.send(0x2F, struct.pack(">h", 0))
+        time.sleep(0.4)
+        m.place(11, Y - 1, 10)
+        check(m.wait(lambda: m.got(0x34)), "the sign editor does not open")
+        m.send(0x35, position(11, Y, 10) + b"\x01" + b"".join(string(t) for t in ("Bonjour", "la 1.8", "", "")))
+        check(m.wait(lambda: m.got(0x07, b"Bonjour")), "the sign text does not come back")
+        m.creative(36, ITEM_SWORD, 1)
+        time.sleep(0.4)
+        m.command("enchant Bob 16 5")
+        check(m.wait(lambda: m.got(0x15, b"\x09\x01\x20\x05\x01") or m.got(0x13, b"\x09\x01\x20\x05\x01")),
+              "the sword does not look enchanted")
+        a.cmd(f"/summon WitherBoss 8 {Y + 3} 16", 0.5)
+        check(m.wait(lambda: m.got(0x0A, b"Wither")), "no boss bar")
+        a.cmd("/kill @e[type=WitherBoss]", 0.5)
+        check(m.wait(lambda: any(body[16:] == b"\x01" for body in m.got(0x0A))), "the boss bar stays")
+        a.cmd("/vehicle cart", 0.5)
+        check(m.wait(lambda: TYPE_MINECART in {k for k, _ in m.ents.values()}), "no minecart")
+        cart = next(e for e, (k, _) in m.ents.items() if k == TYPE_MINECART)
+        m.send(0x16, varint(cart) + varint(0) + varint(0) + b"\0")
+        aboard = varint(cart) + varint(1) + varint(m.eid)
+        check(m.wait(lambda: m.got(0x5F, aboard)), f"not seen as riding: {m.got(0x5F)}")
+        m.send(0x25, varint(m.eid) + varint(0) + varint(0))
+        check(m.wait(lambda: m.got(0x5F, varint(cart) + varint(0))), "never gets off")
+        a.setblock(18, Y, 18, 46); a.setblock(19, Y, 18, 152)
+        check(m.wait(lambda: m.got(0x20), 9), "no explosion")
+        check(not m.closed and not m.kicked, "the 1.21 client was dropped")
+        m.close()
+    return "chest, title, score, sign written from 1.21, enchanted sword, wither bar, minecart ride and TNT all arrive"
+
+
+if __name__ == "__main__":
+    main()

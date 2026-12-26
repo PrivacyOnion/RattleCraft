@@ -1,0 +1,355 @@
+// Fours, alambics, entonnoirs et balises, regles 1.8.9, et fenetre
+// ouverte tenue a jour quand la machine ou un autre joueur la change.
+use super::*;
+
+type Slot = (i16, u8, i16, i32);
+type Key = (i32, i32, i32, i32);
+const EMPTY: Slot = (-1, 0, 0, 0);
+
+fn get(slots: &Vec<Slot>, i: usize) -> Slot { match slots.get(i) { Some(v) => *v, None => EMPTY } }
+fn take_one(slot: &mut Slot) { slot.1 = slot.1.wrapping_sub(1); if slot.1 == 0 { *slot = EMPTY; } }
+fn touch(g: &mut Shared) { g.dirty = true; g.dirty_seq = g.dirty_seq.wrapping_add(1); }
+
+// XP d'un objet sorti du four (FurnaceRecipes.getSmeltingExperience).
+pub fn smelt_xp_of(out: Slot) -> f32 {
+    for id in 1..430i16 {
+        for meta in 0..2i16 {
+            if let Some(r) = rules::gameplay::furnace_recipe_1to1(id, meta) {
+                if r.out_id == out.0 && r.out_meta == out.2 { return r.xp; }
+            }
+        }
+    }
+    0.0
+}
+// Nombre de points pour une pile sortie : partie entiere, puis tirage.
+pub fn smelt_points(xp: f32, count: i32, roll: f32) -> i32 {
+    let total = xp * count as f32;
+    let whole = total as i32;
+    if roll < total - whole as f32 { whole + 1 } else { whole }
+}
+
+// TileEntityFurnace.update : 200 ticks par objet, le combustible ne part
+// que si l'objet peut cuire.
+pub fn furnace_tick(world: &World) {
+    let mut lights: Vec<(Key, bool)> = Vec::new();
+    {
+        let mut guard = world.lock();
+        let g = &mut *guard;
+        let mut changed = false;
+        for (key, slots) in g.furnaces.iter_mut() {
+            let st = g.furnace_state.entry(*key).or_insert((0, 0, 0, 0));
+            let was = st.0 > 0;
+            if was { st.0 -= 1; }
+            let input = get(slots, 0);
+            let fuel = get(slots, 1);
+            let out = get(slots, 2);
+            let recipe = if input.0 > 0 && input.1 > 0 { rules::gameplay::furnace_recipe_1to1(input.0, input.2) } else { None };
+            let made: Slot = match recipe {
+                Some(r) if out.0 <= 0 || (out.0 == r.out_id && out.2 == r.out_meta && out.1 < stack_limit(out.0)) => (r.out_id, 1, r.out_meta, 0),
+                _ => EMPTY,
+            };
+            if st.0 == 0 && made.0 > 0 && fuel.1 > 0 {
+                let ticks = fuel_ticks(fuel.0);
+                if ticks > 0 {
+                    st.0 = ticks; st.2 = ticks; changed = true;
+                    if let Some(f) = slots.get_mut(1) {
+                        if fuel.0 == 327 { *f = (325, 1, 0, 0); } else { take_one(f); }
+                    }
+                }
+            }
+            if st.0 > 0 && made.0 > 0 {
+                st.1 += 1; changed = true;
+                if st.1 >= 200 {
+                    st.1 = 0;
+                    if let Some(i) = slots.get_mut(0) { take_one(i); }
+                    if let Some(o) = slots.get_mut(2) { *o = (made.0, if out.0 > 0 { out.1 + 1 } else { 1 }, made.2, 0); }
+                    // Une eponge mouillee remplit le seau vide du combustible.
+                    if input.0 == 19 && input.2 == 1 {
+                        if let Some(f) = slots.get_mut(1) { if f.0 == 325 { *f = (326, 1, 0, 0); } }
+                    }
+                }
+            } else if st.0 > 0 { st.1 = 0; } else if st.1 > 0 { st.1 = (st.1 - 2).max(0); changed = true; }
+            if was != (st.0 > 0) { lights.push((*key, st.0 > 0)); changed = true; }
+        }
+        if changed { touch(g); }
+    }
+    for (k, lit) in lights.iter() {
+        let cur = block_at_dim(world, k.3, k.0, k.1, k.2);
+        let want = if *lit { 62u16 } else { 61 };
+        if (cur >> 4 == 61 || cur >> 4 == 62) && cur >> 4 != want {
+            set_block_dim(world, k.3, k.0, k.1, k.2, want << 4 | (cur & 15));
+        }
+    }
+}
+
+// TileEntityBrewingStand.update : 400 ticks, annule si l'ingredient change.
+pub fn brewing_tick(world: &World) {
+    let mut done: Vec<Key> = Vec::new();
+    let mut shapes: Vec<(Key, u16)> = Vec::new();
+    {
+        let mut guard = world.lock();
+        let g = &mut *guard;
+        let mut changed = false;
+        for (key, slots) in g.brewing.iter_mut() {
+            let ing = get(slots, 3);
+            let timer = g.brew_timer.entry(*key).or_insert(0);
+            let mut next = [-1i16; 3];
+            if ing.0 > 0 && ing.1 > 0 {
+                for (i, n) in next.iter_mut().enumerate() {
+                    let b = get(slots, i);
+                    if b.0 == 373 {
+                        if let Some(d) = rules::gameplay::brew_step_1to1(b.2, ing.0, ing.2) { if d != b.2 { *n = d; } }
+                    }
+                }
+            }
+            if next.iter().all(|n| *n < 0) { *timer = 0; continue; }
+            *timer += 1; changed = true;
+            if *timer <= 400 { continue; }
+            *timer = 0;
+            for (i, n) in next.iter().enumerate() {
+                if *n >= 0 { if let Some(s) = slots.get_mut(i) { *s = (373, 1, *n, 0); } }
+            }
+            if let Some(s) = slots.get_mut(3) { take_one(s); }
+            done.push(*key);
+        }
+        // Les bouteilles posees se voient sur le bloc (meta 1, 2, 4).
+        for (key, slots) in g.brewing.iter() {
+            let mut bits = 0u16;
+            for i in 0..3usize { if get(slots, i).0 > 0 { bits |= 1 << i; } }
+            shapes.push((*key, bits));
+        }
+        if changed { touch(g); }
+    }
+    for (k, bits) in shapes.iter() {
+        let cur = block_at_dim(world, k.3, k.0, k.1, k.2);
+        if cur >> 4 == 117 && cur & 7 != *bits { set_block_dim(world, k.3, k.0, k.1, k.2, 117 << 4 | *bits); }
+    }
+    for k in done.iter() {
+        broadcast_dim(world, k.3, -1, 0x29, &sound_payload("random.fizz", k.0 as f64 + 0.5, k.1 as f64 + 0.5, k.2 as f64 + 0.5, 0.6, 100));
+    }
+}
+
+fn is_store(id: u16) -> bool { matches!(id, 54 | 146 | 154 | 23 | 158) }
+fn size_of(id: u16) -> usize { match id { 154 => 5, 23 | 158 => 9, _ => 27 } }
+
+// Ranger un objet dans la machine d'en face ; false si elle refuse.
+fn push_into(g: &mut Shared, dim: i32, at: (i32, i32, i32), id: u16, down: bool, item: Slot) -> bool {
+    let key = (at.0, at.1, at.2, dim);
+    let mut place = |slots: &mut Vec<Slot>, range: std::ops::Range<usize>, lim: u8| -> bool {
+        let limit = stack_limit(item.0).min(lim);
+        for i in range.clone() {
+            if let Some(s) = slots.get_mut(i) { if s.0 > 0 && tags::same(*s, item) && s.1 < limit { s.1 += 1; return true; } }
+        }
+        for i in range { if let Some(s) = slots.get_mut(i) { if s.0 <= 0 { *s = item; return true; } } }
+        false
+    };
+    match id {
+        61 | 62 => {
+            let slots = g.furnaces.entry(key).or_insert_with(|| vec![EMPTY; 3]);
+            if down { place(slots, 0..1, 64) }
+            else if fuel_ticks(item.0) > 0 || item.0 == 325 { place(slots, 1..2, if item.0 == 325 { 1 } else { 64 }) }
+            else { false }
+        }
+        117 => {
+            let slots = g.brewing.entry(key).or_insert_with(|| vec![EMPTY; 4]);
+            if down { if item.0 == 373 || item.0 == 374 { false } else { place(slots, 3..4, 64) } }
+            else if item.0 == 373 || item.0 == 374 {
+                (0..3usize).any(|i| match slots.get_mut(i) { Some(s) if s.0 <= 0 => { *s = item; true } _ => false })
+            } else { false }
+        }
+        _ if is_store(id) => {
+            let n = size_of(id);
+            let slots = g.chests.entry(key).or_insert_with(|| vec![EMPTY; n]);
+            if slots.len() < n { slots.resize(n, EMPTY); }
+            place(slots, 0..n, 64)
+        }
+        _ => false,
+    }
+}
+// Dropper, et distributeur pour les objets sans usage : la pile garde sa
+// durabilite et ses enchantements. Le dropper remplit le conteneur vise.
+pub fn eject(world: &World, dim: i32, at: (i32, i32, i32), slot: usize, face: u8) {
+    let d: (i32, i32, i32) = match face { 0 => (0, -1, 0), 1 => (0, 1, 0), 2 => (0, 0, -1), 3 => (0, 0, 1), 4 => (-1, 0, 0), _ => (1, 0, 0) };
+    let to = (at.0 + d.0, at.1 + d.1, at.2 + d.2);
+    let id = block_at_dim(world, dim, at.0, at.1, at.2) >> 4;
+    let to_id = block_at_dim(world, dim, to.0, to.1, to.2) >> 4;
+    let item = {
+        let mut g = world.lock();
+        let key = (at.0, at.1, at.2, dim);
+        let item = match g.chests.get(&key) { Some(s) => get(s, slot), None => EMPTY };
+        if item.0 <= 0 || item.1 == 0 { return; }
+        let container = is_store(to_id) || matches!(to_id, 61 | 62 | 117);
+        if id == 158 && container {
+            // Plein : l'objet reste dans le dropper.
+            if push_into(&mut g, dim, to, to_id, d.1 == -1, (item.0, 1, item.2, item.3)) {
+                if let Some(s) = g.chests.get_mut(&key) { if let Some(s) = s.get_mut(slot) { take_one(s); } }
+                touch(&mut g);
+            }
+            return;
+        }
+        if let Some(s) = g.chests.get_mut(&key) { if let Some(s) = s.get_mut(slot) { take_one(s); } }
+        touch(&mut g);
+        item
+    };
+    spawn_drop_stack(world, item.0, item.2, 1, item.3,
+        to.0 as f64 + 0.5, to.1 as f64 + 0.3, to.2 as f64 + 0.5, dim, 10,
+        d.0 as f64 * 0.15, 0.2 + d.1 as f64 * 0.2, d.2 as f64 * 0.15);
+}
+
+// Un hopper vise par un coffre double prend aussi l'autre moitie.
+fn halves(world: &World, dim: i32, p: (i32, i32, i32), id: u16) -> Vec<(i32, i32, i32)> {
+    let mut v = vec![p];
+    if id == 54 || id == 146 {
+        for d in [(1, 0), (-1, 0), (0, 1), (0, -1)].iter() {
+            if block_at_dim(world, dim, p.0 + d.0, p.1, p.2 + d.1) >> 4 == id { v.push((p.0 + d.0, p.1, p.2 + d.1)); break; }
+        }
+    }
+    v.sort();
+    v
+}
+
+pub fn hopper_tick(world: &World) {
+    let mut hoppers: Vec<(i32, i32, i32, i32, u16)> = Vec::new();
+    {
+        let g = world.lock();
+        for dim in [0, -1, 1].iter() {
+            for (_ck, bucket) in edits_ref(&g, *dim).chunks.iter() {
+                for (pos, state) in bucket.iter() { if state >> 4 == 154 { hoppers.push((pos.0, pos.1, pos.2, *dim, *state)); } }
+            }
+        }
+    }
+    for (x, y, z, dim, state) in hoppers.iter() {
+        if state & 8 != 0 { continue; } // alimente par la redstone : verrouille
+        let d = match state & 7 { 2 => (0, 0, -1), 3 => (0, 0, 1), 4 => (-1, 0, 0), 5 => (1, 0, 0), _ => (0, -1, 0) };
+        let to = (x + d.0, y + d.1, z + d.2);
+        let up = (*x, y + 1, *z);
+        let to_id = block_at_dim(world, *dim, to.0, to.1, to.2) >> 4;
+        let up_id = block_at_dim(world, *dim, up.0, up.1, up.2) >> 4;
+        let outs = halves(world, *dim, to, to_id);
+        let ins = halves(world, *dim, up, up_id);
+        let mut g = world.lock();
+        let me = (*x, *y, *z, *dim);
+        let mut moved = false;
+        // 1. pousser un objet
+        for i in 0..5usize {
+            let item = match g.chests.get(&me) { Some(s) => get(s, i), None => EMPTY };
+            if item.0 <= 0 || item.1 == 0 { continue; }
+            if outs.iter().any(|p| push_into(&mut g, *dim, *p, to_id, d.1 == -1, (item.0, 1, item.2, item.3))) {
+                if let Some(s) = g.chests.get_mut(&me) { if let Some(s) = s.get_mut(i) { take_one(s); } }
+                moved = true;
+                break;
+            }
+        }
+        // 2. prendre un objet au-dessus
+        let mut sources: Vec<(usize, Slot)> = Vec::new();
+        for (h, p) in ins.iter().enumerate() {
+            let key = (p.0, p.1, p.2, *dim);
+            let (slots, range): (Option<&Vec<Slot>>, Vec<usize>) = match up_id {
+                61 | 62 => (g.furnaces.get(&key), vec![2, 1]),
+                117 => (g.brewing.get(&key), vec![0, 1, 2]),
+                _ if is_store(up_id) => (g.chests.get(&key), (0..size_of(up_id)).collect()),
+                _ => (None, Vec::new()),
+            };
+            if let Some(slots) = slots {
+                for i in range.iter() {
+                    let s = get(slots, *i);
+                    // Du combustible, seul le seau vide ressort.
+                    if s.0 > 0 && s.1 > 0 && !((up_id == 61 || up_id == 62) && *i == 1 && s.0 != 325) { sources.push((h * 100 + i, s)); }
+                }
+            }
+        }
+        for (at, item) in sources.iter() {
+            if push_into(&mut g, *dim, (*x, *y, *z), 154, true, (item.0, 1, item.2, item.3)) {
+                if let Some(p) = ins.get(at / 100) {
+                    let key = (p.0, p.1, p.2, *dim);
+                    let map = match up_id { 61 | 62 => &mut g.furnaces, 117 => &mut g.brewing, _ => &mut g.chests };
+                    if let Some(s) = map.get_mut(&key) { if let Some(s) = s.get_mut(at % 100) { take_one(s); } }
+                }
+                moved = true;
+                break;
+            }
+        }
+        if moved { touch(&mut g); }
+        // Vanilla pousse et aspire dans le meme cycle.
+        if sources.is_empty() { drop(g); v19_hopper_suck(world, *x, *y, *z, *dim); }
+    }
+}
+
+// Balise : 80 ticks, effets a tous les joueurs dans la zone.
+pub fn beacon_level(world: &World, dim: i32, x: i32, y: i32, z: i32) -> i32 {
+    for sy in (y + 1)..256 {
+        let id = block_at_dim(world, dim, x, sy, z) >> 4;
+        if !(id == 0 || id == 20 || id == 95 || id == 102 || id == 160 || !is_solid_id(id)) { return 0; }
+    }
+    v18_beacon_level(world, dim, x, y, z)
+}
+pub fn beacon_tick(world: &World, counter: u64) {
+    if counter % 80 != 0 { return; }
+    let all: Vec<(Key, (i32, i32))> = { let g = world.lock(); g.beacons.iter().map(|(k, v)| (*k, *v)).collect() };
+    for (k, eff) in all.iter() {
+        if block_at_dim(world, k.3, k.0, k.1, k.2) >> 4 != 138 { let mut g = world.lock(); g.beacons.remove(k); touch(&mut g); continue; }
+        let level = beacon_level(world, k.3, k.0, k.1, k.2);
+        if level == 0 || eff.0 <= 0 { continue; }
+        let r = (level * 10 + 10) as f64;
+        let near: Vec<i32> = {
+            let g = world.lock();
+            g.players.iter().filter(|p| p.dim == k.3 && p.x >= k.0 as f64 - r && p.x <= k.0 as f64 + 1.0 + r
+                && p.z >= k.2 as f64 - r && p.z <= k.2 as f64 + 1.0 + r && p.y >= k.1 as f64 - r).map(|p| p.eid).collect()
+        };
+        let ticks = (9 + level * 2) * 20;
+        let amp = if level >= 4 && eff.1 == eff.0 { 1u8 } else { 0 };
+        for eid in near.iter() {
+            v19_apply_effect_world(world, *eid, eff.0 as u8, amp, ticks);
+            if level >= 4 && eff.1 > 0 && eff.1 != eff.0 { v19_apply_effect_world(world, *eid, eff.1 as u8, 0, ticks); }
+        }
+    }
+}
+
+// Ce que le client voit de la fenetre ouverte.
+#[derive(Drop)]
+pub struct Watch { at: (i32, i32, i32, i32, i32), slots: Vec<Slot>, props: Vec<i32> }
+pub fn watch() -> Watch { Watch { at: (0, 0, 0, 0, 0), slots: Vec::new(), props: Vec::new() } }
+
+pub fn sync_window(world: &World, tx: &Arc<Mutex<TcpStream>>, w: &mut Watch, kind: i32, a: (i32, i32, i32), b: (i32, i32, i32), dim: i32) {
+    if !matches!(kind, 1 | 2 | 5 | 9 | 11 | 12 | 13) { w.at.0 = 0; return; }
+    let key = (a.0, a.1, a.2, dim);
+    let level = if kind == 9 { beacon_level(world, dim, a.0, a.1, a.2) } else { 0 };
+    let (slots, props): (Vec<Slot>, Vec<i32>) = {
+        let g = world.lock();
+        let chest = |k: &Key| -> Vec<Slot> { match g.chests.get(k) { Some(v) => v.clone(), None => Vec::new() } };
+        match kind {
+            2 => {
+                let st = match g.furnace_state.get(&key) { Some(v) => *v, None => (0, 0, 0, 0) };
+                (match g.furnaces.get(&key) { Some(v) => v.clone(), None => Vec::new() }, vec![st.0, st.2, st.1, 200])
+            }
+            5 => {
+                let t = match g.brew_timer.get(&key) { Some(v) => *v, None => 0 };
+                (match g.brewing.get(&key) { Some(v) => v.clone(), None => Vec::new() }, vec![if t > 0 { 401 - t } else { 0 }])
+            }
+            9 => {
+                let e = match g.beacons.get(&key) { Some(v) => *v, None => (0, 0) };
+                (Vec::new(), vec![level, e.0, e.1])
+            }
+            11 => {
+                let mut s = chest(&key);
+                s.resize(27, EMPTY);
+                s.extend_from_slice(&chest(&(b.0, b.1, b.2, dim)));
+                (s, Vec::new())
+            }
+            _ => (chest(&key), Vec::new()),
+        }
+    };
+    let at = (kind, a.0, a.1, a.2, dim);
+    let fresh = w.at != at;
+    let id = kind as u8;
+    for (i, s) in slots.iter().enumerate() {
+        if !fresh && get(&w.slots, i) != *s {
+            let (plain, nbt) = tags::unpack(*s);
+            let _ = send_packet(tx, true, 0x2F, &set_slot_payload_nbt(id, i as i16, plain, &nbt));
+        }
+    }
+    for (i, v) in props.iter().enumerate() {
+        if fresh || w.props.get(i) != Some(v) { send_window_property(tx, id, i as i16, *v as i16); }
+    }
+    *w = Watch { at, slots, props };
+}

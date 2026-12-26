@@ -21,13 +21,13 @@ def main():
     bx, by, bz = int(px) + 3, int(py), int(pz) + 3
     a.send_chat("/op AliceV17"); a.send_chat("/gamemode 1"); time.sleep(0.4)
 
-    # Q: jeter 1 item puis la pile
+    # Q (statut 4) : 1 item ; Ctrl+Q (statut 3) : la pile
     t.creative_set(a, 36, 264, 5)
     a.conn.send_packet(0x09, struct.pack(">h", 0)); time.sleep(0.2)
-    mark = a.snapshot(); dig(a, 3); time.sleep(0.6)
+    mark = a.snapshot(); dig(a, 4); time.sleep(0.6)
     drops = [p for pid, p in a.events_since(mark) if pid == 0x0E]
     t.step("Q jette 1 item (drop objet)", len(drops) >= 1, f"{len(drops)}")
-    mark = a.snapshot(); dig(a, 4); time.sleep(0.6)
+    mark = a.snapshot(); dig(a, 3); time.sleep(0.6)
     # Vanilla drops one entity that carries the whole stack: metadata index 10, slot 264 x4.
     stack = b"\xaa" + struct.pack(">hB", 264, 4)
     metas = [p for pid, p in a.events_since(mark) if pid == 0x1C]
@@ -66,22 +66,31 @@ def main():
     t.creative_set(a, 38, 346, 1); time.sleep(0.2)
     a.send_chat("/gamemode 0"); time.sleep(0.3)
     a.conn.send_packet(0x09, struct.pack(">h", 0)); time.sleep(0.2)
-    mark = a.snapshot(); use_air(a, 335); time.sleep(2.2)  # drinking takes 32 ticks
+    a.send_chat("/effect AliceV17 speed 60 0"); a.send_chat("/effect AliceV17 strength 60 0"); time.sleep(0.3)
+    mark = a.snapshot(); use_air(a, 335); a.stand(2.2)  # drinking takes 32 ticks
     removes = [p for pid, p in a.events_since(mark) if pid == 0x1E]
-    t.step("lait retire les effets (0x1E x23)", len(removes) >= 20, f"{len(removes)}")
+    t.step("lait retire les effets actifs (0x1E)", len(removes) == 2, f"{len(removes)}")
 
     # Pomme doree: effets regen/absorption 0x1D
     a.conn.send_packet(0x09, struct.pack(">h", 1))
-    time.sleep(0.2); mark = a.snapshot(); use_air(a, 322); time.sleep(2.2)
+    time.sleep(0.2); mark = a.snapshot(); use_air(a, 322); a.stand(2.2)
     effs = [p for pid, p in a.events_since(mark) if pid == 0x1D]
     t.step("pomme doree effets 0x1D", len(effs) >= 2, f"{len(effs)}")
 
     # Peche: eau a cote, lancer + relever -> drop ou xp
-    a.send_chat(f"/setblock {bx+3} {by-1} {bz} 9")
+    # A real pond on a stone bed: the bobber must land in water whatever the
+    # terrain around spawn looks like.
+    a.send_chat(f"/fill {bx} {by-2} {bz-2} {bx+6} {by-2} {bz+14} 1"); time.sleep(0.3)
+    a.send_chat(f"/fill {bx} {by} {bz-2} {bx+6} {by+4} {bz+14} 0"); time.sleep(0.3)
+    a.send_chat(f"/fill {bx} {by-1} {bz-2} {bx+6} {by-1} {bz+14} 9"); time.sleep(0.3)
     a.send_chat(f"/tp {bx+3} {by+1} {bz}"); time.sleep(0.5)
     a.send_position(bx + 3.5, by + 1.0, bz + 0.5); time.sleep(0.3)
     a.conn.send_packet(0x09, struct.pack(">h", 2)); time.sleep(0.2)
-    use_air(a, 346); time.sleep(0.4)
+    cast = a.snapshot(); use_air(a, 346)
+    # Vanilla : on ferre quand le flotteur plonge (eclaboussure), pas avant.
+    deadline = time.monotonic() + 50
+    while time.monotonic() < deadline and not any(pid == 0x29 and b"random.splash" in p for pid, p in a.events_since(cast)):
+        time.sleep(0.2)
     mark = a.snapshot(); use_air(a, 346); time.sleep(0.8)
     got = [p for pid, p in a.events_since(mark) if pid in (0x0E, 0x1F)]
     t.step("peche relever: loot/xp", len(got) >= 1, f"{len(got)}")

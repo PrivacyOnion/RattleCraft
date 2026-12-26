@@ -254,7 +254,7 @@ def main():
     t.creative_set(a, 36, 264, 5)
     a.conn.send_packet(0x09, struct.pack(">h", 0)); time.sleep(0.2)
     mark = a.snapshot()
-    dig(a, 3)                                  # Q : 1 diamant
+    dig(a, 4)                                  # Q : 1 diamant
     time.sleep(0.4)
     items = spawns(a, mark, kind=2)
     t.step("Q: spawn item type2 avec velocite non nulle",
@@ -287,7 +287,7 @@ def main():
     t.creative_set(a, 36, 388, 4)              # emeraudes
     a.conn.send_packet(0x09, struct.pack(">h", 0)); time.sleep(0.2)
     mark = a.snapshot()
-    dig(a, 4)                                  # Ctrl+Q : la pile
+    dig(a, 3)                                  # Ctrl+Q : la pile
     time.sleep(2.0)
     counts = [slot[1] for _, slot in item_metas(a, mark, item=388)]
     t.step("pile/fusion: une entite count=4 (metadata)",
