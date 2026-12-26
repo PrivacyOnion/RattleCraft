@@ -196,6 +196,7 @@ class Player(base.MCClient):
             e, p = dec_varint(b, 0); d = struct.unpack_from(">iii", b, p)
             if e in E:
                 for k, v in zip("xyz", d): E[e][k] = v / 32
+                E[e]["tps"] = E[e].get("tps", 0) + 1         # teleports received
         elif pid == 0x1A: self.statuses.append(struct.unpack_from(">ib", b, 0))
         elif pid == 0x1B:
             a, v, leash = struct.unpack_from(">iib", b, 0); self.attached[(a, leash)] = v

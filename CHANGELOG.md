@@ -27,6 +27,9 @@ called AURA-Rattle, are in [docs/history](docs/history/CHANGELOG-aura-v2-v26.md)
 - **Faster join and exploration.** A player is placed as soon as the 9 chunks around them are sent
   (10 joining at once: 800 ms to 150 ms here). Chunks are generated about three times faster, with the
   same world block for block.
+- **A lighter tick with many players.** Mob positions go only to players close enough to see them, in one
+  write per player, and a mob that has not moved is repeated once a second. Random block ticks read their
+  neighbourhood under one lock. Growth, decay and light give the same results as before.
 - `/give` takes the data value, as in vanilla: `/give <player> <item> <count> <data>`.
 - Fix: the operator status packet now has the 1.8.9 layout.
 - Fix: a villager flees the nearest zombie, not the first one of the world, and ignores zombies more than
