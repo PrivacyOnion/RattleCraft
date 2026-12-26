@@ -24,6 +24,9 @@ called AURA-Rattle, are in [docs/history](docs/history/CHANGELOG-aura-v2-v26.md)
   and names.
 - 1.21.1 players can enchant at the table, rename on the anvil, set a beacon, trade with villagers, write and
   read books, see maps and tell potions apart.
+- **Faster join and exploration.** A player is placed as soon as the 9 chunks around them are sent
+  (10 joining at once: 800 ms to 150 ms here). Chunks are generated about three times faster, with the
+  same world block for block.
 - `/give` takes the data value, as in vanilla: `/give <player> <item> <count> <data>`.
 - Fix: the operator status packet now has the 1.8.9 layout.
 - Mobs that are not chasing no longer walk off drops of more than 3 blocks.
