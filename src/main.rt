@@ -20,6 +20,7 @@ mod bridge;
 mod blocks;
 mod craft;
 mod machines;
+mod modern;
 mod survival;
 mod tags;
 
@@ -2434,8 +2435,22 @@ fn unload_payload(cx: i32, cz: i32) -> Vec<u8> {
 // ---------- Envoi / reception de paquets (compression apres login) ----------
 const COMPRESSION_THRESHOLD: usize = 256;
 
+// Un client 1.21.1 recoit la traduction du paquet (src/modern.rt).
 #[unconfined]
 fn send_packet(tx: &Arc<Mutex<TcpStream>>, compressed: bool, id: u32, payload: &[u8]) -> bool {
+    if let Some(frames) = modern::outgoing(tx, id, payload) {
+        for (i, p) in frames.iter() {
+            if !send_frame(tx, compressed, *i, p) {
+                return false;
+            }
+        }
+        return true;
+    }
+    send_frame(tx, compressed, id, payload)
+}
+
+#[unconfined]
+fn send_frame(tx: &Arc<Mutex<TcpStream>>, compressed: bool, id: u32, payload: &[u8]) -> bool {
     let mut body = Vec::new();
     write_varint(&mut body, id);
     body.extend_from_slice(payload);
@@ -10830,10 +10845,10 @@ fn admin_disconnect_payload(reason: &str) -> Vec<u8> {
     p
 }
 
-// 0x1A Entity Status : eid varint, statut 24+niveau op (24..28).
+// 0x1A Entity Status : eid int, statut 24+niveau op (24..28).
 fn admin_op_status_payload(eid: i32, level: i32) -> Vec<u8> {
-    let mut p = Vec::new();
-    write_varint(&mut p, eid as u32);
+    // 1.8 : Entity Status porte l'eid en Int, pas en VarInt.
+    let mut p = eid.to_be_bytes().to_vec();
     p.push((24 + level.clamp(0, 4)) as u8);
     p
 }
@@ -23492,6 +23507,44 @@ fn v23_return_items(world: &World,
         }
     }
 }
+// Fin du login 1.21.1 puis phase de configuration (registres, etiquettes).
+fn modern_login(stream: &mut TcpStream, tx: &Arc<Mutex<TcpStream>>, uuid: &str, name: &str) -> bool {
+    let digits: Vec<u8> = uuid.bytes().filter(|c| *c != b'-').collect();
+    let raw: Vec<u8> = digits.chunks(2)
+        .map(|p| u8::from_str_radix(std::str::from_utf8(p).unwrap_or("0"), 16).unwrap_or(0))
+        .collect();
+    if !send_frame(tx, true, 0x02, &modern::login_success(&raw, name)) {
+        return false;
+    }
+    // Attendre l'accuse (login 0x03), puis la fin de configuration (0x03) ;
+    // le reste (reglages, marque du client...) est ignore.
+    let wait = |stream: &mut TcpStream| -> bool {
+        for _ in 0..64 {
+            let (status, body) = read_packet(stream, true);
+            if status != 0 {
+                return false;
+            }
+            if body.first() == Some(&0x03) {
+                return true;
+            }
+        }
+        false
+    };
+    if !wait(stream) {
+        return false;
+    }
+    for (id, payload) in modern::configuration() {
+        if !send_frame(tx, true, id, &payload) {
+            return false;
+        }
+    }
+    if !wait(stream) {
+        return false;
+    }
+    modern::register(tx);
+    true
+}
+
 fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
     let peer = match stream.peer_addr() {
         Ok(a) => format!("{}", a),
@@ -23507,6 +23560,7 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
         Ok(s) => Arc::new(Mutex::new(s)),
         Err(_) => return,
     };
+    modern::forget(&tx);
 
     // Handshake
     let (status, body) = read_packet(&mut stream, false);
@@ -23557,9 +23611,10 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                 } else {
                     format!(",\"favicon\":\"data:image/png;base64,{}\"", favicon)
                 };
+                let (version, number) = if protocol == modern::PROTOCOL { ("1.21.1", protocol) } else { ("1.8.9", 47) };
                 let json = format!(
-                    "{{\"version\":{{\"name\":\"1.8.9\",\"protocol\":47}},\"players\":{{\"max\":{},\"online\":{}}},\"description\":{{\"text\":\"{}\"}}{}}}",
-                    max_players, online, json_escape(&motd), favicon_json
+                    "{{\"version\":{{\"name\":\"{}\",\"protocol\":{}}},\"players\":{{\"max\":{},\"online\":{}}},\"description\":{{\"text\":\"{}\"}}{}}}",
+                    version, number, max_players, online, json_escape(&motd), favicon_json
                 );
                 let mut payload = Vec::new();
                 write_string(&mut payload, &json);
@@ -23585,7 +23640,8 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
     if next_state != 2 {
         return;
     }
-    if v20_handshake_decision(protocol, next_state) == 2 || v20_handshake_decision(protocol, next_state) == 3 {
+    let modern_client = protocol == modern::PROTOCOL;
+    if !modern_client && (v20_handshake_decision(protocol, next_state) == 2 || v20_handshake_decision(protocol, next_state) == 3) {
         let payload = v20_login_disconnect_payload(&v20_outdated_reason(protocol));
         let _ = send_packet(&tx, false, 0, &payload);
         return;
@@ -23647,7 +23703,11 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
         }
     }
     // Login Success
-    {
+    if modern_client {
+        if !modern_login(&mut stream, &tx, &uuid, &name) {
+            return;
+        }
+    } else {
         let mut payload = Vec::new();
         write_string(&mut payload, &uuid);
         write_string(&mut payload, &name);
@@ -23969,7 +24029,28 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
     let mut win_watch = machines::watch();
     let mut anvil_name: String = String::new();
     loop {
-        let (status, body) = read_packet(&mut stream, true);
+        let (status, mut body) = read_packet(&mut stream, true);
+        if modern_client && status == 0 {
+            let (old, replies) = modern::incoming(&tx, &body);
+            for (i, p) in replies.iter() {
+                let _ = send_frame(&tx, true, *i, p);
+            }
+            // Rien d'equivalent en 1.8 : un paquet "au sol" sans effet.
+            body = old.unwrap_or_else(|| vec![0x03, if on_ground { 1 } else { 0 }]);
+        }
+        // Le client 1.21.1 attend un keep alive regulier meme quand il parle.
+        if modern_client && status == 0 && (v20_now_ms().max(0) as u64).saturating_sub(keepalive_sent_ms) > 10000 {
+            keepalive_id = keepalive_id.wrapping_add(1);
+            keepalive_sent_ms = v20_now_ms().max(0) as u64;
+            ka_tracker.last_sent_id = keepalive_id;
+            ka_tracker.sent_at_ms = keepalive_sent_ms;
+            ka_tracker.waiting_reply = true;
+            let mut payload = Vec::new();
+            write_varint(&mut payload, keepalive_id);
+            if !send_packet(&tx, true, 0x00, &payload) {
+                break;
+            }
+        }
         if status == 1 {
             silent_timeouts = silent_timeouts.wrapping_add(1);
             if silent_timeouts > 6 {
@@ -32354,7 +32435,7 @@ fn v20_outdated_reason(protocol: u32) -> String {
             v20_protocol_name(protocol), protocol)
     } else {
         format!(
-            "Serveur en 1.8.9 (protocole 47) : ton client {} (protocole {}) n'est pas encore supporte",
+            "Serveur 1.8.9 et 1.21.1 : ton client {} (protocole {}) n'est pas encore supporte",
             v20_protocol_name(protocol), protocol)
     }
 }

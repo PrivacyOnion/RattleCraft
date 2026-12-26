@@ -15,6 +15,13 @@ called AURA-Rattle, are in [docs/history](docs/history/CHANGELOG-aura-v2-v26.md)
   Lines then earn their place back with a proof that plays the game: `tests/test_proof_*.py`.
 - **No operators on a new server.** Use `--op NAME`, `ops.txt` or the console (RC-30).
 
+### Added
+
+- **Minecraft 1.21.1 clients can join** (protocol 767), next to 1.8.9 ones: world, blocks, chat, entities,
+  chests, furnaces and inventory. A first version, tested with a protocol client and mineflayer, not yet with
+  the official game.
+- Fix: the operator status packet now has the 1.8.9 layout.
+
 ### Closer to vanilla
 
 - **The terrain follows the biomes** (hills, oceans, swamps, rivers), large-biome worlds work,

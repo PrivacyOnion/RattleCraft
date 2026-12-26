@@ -398,6 +398,12 @@ SUITES: Tuple[SuiteSpec, ...] = (
         notes="proofs for snowfall, skins, anti-cheat, ambient sounds and load (excluded by --fast)",
     ),
     SuiteSpec(
+        name="test_proof_modern.py",
+        file="test_proof_modern.py",
+        kind="self_managed",
+        notes="proofs for 1.21.1 clients (excluded by --fast)",
+    ),
+    SuiteSpec(
         name="test_v26_live_world.py",
         file="test_v26_live_world.py",
         kind="self_managed",

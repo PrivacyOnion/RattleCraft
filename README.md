@@ -34,7 +34,7 @@ The target is simple to state and hard to reach: **behave exactly like vanilla 1
 
 | Measure | Value |
 |:--|:--|
-| **Vanilla scoreboard** | 321 of 329 features proven by a live test, 1 still need a real proof |
+| **Vanilla scoreboard** | 321 of 329 features proven by a live test, 2 still need a real proof |
 | **Memory at boot** | about 2 MB |
 | **Status ping, median** | 0.024 ms on loopback |
 | **Login with 25 chunks** | 9.4 ms warm, 1.6 s cold |

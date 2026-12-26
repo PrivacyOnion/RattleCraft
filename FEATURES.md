@@ -236,7 +236,7 @@
 > login+25 chunks froid **1 615,0 ms** / chaud **9,4 ms**, stress 50 statut **17,4 ms** (0 erreur).
 > **Score strict honnête après audit RC-11 (dénominateur exact 329, zéro faux vert) : 177 ✅, 145 🟡, 7 ❌ / 329 = 75.8 %**
 > (avant RC-11 : 294 ✅, 28 🟡, 7 ❌ = 93.6 % ; périmètre 1.8.9 offline : **77.5 % sur 322** ; audit complet : `docs/audit-rc11-294-greens.md`, 59 A / 118 B / 117 C rétrogradés en 🟡 ; 5/5 plugins hors dénominateur 329, audités en annexe).
-> **v27 en cours : 321 ✅, 1 🟡, 7 ❌ / 329 = 97.7 %** (preuves en jeu : `tests/test_proof_*.py`).
+> **v27 en cours : 321 ✅, 2 🟡, 6 ❌ / 329 = 97.9 %** (preuves en jeu : `tests/test_proof_*.py`).
 > Les 28 🟡 restants sont ceux dont la preuve live a échoué (ex. structures éloignées, TNT mèche 80t, randomTick/neige, spawner).
 > Les 7 ❌ (4 hors 1.8.9 + 3 bloqués sans TLS natif malgré `auth-proxy=` loopback prêt) restent documentés ligne par ligne.
 
@@ -367,9 +367,9 @@ redstone, connexions, liste Tab, chunks) sans régression fonctionnelle.
 | Multijoueur, chat et permissions | 16 | 0 | 1 | 17 | 94.1 % |
 | Sons et particules | 8 | 0 | 0 | 8 | 100.0 % |
 | Sauvegarde et persistance | 10 | 0 | 0 | 10 | 100.0 % |
-| Protocole, authentification et compression | 11 | 0 | 3 | 14 | 78.6 % |
-| **Total (sur 329 lignes vanilla)** | **321** | **1** | **7** | **329** | **97.7 %** |
-| **Périmètre 1.8.9 offline (hors 4×1.9+ et 3×auth/TLS/capes)** | **321** | **1** | **0** | **322** | **99.8 %** |
+| Protocole, authentification et compression | 11 | 1 | 2 | 14 | 82.1 % |
+| **Total (sur 329 lignes vanilla)** | **321** | **2** | **6** | **329** | **97.9 %** |
+| **Périmètre 1.8.9 offline (hors 4×1.9+ et 3×auth/TLS/capes)** | **321** | **2** | **0** | **323** | **99.7 %** |
 <!-- RECAP_END -->
 
 ---
@@ -829,7 +829,7 @@ redstone, connexions, liste Tab, chunks) sans régression fonctionnelle.
 | UUID offline | 🟡 | 🟡 | 🟡 | UUID déterministe par pseudo (hash FNV maison, version 3 affichée) ; pas l’algorithme vanilla MD5 « OfflinePlayer: » | UUID FNV maison ; pas l'algorithme vanilla MD5 « OfflinePlayer: » | Inchangé en v4 | 🟡 | Inchangé en v5 | 🟡 | Inchange v15 | ✅ | v24: RFC1321 MD5 'OfflinePlayer:<nom>' v3/RFC4122 exact, verifie bit-a-bit vs hashlib.md5 | ✅ | v25: vert maintenu (verifie live) | ✅ | v26: vert maintenu (verifie live, non regresse) |
 | Chiffrement RSA/AES de la connexion | ❌ | ❌ | ❌ | Absent / hors périmètre offline 1.8.9 | Aucun chiffrement | Inchangé en v4 | ❌ | Inchangé en v5 | ❌ | v15 audit: absent ou non branche, pas de promotion | ❌ | desactive volontairement sans TLS (offline-mode 1.8.9 uniquement) | ❌ | v25: volontairement desactive sans TLS natif (offline-mode 1.8.9 securise); crypto hors-fil existante non branchee | ❌ | v26: bloque sans TLS natif Rattle std (sidecar auth-proxy= loopback optionnel OFF par defaut pret) |
 | Resource pack serveur | ❌ | ❌ | ❌ | Absent / hors périmètre offline 1.8.9 | Aucun resource pack | Inchangé en v4 | ❌ | Inchangé en v5 | 🟡 | v18: properties resource-pack[-sha1], paquet 0x48 au login; reponse client non geree | 🟡 | v24: moteur 1:1 en v24_*.rt (307 unit PASS) ou existant live; ecart residuel non promu sans test live 1:1 | 🟡 | v25: 0x48 envoye au login + 0x19 Resource Pack Status parse live (entities_full 20/20, v18 config) | ✅ | v26: prouve live (entities): got_0x48=True |
-| Protocoles modernes (1.9 → 1.21+) | ❌ | ❌ | ❌ | Absent / hors périmètre offline 1.8.9 | 1.8.9 uniquement | Inchangé en v4 | ❌ | Inchangé en v5 | ❌ | v15 audit: absent ou non branche, pas de promotion | ❌ | hors perimetre (client 1.8.9 protocole 47 uniquement, rejet propre hors 47) | ❌ | v25: hors perimetre (client 1.8.9 protocole 47 uniquement; rejet propre hors 47) | ❌ | v26: hors perimetre vanilla 1.8.9 (protocole 47) |
+| Protocoles modernes (1.9 → 1.21+) | ❌ | ❌ | ❌ | Absent / hors périmètre offline 1.8.9 | 1.8.9 uniquement | Inchangé en v4 | ❌ | Inchangé en v5 | ❌ | v15 audit: absent ou non branche, pas de promotion | ❌ | hors perimetre (client 1.8.9 protocole 47 uniquement, rejet propre hors 47) | ❌ | v25: hors perimetre (client 1.8.9 protocole 47 uniquement; rejet propre hors 47) | 🟡 | 1.21.1 (protocole 767) : connexion, monde, blocs, chat, entités, inventaire (tests/test_proof_modern.py) ; 1.9 à 1.20 absents, artisanat moderne et plusieurs paquets non traduits |
 | Performance : tick 20 TPS, IA mobs parallèle, ECS | 🟡 | 🟡 | 🟡 | Login + 25 chunks ~101 ms, RSS ~1 Mo (mesures README) ; aucune boucle de tick 20 TPS, pas d’ECS ni d’IA parallèle | Boucle de simulation présente ; 20 TPS, IA parallèle et ECS non vérifiés/absents | Inchangé en v4 | 🟡 | Inchangé en v5 | 🟡 | Inchange v15 | 🟡 | v24: moteur 1:1 en v24_*.rt (307 unit PASS) ou existant live; ecart residuel non promu sans test live 1:1 | 🟡 | v25: logique complete en v24/v25_*.rt (525/525 unit PASS); non promu vert sans test live 1:1 exhaustif | ✅ | v27 : prouvé en jeu par `tests/test_proof_server.py` (`load`) |
 | Robustesse face aux paquets malformés | 🟡 | 🟡 | 🟡 | Anti-panic et bornes basiques (aucun unwrap/indexation) ; pas d’audit, paquet client compressé = déconnexion | Bornes, anti-panic, anti zip-bomb ; aucun audit/fuzzing | Inchangé en v4 | 🟡 | Inchangé en v5 | 🟡 | Inchange v15 | 🟡 | v24: moteur 1:1 en v24_*.rt (307 unit PASS) ou existant live; ecart residuel non promu sans test live 1:1 | 🟡 | v25: logique complete en v24/v25_*.rt (525/525 unit PASS); non promu vert sans test live 1:1 exhaustif | ✅ | v26: prouve live (entities): cases=4 zipbomb_survived=True status_alive=True |
 

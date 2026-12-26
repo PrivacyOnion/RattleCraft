@@ -248,13 +248,9 @@ class MiniClient:
         out = []
         for pid, payload in self.events_since(mark):
             if pid == 0x1A and len(payload) >= 2:
-                # Matches server's admin_op_status_payload (varint eid + u8 status)
-                try:
-                    eid, pos = decode_varint(payload, 0)
-                    if pos < len(payload) and eid == self.eid:
-                        out.append(payload[pos])
-                except Exception:
-                    pass
+                # Vanilla 1.8 Entity Status: int eid + u8 status.
+                if len(payload) == 5 and int.from_bytes(payload[:4], "big", signed=True) == self.eid:
+                    out.append(payload[4])
         return out
 
     def send_chat(self, text):
