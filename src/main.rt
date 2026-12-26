@@ -209,13 +209,7 @@ impl BitWriter {
     }
     // Les codes Huffman s'ecrivent bit de poids fort d'abord dans le flux LSB.
     fn huff(&mut self, code: u32, len: u32) {
-        let mut rev: u32 = 0;
-        let mut c = code;
-        for _ in 0..len {
-            rev = (rev << 1) | (c & 1);
-            c >>= 1;
-        }
-        self.bits(rev, len);
+        self.bits(code.reverse_bits() >> (32 - len), len);
     }
     fn lit(&mut self, sym: u32) {
         if sym < 144 {
@@ -239,9 +233,14 @@ impl BitWriter {
 fn adler32(data: &[u8]) -> u32 {
     let mut a: u32 = 1;
     let mut b: u32 = 0;
-    for byte in data {
-        a = (a.wrapping_add(*byte as u32)) % 65521;
-        b = (b.wrapping_add(a)) % 65521;
+    // Le reste (modulo) une fois par bloc de 5552 octets suffit (RFC 1950).
+    for block in data.chunks(5552) {
+        for byte in block {
+            a = a.wrapping_add(*byte as u32);
+            b = b.wrapping_add(a);
+        }
+        a %= 65521;
+        b %= 65521;
     }
     (b << 16) | a
 }
@@ -279,13 +278,9 @@ fn zlib_compress(data: &[u8]) -> Vec<u8> {
                 let dist = i.wrapping_sub(c);
                 if dist >= 1 && dist <= 32768 {
                     let max_len = if n.wrapping_sub(i) > 258 { 258 } else { n.wrapping_sub(i) };
-                    let mut l: usize = 0;
-                    while l < max_len {
-                        let a = match data.get(c.wrapping_add(l)) { Some(v) => *v, None => break };
-                        let b = match data.get(i.wrapping_add(l)) { Some(v) => *v, None => break };
-                        if a != b { break; }
-                        l = l.wrapping_add(1);
-                    }
+                    let old = data.get(c..c.wrapping_add(max_len)).unwrap_or(&[]);
+                    let new = data.get(i..i.wrapping_add(max_len)).unwrap_or(&[]);
+                    let l = old.iter().zip(new.iter()).take_while(|(a, b)| a == b).count();
                     if l >= 3 {
                         best_len = l;
                         best_dist = dist;
@@ -295,16 +290,7 @@ fn zlib_compress(data: &[u8]) -> Vec<u8> {
         }
         if best_len >= 3 {
             // Code de longueur
-            let mut sym: usize = 28;
-            for s in 0..29usize {
-                let base = match len_base.get(s) { Some(v) => *v as usize, None => 0 };
-                let extra = match len_extra.get(s) { Some(v) => *v, None => 0 };
-                let top = base.wrapping_add((1usize << extra).wrapping_sub(1));
-                if best_len >= base && best_len <= top {
-                    sym = s;
-                    break;
-                }
-            }
+            let sym: usize = len_base.partition_point(|b| *b as usize <= best_len).saturating_sub(1);
             let lbase = match len_base.get(sym) { Some(v) => *v as usize, None => 3 };
             let lextra = match len_extra.get(sym) { Some(v) => *v, None => 0 };
             w.lit(257u32.wrapping_add(sym as u32));
@@ -312,24 +298,16 @@ fn zlib_compress(data: &[u8]) -> Vec<u8> {
                 w.bits(best_len.wrapping_sub(lbase) as u32, lextra);
             }
             // Code de distance (5 bits fixes)
-            let mut dsym: usize = 29;
-            for s in 0..30usize {
-                let base = match dist_base.get(s) { Some(v) => *v as usize, None => 0 };
-                let extra = match dist_extra.get(s) { Some(v) => *v, None => 0 };
-                let top = base.wrapping_add((1usize << extra).wrapping_sub(1));
-                if best_dist >= base && best_dist <= top {
-                    dsym = s;
-                    break;
-                }
-            }
+            let dsym: usize = dist_base.partition_point(|b| *b as usize <= best_dist).saturating_sub(1);
             let dbase = match dist_base.get(dsym) { Some(v) => *v as usize, None => 1 };
             let dextra = match dist_extra.get(dsym) { Some(v) => *v, None => 0 };
             w.huff(dsym as u32, 5);
             if dextra > 0 {
                 w.bits(best_dist.wrapping_sub(dbase) as u32, dextra);
             }
-            // Indexer les positions traversees (pas de 1: les chunks sont tres repetitifs)
+            // Indexer les positions traversees ; d'une longue repetition, la fin suffit.
             let end = i.wrapping_add(best_len);
+            if best_len > 32 { i = end - 3; }
             while i < end {
                 if i.wrapping_add(2) < n {
                     let h = hash3(i);
@@ -2115,10 +2093,15 @@ fn compute_light_halo(world: &World, dim: i32, cx: i32, cz: i32,
         top -= 1;
     }
     let lit = (top + 1).min(127);
-    // Opacite de chaque case, lue une fois.
+    // Opacite de chaque case, lue une fois, et les sources de lumiere au passage.
     let mut opacity: Vec<u8> = vec![0; vol];
-    for (o, b) in opacity.iter_mut().zip(blocks.iter()).take(((top + 1) as usize) * layer) {
-        if *b != 0 { *o = light_opacity(*b >> 4); }
+    let mut lamps: Vec<(usize, u8)> = Vec::new();
+    for (i, (o, b)) in opacity.iter_mut().zip(blocks.iter()).take(((top + 1) as usize) * layer).enumerate() {
+        if *b != 0 {
+            *o = light_opacity(*b >> 4);
+            let e = light_emission(*b >> 4);
+            if e > 0 { lamps.push((i, e)); }
+        }
     }
     // BFS deux canaux sur la grille elargie (regles w11 : entrer dans une
     // cellule coute max(1, opacite), sauf sky 15 descendant dans du vide).
@@ -2129,19 +2112,35 @@ fn compute_light_halo(world: &World, dim: i32, cx: i32, cz: i32,
     let mut queue: VecDeque<(i32, i32, i32, u8, bool)> = VecDeque::new();
     if dim != -1 {
         if let Some(sky) = sky_full.get_mut(((top + 1) as usize) * layer..) { sky.fill(15); }
+        // Couche par couche, de haut en bas : la memoire est lue dans l'ordre.
+        // `surface` retient pour chaque colonne la plus basse case encore a 15.
+        let mut column: Vec<u8> = vec![15; layer];
+        let mut surface: Vec<i32> = vec![0; layer];
+        for y in (0..=top).rev() {
+            let from = y as usize * layer;
+            if let (Some(ops), Some(out)) = (opacity.get(from..from + layer), sky_full.get_mut(from..from + layer)) {
+                for (((level, op), slot), low) in column.iter_mut().zip(ops.iter()).zip(out.iter_mut()).zip(surface.iter_mut()) {
+                    if *op >= 15 {
+                        *level = 0;
+                    } else if *op > 0 {
+                        *level = level.saturating_sub(*op);
+                    }
+                    *slot = *level;
+                    if *level < 15 && *low == 0 { *low = y + 1; }
+                }
+            }
+        }
+        // Une case a 15 entouree de cases a 15 n'apporte rien : au-dessus de la
+        // surface de la colonne et de ses voisines, rien a examiner.
+        let mut reach: Vec<i32> = surface.clone();
         for lz in 0..w {
             for lx in 0..w {
-                let mut level: u8 = 15;
-                for y in (0..=top).rev() {
-                    let op = match opacity.get(idx(lx, y, lz)) { Some(v) => *v, None => 0 };
-                    if op >= 15 {
-                        level = 0;
-                    } else if op > 0 {
-                        level = level.saturating_sub(op);
-                    }
-                    if let Some(slot) = sky_full.get_mut(idx(lx, y, lz)) {
-                        *slot = level;
-                    }
+                let at = (lz * w + lx) as usize;
+                for (dx, dz) in [(1i32, 0i32), (-1, 0), (0, 1), (0, -1)] {
+                    let (nx, nz) = (lx + dx, lz + dz);
+                    if nx < 0 || nx >= w || nz < 0 || nz >= w { continue; }
+                    let other = surface.get((nz * w + nx) as usize).copied().unwrap_or(0);
+                    if let Some(r) = reach.get_mut(at) { if other > *r { *r = other; } }
                 }
             }
         }
@@ -2150,6 +2149,7 @@ fn compute_light_halo(world: &World, dim: i32, cx: i32, cz: i32,
         for y in 0..=lit {
             for lz in 0..w {
                 for lx in 0..w {
+                    if y > reach.get((lz * w + lx) as usize).copied().unwrap_or(0) { continue; }
                     let level = match sky_full.get(idx(lx, y, lz)) { Some(v) => *v, None => 0 };
                     if level <= 1 { continue; }
                     let mut useful = false;
@@ -2166,19 +2166,10 @@ fn compute_light_halo(world: &World, dim: i32, cx: i32, cz: i32,
             }
         }
     }
-    for y in 0..=top {
-        for lz in 0..w {
-            for lx in 0..w {
-                let b = match blocks.get(idx(lx, y, lz)) { Some(v) => *v, None => 0 };
-                let e = light_emission(b >> 4);
-                if e > 0 {
-                    if let Some(slot) = blk_full.get_mut(idx(lx, y, lz)) {
-                        *slot = e;
-                    }
-                    queue.push_back((lx, y, lz, e, false));
-                }
-            }
-        }
+    for (i, e) in lamps.iter() {
+        if let Some(slot) = blk_full.get_mut(*i) { *slot = *e; }
+        let at = *i as i32;
+        queue.push_back((at % w, at / (w * w), (at / w) % w, *e, false));
     }
     while let Some((x, y, z, level, is_sky)) = queue.pop_front() {
         if level <= 1 {
@@ -24037,18 +24028,24 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
     let join_cx = chunk_coord(join_x);
     let join_cz = chunk_coord(join_z);
     let join_vd = { let g = world.lock(); g.view_distance.clamp(2, 7) };
-    for cx in (join_cx - join_vd)..=(join_cx + join_vd) {
-        for cz in (join_cz - join_vd)..=(join_cz + join_vd) {
-            if !send_packet(&tx, true, 0x21, &chunk_payload_dim(&world, cx, cz, join_dim)) {
-                cleanup(&world, eid, &uuid, &queue, &name);
-                return;
-            }
-            tags::send_chunk_tiles(&tx, &world, cx, cz, join_dim);
-            sent_chunks.insert((cx, cz));
-            sent = sent.wrapping_add(1);
-        }
+    // Les plus proches d'abord : le joueur est place des que les 9 chunks
+    // autour de lui sont partis, les autres suivent.
+    let mut around: Vec<(i32, i32)> = Vec::new();
+    for dx in -join_vd..=join_vd {
+        for dz in -join_vd..=join_vd { around.push((dx, dz)); }
     }
-    log(&queue, format!("[{}] {} chunks envoyes a {}", peer, sent, name));
+    around.sort_by_key(|d| (d.0.abs().max(d.1.abs()), d.0 * d.0 + d.1 * d.1));
+    let near = around.iter().filter(|d| d.0.abs() <= 1 && d.1.abs() <= 1).count();
+    for (dx, dz) in around.iter().take(near) {
+        let (cx, cz) = (join_cx + dx, join_cz + dz);
+        if !send_packet(&tx, true, 0x21, &chunk_payload_dim(&world, cx, cz, join_dim)) {
+            cleanup(&world, eid, &uuid, &queue, &name);
+            return;
+        }
+        tags::send_chunk_tiles(&tx, &world, cx, cz, join_dim);
+        sent_chunks.insert((cx, cz));
+        sent = sent.wrapping_add(1);
+    }
     send_world_entities(&tx, &world, join_dim);
     boss_vehicle_send_entities(&tx, &world, join_dim);
 
@@ -24071,6 +24068,17 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
             return;
         }
     }
+    for (dx, dz) in around.iter().skip(near) {
+        let (cx, cz) = (join_cx + dx, join_cz + dz);
+        if !send_packet(&tx, true, 0x21, &chunk_payload_dim(&world, cx, cz, join_dim)) {
+            cleanup(&world, eid, &uuid, &queue, &name);
+            return;
+        }
+        tags::send_chunk_tiles(&tx, &world, cx, cz, join_dim);
+        sent_chunks.insert((cx, cz));
+        sent = sent.wrapping_add(1);
+    }
+    log(&queue, format!("[{}] {} chunks envoyes a {}", peer, sent, name));
 
     // Boucle de jeu
     let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
