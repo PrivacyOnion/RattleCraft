@@ -10539,6 +10539,59 @@ fn trade_list_payload_entity(world: &World, eid: i32) -> Vec<u8> {
 }
 
 
+// Vide les deux cases de paiement dans l'inventaire puis y met ce que
+// demande l'offre choisie, et renvoie la fenetre.
+fn trade_fill(world: &World, eid: i32, offer: usize, tx: &Arc<Mutex<TcpStream>>,
+              trade: &mut Vec<(i16, u8, i16, i32)>,
+              inventory: &mut Vec<(i16, u8, i16, i32)>, inv_nbt: &mut Vec<Vec<u8>>) {
+    let offers = match ent_villager_snapshot(world, eid) { Some(v) => v.3, None => return };
+    let o = match offers.get(offer) { Some(o) => *o, None => return };
+    for k in 0..2usize {
+        let back = trade.get(k).copied().unwrap_or((-1, 0, 0, 0));
+        if back.0 > 0 {
+            let left = v23_insert_ranges(inventory, inv_nbt, &[(9, 36), (36, 45)], back, &[]);
+            if let Some(s) = trade.get_mut(k) {
+                *s = if left > 0 { (back.0, left as u8, back.2, back.3) } else { (-1, 0, 0, 0) };
+            }
+        }
+    }
+    for (k, (id, meta, want)) in [(o.0, o.1, o.2), (o.3, o.4, o.5)].iter().enumerate() {
+        if *id <= 0 || *want <= 0 || trade.get(k).map(|s| s.0 > 0).unwrap_or(true) { continue; }
+        let mut taken = 0i32;
+        for slot in 9..45usize {
+            let (item, count, damage, _) = inventory.get(slot).copied().unwrap_or((-1, 0, 0, 0));
+            let tagged = inv_nbt.get(slot).map(|n| !n.is_empty()).unwrap_or(false);
+            if tagged || item as i32 != *id || damage as i32 != *meta { continue; }
+            let moved = (count as i32).min(64 - taken);
+            taken += moved;
+            if let Some(s) = inventory.get_mut(slot) {
+                s.1 = s.1.wrapping_sub(moved as u8);
+                if s.1 == 0 { *s = (-1, 0, 0, 0); }
+            }
+            if taken >= 64 { break; }
+        }
+        if taken > 0 {
+            if let Some(s) = trade.get_mut(k) { *s = (*id as i16, taken as u8, *meta as i16, 0); }
+        }
+    }
+    let pays = |k: usize, id: i32, meta: i32, want: i32| -> bool {
+        let s = trade.get(k).copied().unwrap_or((-1, 0, 0, 0));
+        id <= 0 || (s.0 as i32 == id && s.2 as i32 == meta && s.1 as i32 >= want)
+    };
+    let mut window: Vec<(i16, u8, i16, i32)> = trade.iter().take(2).copied().collect();
+    window.push(if pays(0, o.0, o.1, o.2) && pays(1, o.3, o.4, o.5) && o.9 < o.10 {
+        (o.6 as i16, o.8.clamp(0, 64) as u8, o.7 as i16, 0)
+    } else {
+        (-1, 0, 0, 0)
+    });
+    let mut nbts: Vec<Vec<u8>> = vec![Vec::new(); 3];
+    for slot in 9..45usize {
+        window.push(inventory.get(slot).copied().unwrap_or((-1, 0, 0, 0)));
+        nbts.push(inv_nbt.get(slot).cloned().unwrap_or_default());
+    }
+    let _ = send_packet(tx, true, 0x30, &window_items_generic_nbt(6, &window, &nbts, window.len()));
+}
+
 // Execution atomique sur les 2 slots d'entree de la fenetre commerce.
 // Retourne (slots, curseur) si l'echange a eu lieu, None sinon sans
 // aucune mutation (usages du villageois inclus).
@@ -24343,13 +24396,15 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                         let _ = send_packet(&tx, true, 0x08, &payload);
                         broadcast_dim(&world, pdim, eid, 0x18, &teleport_payload(eid, px, py, pz, pyaw, ppitch));
                     } else if cmd == "/give" {
-                        let (raw_id, count) = if arg(1).parse::<i16>().is_ok()
+                        // /give [joueur] <objet> [nombre] [donnee]
+                        let (raw_id, count, data) = if arg(1).parse::<i16>().is_ok()
                             || rules::entities::item_id_from_name_1to1(arg(1)).is_some()
                         {
-                            (arg(1), arg(2).parse::<i32>().unwrap_or(64))
+                            (arg(1), arg(2).parse::<i32>().unwrap_or(64), arg(3))
                         } else {
-                            (arg(2), arg(3).parse::<i32>().unwrap_or(1))
+                            (arg(2), arg(3).parse::<i32>().unwrap_or(1), arg(4))
                         };
+                        let data = data.parse::<i16>().unwrap_or(0).max(0);
                         let item_id = match raw_id.parse::<i16>() {
                             Ok(n) => n,
                             Err(_) => match rules::entities::item_id_from_name_1to1(raw_id) {
@@ -24358,7 +24413,7 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                             },
                         };
                         if item_id > 0 {
-                            spawn_drop_stack(&world,item_id,0,count.clamp(1,640),0,px,py+0.5,pz,pdim,10,0.0,0.2,0.0);
+                            spawn_drop_stack(&world,item_id,data,count.clamp(1,640),0,px,py+0.5,pz,pdim,10,0.0,0.2,0.0);
                             let _ = send_packet(&tx, true, 0x02, &chat_payload(&format!("Donne {} x{}", item_id, count.clamp(1, 640))));
                         } else {
                             let _ = send_packet(&tx, true, 0x02, &chat_payload("Item inconnu"));
@@ -27948,6 +28003,15 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                                 let _ = send_packet(&tx, true, 0x2F,
                                     &set_slot_payload_nbt(8, 2, result, &result_nbt));
                                 send_window_property(&tx, 8, 0, cost as i16);
+                            }
+                        }
+                    } else if channel == "RC|TrSel" {
+                        // Client 1.21 : choisir une offre y pose aussi le paiement.
+                        if let Some(idx) = read_i32_be(&body, &mut pos) {
+                            if open_kind == 7 && idx >= 0 && idx < 64 {
+                                trade_offer = idx as usize;
+                                trade_fill(&world, trade_eid, trade_offer, &tx,
+                                    &mut trade_slots, &mut inventory, &mut inv_nbt);
                             }
                         }
                     } else if channel == "MC|TrSel" {

@@ -180,7 +180,8 @@ Protocol 340. It is the closest useful step, because it still uses the old block
 Protocol 767. A first version is in: `src/modern.rt` translates at the edge, so the game rules still run in 1.8.9
 terms and a 1.21.1 player shares the world with 1.8.9 players. Join, chunks, blocks and their joined states, chat,
 entities, chests, furnaces, inventory clicks, signs, scoreboards, titles, boss bars, particles, explosions,
-riding and enchanted items work. The block and item numbers come from
+riding, enchanted items, crafting, the enchanting table, the anvil, beacons, villager trading, books, maps and
+potions work. The block and item numbers come from
 [minecraft-data](https://github.com/PrismarineJS/minecraft-data) (`tools/gen_modern.py`).
 
 Still to do: a test with the official client, more entity details, and the worlds from -64 to 319 that the

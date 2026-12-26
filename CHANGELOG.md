@@ -22,6 +22,9 @@ called AURA-Rattle, are in [docs/history](docs/history/CHANGELOG-aura-v2-v26.md)
   the official game. Signs, chests and beds are drawn, and scoreboards, titles, boss bars, particles,
   explosions and riding reach the modern client. Stairs turn their corners, items keep their enchantments
   and names.
+- 1.21.1 players can enchant at the table, rename on the anvil, set a beacon, trade with villagers, write and
+  read books, see maps and tell potions apart.
+- `/give` takes the data value, as in vanilla: `/give <player> <item> <count> <data>`.
 - Fix: the operator status packet now has the 1.8.9 layout.
 - Mobs that are not chasing no longer walk off drops of more than 3 blocks.
 - Fix: mobs walk through a thin snow layer; a snow golem no longer climbs its own trail.

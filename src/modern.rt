@@ -377,9 +377,16 @@ fn skip_nbt(r: &mut R, kind: u8, depth: u32) {
     }
 }
 
-// Ce que porte un objet en plus : enchantements (ids 1.8) et nom donne.
+// Ce que porte un objet en plus : enchantements (ids 1.8), nom donne et,
+// pour un livre, ses pages, son titre et son auteur.
 #[derive(Drop)]
-struct Extra { ench: Vec<(u32, u32)>, name: String }
+struct Extra { ench: Vec<(u32, u32)>, name: String, pages: Vec<String>, title: String, author: String }
+
+impl Extra {
+    fn none() -> Extra {
+        Extra { ench: Vec::new(), name: String::new(), pages: Vec::new(), title: String::new(), author: String::new() }
+    }
+}
 
 fn nbt_string(r: &mut R) -> String {
     let n = r.i16().max(0) as usize;
@@ -410,6 +417,17 @@ fn read_tag(r: &mut R, extra: &mut Extra) {
                 }
                 extra.ench.push((id, level));
             }
+        } else if kind == 9 && name == "pages" {
+            let inner = r.u8();
+            let n = r.i32().clamp(0, 100);
+            for _ in 0..n {
+                if inner != 8 || r.done() { break; }
+                extra.pages.push(nbt_string(r));
+            }
+        } else if kind == 8 && name == "title" {
+            extra.title = nbt_string(r);
+        } else if kind == 8 && name == "author" {
+            extra.author = nbt_string(r);
         } else if kind == 10 && name == "display" {
             loop {
                 let t = r.u8();
@@ -425,7 +443,7 @@ fn read_tag(r: &mut R, extra: &mut Extra) {
 
 /// (id, nombre, usure) du slot 1.8 lu ; (-1, 0, 0) s'il est vide.
 fn read_old_slot(r: &mut R) -> ((i16, u8, i16), Extra) {
-    let mut extra = Extra { ench: Vec::new(), name: String::new() };
+    let mut extra = Extra::none();
     if r.done() { return ((-1, 0, 0), extra); }
     let id = r.i16();
     if id < 0 { return ((-1, 0, 0), extra); }
@@ -441,22 +459,63 @@ fn read_old_slot(r: &mut R) -> ((i16, u8, i16), Extra) {
 }
 
 fn new_slot(w: W, item: (i16, u8, i16)) -> W {
-    new_slot_with(w, item, &Extra { ench: Vec::new(), name: String::new() })
+    new_slot_with(w, item, &Extra::none())
 }
+
+// Potions 1.8 (effet dans la valeur d'usure) vers le registre "potion" de
+// 1.21.1 : (effet 1.8, simple, prolongee, niveau II).
+const POTIONS: [(i32, u32, u32, u32); 13] = [
+    (1, 31, 32, 33), (2, 13, 14, 15), (3, 11, 12, 11), (4, 28, 29, 30), (5, 24, 24, 25),
+    (6, 4, 5, 4), (8, 37, 38, 37), (9, 34, 35, 36), (10, 16, 17, 18), (11, 8, 9, 10),
+    (12, 26, 26, 27), (13, 22, 23, 22), (14, 6, 7, 6),
+];
+
+fn potion_id(meta: i32) -> u32 {
+    for (effect, plain, long, strong) in POTIONS.iter() {
+        if meta & 15 == *effect {
+            return if meta & 32 != 0 { *strong } else if meta & 64 != 0 { *long } else { *plain };
+        }
+    }
+    match meta & 0x3FFF { 0 => 0, 16 => 3, 32 => 2, _ => 1 }
+}
+
+fn potion_meta(id: u32) -> i32 {
+    for (effect, plain, long, strong) in POTIONS.iter() {
+        if id == *plain { return *effect | 8192; }
+        if id == *long { return *effect | 64 | 8192; }
+        if id == *strong { return *effect | 32 | 8192; }
+    }
+    match id { 2 => 32, 3 => 16, 1 => 8192, _ => 0 }
+}
+
+const SPLASH_POTION: u32 = 1158; // l'objet "splash_potion" de 1.21.1
 
 fn new_slot_with(w: W, item: (i16, u8, i16), extra: &Extra) -> W {
     let (id, count, damage) = item;
     if id < 0 || count == 0 { return w.varint(0); }
     let t = tables();
     let exact = t.items.get(&(id as i32, damage as i32)).copied();
-    let (new_id, wear) = match exact {
+    let (mut new_id, mut wear) = match exact {
         Some(n) => (n, 0),
         None => (t.items.get(&(id as i32, 0)).copied().unwrap_or(1), damage.max(0)),
     };
+    let meta = damage as i32 & 0xFFFF;
+    let potion = if id == 373 {
+        if meta & 16384 != 0 { new_id = SPLASH_POTION; }
+        wear = 0;
+        Some(potion_id(meta))
+    } else {
+        None
+    };
+    // Une carte remplie porte son numero dans un composant a part.
+    let map = if id == 358 { wear = 0; Some(meta as u32) } else { None };
+    let written = id == 387;
+    let writable = id == 386 && !extra.pages.is_empty();
     let ench: Vec<(u32, u32)> = extra.ench.iter()
         .filter_map(|(old, level)| t.enchantments.get(old).map(|new| (*new, *level)))
         .collect();
-    let added = (wear > 0) as u32 + (!ench.is_empty()) as u32 + (!extra.name.is_empty()) as u32;
+    let added = (wear > 0) as u32 + (!ench.is_empty()) as u32 + (!extra.name.is_empty()) as u32
+        + potion.is_some() as u32 + map.is_some() as u32 + written as u32 + writable as u32;
     let mut w = w.varint(count as u32).varint(new_id).varint(added).varint(0);
     if wear > 0 {
         w = w.varint(3).varint(wear as u32); // composant "damage"
@@ -470,6 +529,23 @@ fn new_slot_with(w: W, item: (i16, u8, i16), extra: &Extra) -> W {
         for (new, level) in ench { w = w.varint(new).varint(level); }
         w = w.u8(1);
     }
+    if let Some(number) = map {
+        w = w.varint(26).varint(number); // "map_id"
+    }
+    if let Some(kind) = potion {
+        // "potion_contents" : la potion, sans couleur ni effets a la carte.
+        w = w.varint(31).flag(true).varint(kind).flag(false).varint(0).flag(false);
+    }
+    if writable {
+        w = w.varint(33).varint(extra.pages.len() as u32);
+        for page in extra.pages.iter() { w = w.string(page).flag(false); }
+    }
+    if written {
+        w = w.varint(34).string(&extra.title).flag(false).string(&extra.author).varint(0)
+            .varint(extra.pages.len() as u32);
+        for page in extra.pages.iter() { w = w.raw(&component(page)).flag(false); }
+        w = w.flag(true);
+    }
     w
 }
 
@@ -479,27 +555,19 @@ fn old_slot(item: (i16, u8, i16)) -> Vec<u8> {
     W::new().i16(id).u8(count).i16(damage).u8(0).b
 }
 
+// Un slot envoye par le client : il faut traverser ses composants pour lire
+// la suite du paquet.
 fn read_new_slot(r: &mut R) -> (i16, u8, i16) {
-    let count = r.varint();
-    if count == 0 { return (-1, 0, 0); }
-    let id = r.varint();
-    match tables().items_back.get(&id) {
-        Some((old, meta)) => (*old, count.min(127) as u8, *meta),
-        None => (-1, 0, 0),
-    }
-}
-
-// Un slot d'un clic : il faut traverser ses composants pour lire la suite.
-fn read_click_slot(r: &mut R) -> (i16, u8, i16) {
     let count = r.varint();
     if count == 0 { return (-1, 0, 0); }
     let id = r.varint();
     let added = r.varint().min(32);
     let removed = r.varint().min(32);
     let mut damage = 0i16;
+    let mut potion = 0i32;
     for _ in 0..added {
         match r.varint() {
-            1 | 2 => { r.varint(); }
+            1 | 2 | 16 => { r.varint(); }
             3 => damage = r.varint() as i16,
             // Nom donne : un NBT reseau.
             5 => { let kind = r.u8(); skip_nbt(r, kind, 0); }
@@ -508,12 +576,43 @@ fn read_click_slot(r: &mut R) -> (i16, u8, i16) {
                 for _ in 0..n { r.varint(); r.varint(); }
                 r.u8();
             }
+            26 => damage = r.varint() as i16,
+            31 => {
+                if r.u8() != 0 { potion = potion_meta(r.varint()); }
+                if r.u8() != 0 { r.i32(); }
+                if r.varint() != 0 || r.u8() != 0 { r.p = r.b.len(); }
+            }
+            33 => {
+                let n = r.varint().min(100);
+                for _ in 0..n {
+                    r.string();
+                    if r.u8() != 0 { r.string(); }
+                }
+            }
+            34 => {
+                r.string();
+                if r.u8() != 0 { r.string(); }
+                r.string();
+                r.varint();
+                let n = r.varint().min(100);
+                for _ in 0..n {
+                    let kind = r.u8();
+                    skip_nbt(r, kind, 0);
+                    if r.u8() != 0 { let kind = r.u8(); skip_nbt(r, kind, 0); }
+                }
+                r.u8();
+            }
             _ => r.p = r.b.len(), // composant inconnu : on arrete la
         }
     }
     for _ in 0..removed { r.varint(); }
+    let count = count.min(127) as u8;
+    if id == SPLASH_POTION {
+        return (373, count, ((potion & !8192) | 16384) as i16);
+    }
     match tables().items_back.get(&id) {
-        Some((old, meta)) => (*old, count.min(127) as u8, if damage > 0 { damage } else { *meta }),
+        Some((373, _)) => (373, count, potion as i16),
+        Some((old, meta)) => (*old, count, if damage > 0 { damage } else { *meta }),
         None => (-1, 0, 0),
     }
 }
@@ -529,6 +628,7 @@ struct Conn {
     open: Vec<(i16, u8, i16)>,
     size: usize,       // cases du conteneur ouvert, avant l'inventaire
     brewing: bool,     // 1.21 ajoute une case (poudre de blaze) a l'alambic
+    menu: u32,         // genre du conteneur ouvert
     action: i16,
     chunks: Columns,
     mobs: HashMap<i32, u8>,
@@ -558,7 +658,7 @@ pub fn register(tx: &Arc<Mutex<TcpStream>>) {
     conns().lock().insert(key(tx), Arc::new(Mutex::new(Conn {
         dim: 0, center: (i32::MAX, i32::MAX), teleport: 0, held: 0,
         window: vec![(-1, 0, 0); 46],
-        open: Vec::new(), size: 0, brewing: false, action: 0, chunks: HashMap::new(),
+        open: Vec::new(), size: 0, brewing: false, menu: 0, action: 0, chunks: HashMap::new(),
         mobs: HashMap::new(), items: HashSet::new(), players: HashSet::new(),
         riding: HashMap::new(), bosses: HashMap::new(),
     })));
@@ -1198,7 +1298,7 @@ fn metadata(conn: &Conn, eid: i32, r: &mut R) -> Option<Vec<u8>> {
         if head == 0x7F { break; }
         let (ty, index) = (head >> 5, head & 31);
         let (mut byte, mut float, mut text) = (0i64, 0.0f32, String::new());
-        let mut slot = ((-1i16, 0u8, 0i16), Extra { ench: Vec::new(), name: String::new() });
+        let mut slot = ((-1i16, 0u8, 0i16), Extra::none());
         match ty {
             0 => byte = r.u8() as i64,
             1 => byte = r.i16() as i64,
@@ -1655,6 +1755,7 @@ fn translate_out(conn: &mut Conn, id: u32, payload: &[u8]) -> Vec<(u32, Vec<u8>)
             };
             conn.open = vec![(-1, 0, 0); 90];
             conn.brewing = menu == 11;
+            conn.menu = menu;
             conn.size = match menu {
                 0..=5 => (menu as usize + 1) * 9,
                 6 => 9, 8 => 3, 9 => 1, 11 => 5, 12 => 10, 13 => 2, 14 => 3, 16 => 5, 19 => 3,
@@ -1692,12 +1793,64 @@ fn translate_out(conn: &mut Conn, id: u32, payload: &[u8]) -> Vec<(u32, Vec<u8>)
                 items.extend_from_slice(conn.window.get(9..45).unwrap_or(&[]));
                 conn.open = items.clone();
             }
-            extras.resize_with(items.len(), || Extra { ench: Vec::new(), name: String::new() });
+            extras.resize_with(items.len(), || Extra::none());
             let mut w = W::new().u8(window).varint(0).varint(items.len() as u32);
             for (item, extra) in items.into_iter().zip(extras.iter()) { w = new_slot_with(w, item, extra); }
             out.push((0x13, w.varint(0).b));
         }
-        0x31 => out.push((0x14, payload.to_vec())),
+        0x31 => {
+            let window = r.u8();
+            let property = r.i16();
+            let mut value = r.i16();
+            // Table d'enchantement : les cases 4 a 6 nomment un enchantement.
+            if conn.menu == 13 && (4..=6).contains(&property) && value >= 0 {
+                value = tables().enchantments.get(&(value as u32)).map(|v| *v as i16).unwrap_or(-1);
+            }
+            out.push((0x14, W::new().u8(window).i16(property).i16(value).b));
+        }
+        0x34 => {
+            // Carte : memes couleurs, les champs autrement ranges.
+            let map = r.varint();
+            let scale = r.u8();
+            let icons = r.varint().min(64);
+            let mut w = W::new().varint(map).u8(scale).flag(false).flag(icons > 0);
+            if icons > 0 {
+                w = w.varint(icons);
+                for _ in 0..icons {
+                    let kind = r.u8();
+                    let (x, z) = (r.u8(), r.u8());
+                    w = w.varint((kind >> 4) as u32).u8(x).u8(z).u8(kind & 15).flag(false);
+                }
+            }
+            out.push((0x2C, w.raw(&r.rest()).b));
+        }
+        0x3F => {
+            if r.string() == "MC|TrList" {
+                let window = r.i32();
+                let n = r.u8();
+                let mut w = W::new().u8(window as u8).varint(n as u32);
+                for _ in 0..n {
+                    let (first, _) = read_old_slot(&mut r);
+                    let (sold, extra) = read_old_slot(&mut r);
+                    let second = if r.u8() != 0 { Some(read_old_slot(&mut r).0) } else { None };
+                    let disabled = r.u8() != 0;
+                    let (uses, max) = (r.i32(), r.i32());
+                    let cost = |w: W, item: (i16, u8, i16)| {
+                        let t = tables();
+                        let id = t.items.get(&(item.0 as i32, item.2 as i32)).copied()
+                            .or_else(|| t.items.get(&(item.0 as i32, 0)).copied()).unwrap_or(1);
+                        w.varint(id).varint(item.1 as u32).varint(0)
+                    };
+                    w = cost(w, first);
+                    w = new_slot_with(w, sold, &extra);
+                    w = w.flag(second.is_some());
+                    if let Some(item) = second { w = cost(w, item); }
+                    w = w.flag(disabled).i32(uses).i32(max).i32(0).i32(0).f32(0.05).i32(0);
+                }
+                // Niveau 1, sans barre d'experience.
+                out.push((0x2D, w.varint(1).varint(0).flag(false).flag(false).b));
+            }
+        }
         0x38 => {
             let action = r.varint();
             let n = r.varint().min(1024);
@@ -1818,7 +1971,7 @@ pub fn incoming(tx: &Arc<Mutex<TcpStream>>, body: &[u8]) -> (Option<Vec<u8>>, Ve
             for _ in 0..n {
                 if r.done() { break; }
                 let at = r.i16();
-                let item = read_click_slot(&mut r);
+                let item = read_new_slot(&mut r);
                 let slots = if window == 0 { &mut conn.window } else { &mut conn.open };
                 if at >= 0 {
                     if let Some(s) = slots.get_mut(at as usize) { *s = item; }
@@ -1834,7 +1987,35 @@ pub fn incoming(tx: &Arc<Mutex<TcpStream>>, body: &[u8]) -> (Option<Vec<u8>>, Ve
             conn.action = conn.action.wrapping_add(1);
             Some(W::new().u8(0x0E).u8(window).i16(slot).u8(button).i16(conn.action).u8(mode as u8).i16(-1))
         }
+        0x0D => Some(W::new().u8(0x11).u8(r.u8()).u8(r.varint() as u8)),
         0x0F => Some(W::new().u8(0x0D).u8(r.u8())),
+        0x14 => {
+            // Livre ecrit ou signe : le slot 1.8 que la page attendait.
+            let _slot = r.varint();
+            let n = r.varint().min(100);
+            let pages: Vec<String> = (0..n).map(|_| r.string().chars().take(1024).collect()).collect();
+            let title: String = if r.u8() != 0 { r.string().chars().take(32).collect() } else { String::new() };
+            let channel = if title.is_empty() { "MC|BEdit" } else { "MC|BSign" };
+            let mut nbt = vec![10u8, 0, 0, 9];
+            nbt_name(&mut nbt, "pages");
+            nbt.push(8);
+            nbt.extend_from_slice(&(pages.len() as i32).to_be_bytes());
+            for page in pages.iter() { nbt_name(&mut nbt, page); }
+            if !title.is_empty() {
+                nbt.push(8);
+                nbt_name(&mut nbt, "title");
+                nbt_name(&mut nbt, &title);
+            }
+            nbt.push(0);
+            Some(W::new().u8(0x17).string(channel).i16(386).u8(1).i16(0).raw(&nbt))
+        }
+        0x2A => Some(W::new().u8(0x17).string("MC|ItemName").string(&r.string())),
+        0x2D => Some(W::new().u8(0x17).string("RC|TrSel").i32(r.varint() as i32)),
+        0x2E => {
+            let mut effect = || if r.u8() != 0 { r.varint() as i32 + 1 } else { 0 };
+            let (first, second) = (effect(), effect());
+            Some(W::new().u8(0x17).string("MC|Beacon").i32(first).i32(second))
+        }
         0x16 => {
             let target = r.varint();
             let mouse = r.varint();
@@ -1917,6 +2098,9 @@ pub fn incoming(tx: &Arc<Mutex<TcpStream>>, body: &[u8]) -> (Option<Vec<u8>>, Ve
             let hand = r.varint();
             let sequence = r.varint();
             replies.push((0x05, W::new().varint(sequence).b));
+            // En 1.21 c'est le serveur qui fait ouvrir un livre signe.
+            let using = if hand == 0 { held(conn).0 } else { -1 };
+            if using == 387 { replies.push((0x32, W::new().varint(0).b)); }
             if hand == 0 {
                 Some(W::new().u8(0x08).i64(pos_old(-1, 4095, -1)).u8(255).raw(&old_slot(held(conn)))
                     .u8(0).u8(0).u8(0))
