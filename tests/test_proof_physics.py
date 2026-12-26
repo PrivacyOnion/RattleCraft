@@ -208,7 +208,7 @@ def melting():
 @proof("Gel de l'eau en glace (biomes froids)")
 def freezing():
     with Arena(size=4, view_distance=2) as w:
-        a = w.a; spot = (53, 50)                 # an ice plains chunk of this seed
+        a = w.a; spot = (-38, 168)               # an ice plains chunk of this seed
         a.tp(spot[0] * 16 + 8.5, 200, spot[1] * 16 + 8.5, wait=1.0)
         check(a.chunks[spot]["biomes"].count(12) == 256, f"not ice plains: {set(a.chunks[spot]['biomes'])}")
         x, z = spot[0] * 16 + 8, spot[1] * 16 + 8

@@ -380,6 +380,24 @@ SUITES: Tuple[SuiteSpec, ...] = (
         notes="proofs for boats, minecarts and ridden mobs (excluded by --fast)",
     ),
     SuiteSpec(
+        name="test_proof_world.py",
+        file="test_proof_world.py",
+        kind="self_managed",
+        notes="proofs for biomes, vegetation, underground and structures (excluded by --fast)",
+    ),
+    SuiteSpec(
+        name="test_proof_dimensions.py",
+        file="test_proof_dimensions.py",
+        kind="self_managed",
+        notes="proofs for the Nether and the End (excluded by --fast)",
+    ),
+    SuiteSpec(
+        name="test_proof_server.py",
+        file="test_proof_server.py",
+        kind="self_managed",
+        notes="proofs for snowfall, skins, anti-cheat, ambient sounds and load (excluded by --fast)",
+    ),
+    SuiteSpec(
         name="test_v26_live_world.py",
         file="test_v26_live_world.py",
         kind="self_managed",

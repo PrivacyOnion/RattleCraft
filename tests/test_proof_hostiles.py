@@ -169,8 +169,8 @@ def snow_golem():
         since = time.monotonic()
         a.wait_until(lambda c: any(o.get("kind") == 61 and o.get("type") == "object" and o.get("t", 0) >= since for o in list(c.ents.values())), 12)
         check(any(o.get("kind") == 61 and o.get("type") == "object" and o.get("t", 0) >= since for o in list(a.ents.values())), "no snowball thrown")
-        clear(a); a.fill((840, FLOOR, 792), (872, FLOOR, 824), 1); a.tp(856.5, Y, 814.5, 1.0)
-        a.setblock(856, Y, 808, 80); a.setblock(856, Y + 1, 808, 80); since = time.monotonic(); a.use(856, Y + 1, 808, 1, (86, 8, 0))
+        clear(a); a.fill((-616, FLOOR, 2680), (-584, FLOOR, 2712), 1); a.tp(-599.5, Y, 2702.5, 1.0)
+        a.setblock(-600, Y, 2696, 80); a.setblock(-600, Y + 1, 2696, 80); since = time.monotonic(); a.use(-600, Y + 1, 2696, 1, (86, 8, 0))
         a.wait_until(lambda c: c.mobs(97, since=since), 3); cold = a.mobs(97, since=since); check(cold, "no golem in the cold biome")
         time.sleep(3); e = a.ents[cold[0]["eid"]]; trail = a.block(int(math.floor(e["x"])), Y, int(math.floor(e["z"])))[0]
         check(trail == 78, f"no snow under the golem: block {trail}")

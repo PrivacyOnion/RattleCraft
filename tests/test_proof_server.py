@@ -1,0 +1,147 @@
+#!/usr/bin/env python3
+"""Live proofs of weather, skins, movement checks, ambient sounds and load."""
+import math
+import struct
+import time
+
+from prooflib import FLOOR, Arena, check, dec_varint, enc_str, enc_varint, main, proof
+
+Y = FLOOR + 1
+SNOWY = (-35 * 16 + 8, 166 * 16 + 8)          # ice plains of the proof seed
+
+
+def moves(a, *to, ground=True):
+    a.send(0x04, struct.pack(">ddd?", *to, ground))
+
+
+def corrections(a, since):
+    return len(a.pos_corrections) - since
+
+
+@proof("Neige qui tombe et se dépose")
+def snowfall():
+    x, z = SNOWY
+    with Arena(size=5, at=(x, z), view_distance=3) as w:
+        a = w.a
+        deck = [(x + dx, Y, z + dz) for dx in range(-5, 6) for dz in range(-5, 6)]
+        check(a.wait_until(lambda c: (x // 16, z // 16) in c.chunks, 8), "no chunk")
+        check(set(a.chunks[(x // 16, z // 16)]["biomes"]) <= {11, 12}, "not a snowy biome")
+        a.fill((x - 2, Y + 3, z - 2), (x + 2, Y + 3, z + 2), 1)          # a roof over the middle
+        a.cmd("/gamerule randomTickSpeed 600")
+        time.sleep(1.5)
+        check(not any(a.block(*p)[0] == 78 for p in deck), "it snows under a clear sky")
+        a.cmd("/weather rain 600")
+        a.wait_until(lambda c: sum(c.block(*p)[0] == 78 for p in deck) >= 30, 60)
+        snow = [p for p in deck if a.block(*p)[0] == 78]
+        check(len(snow) >= 30, f"only {len(snow)} cells turned white")
+        check(all(a.block(*p)[1] == 0 for p in snow), "1.8.9 snowfall lays a single layer")
+        under = [p for p in snow if abs(p[0] - x) <= 2 and abs(p[2] - z) <= 2]
+        check(not under, f"it snows under the roof: {under[:3]}")
+        a.tp(8.5, 110, 8.5, 1.5)
+        a.fill((3, FLOOR, 3), (13, FLOOR, 13), 1); time.sleep(3.0)
+        check(not any(a.block(x2, Y, z2)[0] == 78 for x2 in range(3, 14) for z2 in range(3, 14)), "it snows on the plains")
+    return f"{len(snow)} of {len(deck)} cells covered by one layer in the ice plains, none under a roof or on warm plains"
+
+
+@proof("Skins des joueurs")
+def skins():
+    with Arena(size=8) as w:
+        a = w.a
+        bob = w.player("Bob")
+        parts = lambda c, who: c.ents.get(who.eid, {}).get("meta", {}).get(10)
+        bob.send(0x15, enc_str("fr_FR") + bytes([8, 0, 1, 0x15]))
+        check(a.wait_until(lambda c: parts(c, bob) == 0x15, 4), f"Anna sees Bob's skin parts as {parts(a, bob)}")
+        cleo = w.player("Cleo")
+        check(cleo.wait_until(lambda c: parts(c, bob) == 0x15, 4), f"a newcomer sees {parts(cleo, bob)}")
+        bob.send(0x15, enc_str("fr_FR") + bytes([8, 0, 1, 0x7F]))
+        check(a.wait_until(lambda c: parts(c, bob) == 0x7F, 4), "a change is not passed on")
+        check(a.ents[bob.eid]["type"] == "player", "no player entity")
+    return "the shown skin parts (hat, sleeves, cape) reach those online, newcomers and later changes"
+
+
+@proof("Anti-triche / validation des mouvements")
+def anticheat():
+    with Arena(size=24) as w:
+        a = w.a; a.tp(8.5, Y, 8.5); a.survive(); time.sleep(0.5)
+        n = len(a.pos_corrections)
+        a.walk(9.75, 8.5)
+        time.sleep(0.4)
+        check(corrections(a, n) == 0, "an ordinary walk is rejected")
+        a.ticking = False        # from here the test writes the movement packets
+        moves(a, 28.5, Y, 8.5); time.sleep(0.6)
+        check(corrections(a, n) >= 1, "a 18-block leap in one packet is accepted")
+        check(math.dist(a.pos, (9.75, Y, 8.5)) < 1, f"put back at {a.pos}")
+        bob = w.player("Bob")
+        a.cmd(f"/tp Anna 9.75 {Y} 8.5", 0.6)
+        seen = lambda c: c.ents.get(a.eid)
+        check(bob.wait_until(seen, 3), "Bob does not see Anna")
+        check(math.dist((bob.ents[a.eid]["x"], bob.ents[a.eid]["z"]), (9.75, 8.5)) < 2, "others saw the cheated position")
+        kicked = False
+        since = time.monotonic()
+        for _ in range(130):
+            try:
+                moves(a, 9.75, Y + 8, 8.5, ground=False)
+            except OSError:
+                kicked = True
+                break
+            if any(pid == 0x40 for pid, _ in a.events):
+                kicked = True
+                break
+            time.sleep(0.05)
+        check(kicked or a.wait_until(lambda c: any(pid == 0x40 for pid, _ in c.events), 2), "hovering in survival is tolerated")
+        reason = next((data for pid, data in a.events if pid == 0x40), b"")
+        check(b"Flying" in reason, f"kicked for {reason[:60]}")
+    return "walking passes, an 18-block leap is undone, hovering 4 s in survival gets the player kicked for flying"
+
+
+@proof("Sons d'ambiance, grottes, Nether")
+def ambience():
+    with Arena(size=6, spawn_monsters="true", difficulty=2) as w:
+        a = w.a
+        bob = w.player("Bob")
+        a.tp(8.5, 30, 8.5, 0.5)
+        a.fill((5, 28, 5), (11, 34, 11), 1); a.fill((6, 29, 6), (10, 33, 10), 0)       # a sealed dark room
+        a.tp(8.5, 29, 8.5, 0.5)
+        bob.tp(72.5, 30, 72.5, 0.5)
+        bob.fill((69, 28, 69), (75, 34, 75), 89); bob.fill((70, 29, 70), (74, 33, 74), 0)  # the same, lit
+        bob.tp(72.5, 29, 72.5, 1.0)
+        since = time.monotonic()
+        a.wait_until(lambda c: c.heard("ambient.cave.cave", since), 40)
+        check(a.heard("ambient.cave.cave", since), "no cave sound in the dark")
+        time.sleep(1.0)
+        check(not bob.heard("ambient.cave.cave", since), "a lit room sounds like a dark cave")
+        a.cmd("/nether", 1.5)
+        since = time.monotonic()
+        a.wait_until(lambda c: c.heard("ambient.cave.cave", since) or c.heard("mob.ghast", since) or c.heard("mob.zombiepig", since), 40)
+        nether = sorted({s[1] for s in a.sound_log if s[0] >= since and ("mob." in s[1] or "ambient." in s[1])})
+        check(nether, "the Nether is silent")
+    return f"cave ambience in a dark room and not in a lit one; in the Nether: {', '.join(nether)}"
+
+
+@proof("Performance : tick 20 TPS, IA mobs parallèle, ECS")
+def load():
+    with Arena(size=28, spawn_monsters="true", difficulty=2) as w:
+        a = w.a
+        others = [w.player("Bob"), w.player("Cleo")]
+        for i, p in enumerate(others):
+            p.tp(-10.5 + 30 * i, Y, -8.5)
+        for i in range(300):
+            kind = ("Cow", "Pig", "Sheep", "Chicken", "Zombie", "Skeleton")[i % 6]
+            a.chat(f"/summon {kind} {-16 + i % 25 * 2} {Y} {-14 + i // 25 * 4}")
+            if i % 20 == 19:
+                time.sleep(0.1)
+        a.wait_until(lambda c: len(c.mobs()) >= 250, 30)
+        alive = len(a.mobs())
+        check(alive >= 250, f"only {alive} mobs")
+        time.sleep(8)
+        mark = len(a.chats)
+        a.cmd("/tps", 1.0)
+        report = next(c for c in a.chats[mark:] if "TPS" in c)
+        tps = float(report.split("TPS:")[1].split("|")[0])
+        mspt = float(report.split("MSPT:")[1].split("ms")[0])
+        check(tps >= 19.5 and mspt < 50, report)
+    return f"{alive} live mobs and 3 players: {report}"
+
+
+if __name__ == "__main__":
+    main()

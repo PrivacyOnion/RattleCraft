@@ -331,7 +331,7 @@ pub fn v25_push_ov(out: &mut Vec<(i32, i32, i32, u16)>, x0: i32, z0: i32, x: i32
 }
 
 // Deterministic Desert Well finder: searches outward from (0,0) for first desert chunk hitting 1/1000.
-pub fn first_desert_well_pos(seed: u64) -> (i32, i32, i32) {
+pub fn first_desert_well_pos(seed: u64, site: fn(i32, i32) -> (u8, i32)) -> (i32, i32, i32) {
     let mut r = 0i32;
     while r <= 200 {
         let mut cz = -r;
@@ -343,10 +343,9 @@ pub fn first_desert_well_pos(seed: u64) -> (i32, i32, i32) {
                     if (h % 1000) == 0 {
                         let ox = cx * 16 + (((h >> 16) % 16) as i32);
                         let oz = cz * 16 + (((h >> 32) % 16) as i32);
-                        let b = v25_biome_at(ox, oz, seed, 0);
-                        if b == 2 {
-                            let oy = v25_column_height(ox, oz, seed, 0, b);
-                            return (ox, oy, oz);
+                        let (b, ground) = site(ox, oz);
+                        if b == 2 || b == 17 {
+                            return (ox, ground + 1, oz);
                         }
                     }
                 }
@@ -782,54 +781,38 @@ fn v25_emit_desert_well(out: &mut Vec<(i32, i32, i32, u16)>, x0: i32, z0: i32, o
     }
 }
 
-fn v25_emit_nether_fortress(out: &mut Vec<(i32, i32, i32, u16)>, x0: i32, z0: i32, ox: i32, oy: i32, oz: i32) {
-    let nb = v25_bstate(112, 0);
-    let nbf = v25_bstate(113, 0);
-    let nbs = v25_bstate(114, 0);
+// Ornements de la forteresse posee sur les ponts en croix du generateur
+// (centre (ox, oz), tablier en y=52, on marche en y=53).
+fn v25_emit_nether_fortress(out: &mut Vec<(i32, i32, i32, u16)>, x0: i32, z0: i32, ox: i32, oz: i32) {
+    let brick = v25_bstate(112, 0);
+    let fence = v25_bstate(113, 0);
     let soul = v25_bstate(88, 0);
     let wart = v25_bstate(115, 2);
-    // Bridge along X + Nether Wart room + Blaze spawner balcony
-    let mut dx = -10i32;
-    while dx <= 10 {
-        let mut dz = -2i32;
-        while dz <= 2 {
-            v25_push_ov(out, x0, z0, ox + dx, oy, oz + dz, nb);
-            if v25_abs_i32(dz) == 2 {
-                v25_push_ov(out, x0, z0, ox + dx, oy + 1, oz + dz, nbf);
-            } else {
-                v25_push_ov(out, x0, z0, ox + dx, oy + 1, oz + dz, 0);
+    let stair = v25_bstate(114, 0);
+    // Piliers jusqu'a l'ocean de lave.
+    for d in [-28i32, -16, 16, 28].iter() {
+        for side in [-2i32, 2].iter() {
+            for y in 20..48i32 {
+                v25_push_ov(out, x0, z0, ox + *d, y, oz + *side, brick);
+                v25_push_ov(out, x0, z0, ox + *side, y, oz + *d, brick);
             }
-            dz += 1;
-        }
-        dx += 1;
-    }
-    // Pillars down to lava
-    let pillars: [i32; 3] = [-8, 0, 8];
-    for px in pillars.iter() {
-        let mut py = 28i32;
-        while py < oy {
-            v25_push_ov(out, x0, z0, ox + *px, py, oz - 2, nb);
-            v25_push_ov(out, x0, z0, ox + *px, py, oz + 2, nb);
-            py += 1;
         }
     }
-    // Wart stairwell room
-    let mut wx = -2i32;
-    while wx <= 2 {
-        let mut wz = 3i32;
-        while wz <= 7 {
-            v25_push_ov(out, x0, z0, ox + wx, oy, oz + wz, soul);
-            if v25_abs_i32(wx) <= 1 && wz >= 4 && wz <= 6 {
-                v25_push_ov(out, x0, z0, ox + wx, oy + 1, oz + wz, wart);
-            }
-            wz += 1;
+    // Jardin de verrues dans l'angle sud-est, borde d'une cloture.
+    for dx in 3..=9i32 {
+        for dz in 3..=9i32 {
+            let edge = dx == 9 || dz == 9 || dx == 3 || dz == 3;
+            v25_push_ov(out, x0, z0, ox + dx, 52, oz + dz, if edge { brick } else { soul });
+            v25_push_ov(out, x0, z0, ox + dx, 53, oz + dz, if !edge { wart } else if dx == 9 || dz == 9 { fence } else { 0 });
+            v25_push_ov(out, x0, z0, ox + dx, 54, oz + dz, 0);
         }
-        wx += 1;
     }
-    v25_push_ov(out, x0, z0, ox, oy + 1, oz + 3, nbs);
-    // Blaze balcony
-    v25_push_ov(out, x0, z0, ox + 10, oy + 1, oz, v25_bstate(52, 0));
-    v25_push_ov(out, x0, z0, ox + 10, oy, oz, nb);
+    v25_push_ov(out, x0, z0, ox + 3, 53, oz + 6, stair);
+    // Une cage a blazes au bout de deux bras, un coffre le long des deux autres.
+    v25_push_ov(out, x0, z0, ox + 30, 53, oz, v25_bstate(52, 0));
+    v25_push_ov(out, x0, z0, ox - 30, 53, oz, v25_bstate(52, 0));
+    v25_push_ov(out, x0, z0, ox + 1, 53, oz + 24, v25_bstate(54, 0));
+    v25_push_ov(out, x0, z0, ox - 1, 53, oz - 24, v25_bstate(54, 0));
 }
 
 fn v25_emit_end_structures(out: &mut Vec<(i32, i32, i32, u16)>, x0: i32, z0: i32) {
@@ -907,7 +890,41 @@ fn v25_emit_end_structures(out: &mut Vec<(i32, i32, i32, u16)>, x0: i32, z0: i32
     }
 }
 
-pub fn structure_overrides_for_chunk(seed: u64, cx: i32, cz: i32, dim: i32) -> Vec<(i32, i32, i32, u16)> {
+// Habitants des structures dont le centre tombe dans ce chunk :
+// (type, variante, x, y, z). Meme placement que les blocs ci-dessous.
+pub fn structure_mobs(seed: u64, cx: i32, cz: i32,
+                      site: fn(i32, i32) -> (u8, i32)) -> Vec<(i32, i32, f64, f64, f64)> {
+    let mut out: Vec<(i32, i32, f64, f64, f64)> = Vec::new();
+    let rx = v25_floor_div(cx, 32);
+    let rz = v25_floor_div(cz, 32);
+    let h = v25_hash2i(rx, rz, seed ^ 0x5720);
+    if cx != rx * 32 + 4 + ((h % 20) as i32) || cz != rz * 32 + 4 + (((h >> 12) % 20) as i32) { return out; }
+    let ox = cx * 16 + 8;
+    let oz = cz * 16 + 8;
+    let (biome, ground) = site(ox, oz);
+    let (x, y, z) = (ox as f64 + 0.5, (ground + 1) as f64, oz as f64 + 0.5);
+    let village = matches!(biome, 1 | 35 | 129) || (matches!(biome, 2 | 17) && ((h >> 24) & 1) != 0);
+    if village {
+        for (dx, dz) in [(3.0, 0.0), (-3.0, 0.0), (0.0, 3.0), (0.0, -3.0)].iter() {
+            out.push((120, -1, x + dx, y, z + dz));
+        }
+    } else if matches!(biome, 6 | 134) {
+        out.push((66, 0, x, v25_max_i32(65, ground + 2) as f64, z));
+    } else if matches!(biome, 0 | 24) && ground < 55 {
+        // Trois gardiens anciens et leur suite, autour de la salle au tresor.
+        for (dx, dy, dz) in [(-5.0, 3.0, 0.0), (5.0, 3.0, 0.0), (0.0, 6.0, 0.0)].iter() {
+            out.push((68, 1, x + dx, 44.0 + dy, z + dz));
+        }
+        for (dx, dz) in [(-4.0, -4.0), (4.0, -4.0), (-4.0, 4.0), (4.0, 4.0)].iter() {
+            out.push((68, 0, x + dx, 46.0, z + dz));
+        }
+    }
+    out
+}
+
+// `site` donne le biome et la hauteur du terrain tel qu'il est genere.
+pub fn structure_overrides_for_chunk(seed: u64, cx: i32, cz: i32, dim: i32,
+                                     site: fn(i32, i32) -> (u8, i32)) -> Vec<(i32, i32, i32, u16)> {
     let mut out: Vec<(i32, i32, i32, u16)> = Vec::new();
     let x0 = cx * 16;
     let z0 = cz * 16;
@@ -917,24 +934,11 @@ pub fn structure_overrides_for_chunk(seed: u64, cx: i32, cz: i32, dim: i32) -> V
         return out;
     }
     if dim == -1 {
-        // Nether Fortress on 16x16 chunk grid
-        let rx = v25_floor_div(cx, 16);
-        let rz = v25_floor_div(cz, 16);
-        let mut dx = -1i32;
-        while dx <= 1 {
-            let mut dz = -1i32;
-            while dz <= 1 {
-                let h = v25_hash2i(rx + dx, rz + dz, seed ^ 0xF027);
-                let fx = (rx + dx) * 16 + ((h % 10) as i32);
-                let fz = (rz + dz) * 16 + (((h >> 8) % 10) as i32);
-                let ox = fx * 16 + 8;
-                let oz = fz * 16 + 8;
-                if v25_abs_i32(ox - (x0 + 8)) <= 24 && v25_abs_i32(oz - (z0 + 8)) <= 24 {
-                    v25_emit_nether_fortress(&mut out, x0, z0, ox, 62, oz);
-                }
-                dz += 1;
-            }
-            dx += 1;
+        // Une forteresse tous les 256 blocs, centree sur la croix des ponts.
+        let ox = v25_floor_div(x0, 256) * 256 + 128;
+        let oz = v25_floor_div(z0, 256) * 256 + 128;
+        if v25_abs_i32(ox - (x0 + 8)) <= 40 && v25_abs_i32(oz - (z0 + 8)) <= 40 {
+            v25_emit_nether_fortress(&mut out, x0, z0, ox, oz);
         }
         return out;
     }
@@ -965,20 +969,20 @@ pub fn structure_overrides_for_chunk(seed: u64, cx: i32, cz: i32, dim: i32) -> V
             let ox = scx * 16 + 8;
             let oz = scz * 16 + 8;
             if v25_abs_i32(ox - (x0 + 8)) <= 28 && v25_abs_i32(oz - (z0 + 8)) <= 28 {
-                let biome = v25_biome_at(ox, oz, seed, 0);
-                let oy = v25_column_height(ox, oz, seed, 0, biome);
+                let (biome, ground) = site(ox, oz);
+                let oy = ground + 1;
                 match biome {
-                    1 | 35 => v25_emit_village(&mut out, x0, z0, ox, oy, oz, biome),
-                    2 => {
+                    1 | 35 | 129 => v25_emit_village(&mut out, x0, z0, ox, oy, oz, biome),
+                    2 | 17 => {
                         if ((h >> 24) & 1) == 0 {
                             v25_emit_desert_temple(&mut out, x0, z0, ox, oy, oz);
                         } else {
-                            v25_emit_village(&mut out, x0, z0, ox, oy, oz, biome);
+                            v25_emit_village(&mut out, x0, z0, ox, oy, oz, 2);
                         }
                     }
-                    21 => v25_emit_jungle_temple(&mut out, x0, z0, ox, oy, oz),
-                    6 => v25_emit_witch_hut(&mut out, x0, z0, ox, v25_max_i32(64, oy), oz),
-                    0 => v25_emit_ocean_monument(&mut out, x0, z0, ox, 44, oz),
+                    21 | 22 => v25_emit_jungle_temple(&mut out, x0, z0, ox, oy, oz),
+                    6 | 134 => v25_emit_witch_hut(&mut out, x0, z0, ox, v25_max_i32(64, oy), oz),
+                    0 | 24 => if ground < 55 { v25_emit_ocean_monument(&mut out, x0, z0, ox, 44, oz) },
                     _ => {}
                 }
             }
@@ -992,10 +996,9 @@ pub fn structure_overrides_for_chunk(seed: u64, cx: i32, cz: i32, dim: i32) -> V
     if (dw_h % 1000) == 0 {
         let ox = cx * 16 + (((dw_h >> 16) % 16) as i32);
         let oz = cz * 16 + (((dw_h >> 32) % 16) as i32);
-        let b = v25_biome_at(ox, oz, seed, 0);
-        if b == 2 {
-            let oy = v25_column_height(ox, oz, seed, 0, b);
-            v25_emit_desert_well(&mut out, x0, z0, ox, oy, oz);
+        let (b, ground) = site(ox, oz);
+        if b == 2 || b == 17 {
+            v25_emit_desert_well(&mut out, x0, z0, ox, ground + 1, oz);
         }
     }
 
@@ -1158,7 +1161,7 @@ pub fn chunk_256_grid_fill(seed: u64, level_type: &str, cx: i32, cz: i32, dim: i
 
     // Apply deterministic structure overrides (skip on FLAT overworld)
     if !(dim == 0 && lt_code == 1) {
-        let ov = structure_overrides_for_chunk(seed, cx, cz, dim);
+        let ov = structure_overrides_for_chunk(seed, cx, cz, dim, |_, _| (1, 64));
         for item in ov.iter() {
             let (wx, wy, wz, st) = *item;
             v25_grid_set(&mut grid, wx - x0, wy, wz - z0, st);

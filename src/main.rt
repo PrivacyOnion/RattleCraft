@@ -666,12 +666,6 @@ fn overworld_height(x: i32, z: i32) -> i32 {
             let hills = fbm(fx / 28.0, fz / 28.0, 23, 3);
             return (40.0 + base * 85.0 + (hills - 0.5) * 55.0).clamp(16.0, 236.0) as i32;
         }
-        Some(3) => {
-            let fx = x as f32 / 4.0; let fz = z as f32 / 4.0;
-            let base = fbm(fx / 90.0, fz / 90.0, 11, 4);
-            let hills = fbm(fx / 28.0, fz / 28.0, 23, 3);
-            return (54.0 + base * 15.0 + (hills - 0.5) * 8.0).clamp(16.0, 160.0) as i32;
-        }
         Some(4) => {
             let fx = x as f32; let fz = z as f32;
             let base = fbm(fx / 110.0, fz / 110.0, 11, 4);
@@ -680,17 +674,81 @@ fn overworld_height(x: i32, z: i32) -> i32 {
         }
         _ => {}
     }
-    let fx = x as f32;
-    let fz = z as f32;
-    let base = fbm(fx / 90.0, fz / 90.0, 11, 4);
-    let hills = fbm(fx / 28.0, fz / 28.0, 23, 3);
-    let mountain_mask = fbm(fx / 220.0, fz / 220.0, 37, 2);
-    let mountains = if mountain_mask > 0.68 {
-        (mountain_mask - 0.68) * 110.0 * (0.5 + hills)
-    } else {
-        0.0
-    };
-    (54.0 + base * 15.0 + (hills - 0.5) * 8.0 + mountains) as i32
+    // Le relief depend des biomes : calcule une fois par chunk puis garde.
+    type Heights = HashMap<(i32, i32), Arc<Vec<u8>>>;
+    static HEIGHTS: std::sync::OnceLock<std::sync::Mutex<Heights>> = std::sync::OnceLock::new();
+    let heights = HEIGHTS.get_or_init(|| std::sync::Mutex::new(HashMap::new()));
+    let key = (x >> 4, z >> 4);
+    let at = ((z & 15) * 16 + (x & 15)) as usize;
+    let known = heights.lock().get(&key).map(Arc::clone);
+    if let Some(chunk) = known { return chunk[at] as i32; }
+    let made = Arc::new(chunk_heights(key.0, key.1));
+    let h = made[at] as i32;
+    let mut all = heights.lock();
+    if all.len() >= 16_384 { all.clear(); }
+    all.insert(key, made);
+    h
+}
+
+// Hauteurs des 256 colonnes d'un chunk : mers creuses, terres emergees,
+// rivieres, marais a fleur d'eau et collines extremes, en pente douce.
+fn chunk_heights(cx: i32, cz: i32) -> Vec<u8> {
+    let mut layers: HashMap<(i32, i32, i32), i32> = HashMap::new();
+    let (x0, z0) = (cx * 16, cz * 16);
+    let seed = world_seed();
+    // Biomes releves aux coins (tous les 16 blocs) et tous les 4 blocs.
+    let mut corners: Vec<i32> = Vec::new();
+    for j in 0..2i32 {
+        for i in 0..2i32 {
+            corners.push(gl_biome_stage_cached(x0 + i * 16, z0 + j * 16, seed, 42, &mut layers));
+        }
+    }
+    let mut rivers: Vec<f32> = Vec::new();
+    for j in 0..5i32 {
+        for i in 0..5i32 {
+            let b = gl_biome_stage_cached(x0 + i * 4, z0 + j * 4, seed, 42, &mut layers);
+            rivers.push(if b == 7 || b == 11 { 1.0 } else { 0.0 });
+        }
+    }
+    let mut out: Vec<u8> = Vec::new();
+    for dz in 0..16i32 {
+        for dx in 0..16i32 {
+            let (x, z) = (x0 + dx, z0 + dz);
+            let (fx, fz) = (x as f32, z as f32);
+            let base = fbm(fx / 90.0, fz / 90.0, 11, 4);
+            let hills = fbm(fx / 28.0, fz / 28.0, 23, 3);
+            let mountain_mask = fbm(fx / 220.0, fz / 220.0, 37, 2);
+            let mountains = if mountain_mask > 0.68 {
+                (mountain_mask - 0.68) * 110.0 * (0.5 + hills)
+            } else {
+                0.0
+            };
+            let raw = 54.0 + base * 15.0 + (hills - 0.5) * 8.0 + mountains;
+            let land = raw.max(64.0 + hills * 3.0);
+            let of = |b: i32| match b {
+                0 => (raw - 9.0).min(56.0),
+                24 => 40.0 + hills * 9.0,
+                6 | 134 => if fbm(fx / 9.0, fz / 9.0, 41, 2) > 0.5 { 63.7 } else { 61.6 },
+                3 | 34 | 131 | 162 => land + 10.0 + hills * 34.0,
+                _ => land,
+            };
+            let (tx, tz) = (dx as f32 / 16.0, dz as f32 / 16.0);
+            let near_row = of(corners[0]) * (1.0 - tx) + of(corners[1]) * tx;
+            let far_row = of(corners[2]) * (1.0 - tx) + of(corners[3]) * tx;
+            let mut h = near_row * (1.0 - tz) + far_row * tz;
+            // Le spawn (8, 8) reste sur la terre ferme.
+            let dry = (((x - 8).abs().max((z - 8).abs()) as f32 - 48.0) / 32.0).clamp(0.0, 1.0);
+            if h < land { h = land + (h - land) * dry; }
+            let (gx, gz) = (dx / 4, dz / 4);
+            let (ux, uz) = ((dx - gx * 4) as f32 / 4.0, (dz - gz * 4) as f32 / 4.0);
+            let node = |i: i32, j: i32| rivers[(j * 5 + i) as usize];
+            let river = dry * ((node(gx, gz) * (1.0 - ux) + node(gx + 1, gz) * ux) * (1.0 - uz)
+                + (node(gx, gz + 1) * (1.0 - ux) + node(gx + 1, gz + 1) * ux) * uz);
+            if river > 0.0 && h > 60.0 && h < 69.0 { h += (60.0 - h) * river; }
+            out.push(h as u8);
+        }
+    }
+    out
 }
 
 
@@ -1057,7 +1115,8 @@ fn generated_block_map(x: i32, y: i32, z: i32, map: Option<&GlBiomeMap>,
             let r = hash2i(x.div_euclid(5), z.div_euclid(5), 77) % 3;
             return if r == 0 { (3 << 4) | 2 } else if r == 1 { (3 << 4) | 1 } else { 2 << 4 };
         }
-        if biome == 16 || biome == 26 || h <= 64 {
+        // Sable des plages et des fonds ; le fond d'un marais reste en terre.
+        if biome == 16 || biome == 26 || (h < 63 && biome != 6) {
             return 12 << 4; // plage / bord de mer
         }
         if biome == 25 {
@@ -1072,10 +1131,17 @@ fn generated_block_map(x: i32, y: i32, z: i32, map: Option<&GlBiomeMap>,
         }
         return 2 << 4; // herbe (marais compris, couleur via biome)
     }
-    if y == h + 1 && h > 63 {
-        return surface_vegetation(x, z, biome);
+    // Ni fleurs ni arbres sur un monde plat.
+    let flat = matches!(WORLD_TYPE.get(), Some(1));
+    if y == h + 1 && h >= 63 && !flat {
+        let plant = surface_vegetation(x, z, biome);
+        // Une grande plante a besoin de ses deux cases libres.
+        if plant >> 4 == 175 && tree_block_map(x, h + 2, z, map) != 0 {
+            return (31 << 4) | 1;
+        }
+        return plant;
     }
-    if y == h + 2 && h > 63 && surface_vegetation(x, z, biome) >> 4 == 175 {
+    if y == h + 2 && h >= 63 && !flat && surface_vegetation(x, z, biome) >> 4 == 175 {
         return (175 << 4) | 8; // moitie haute
     }
     if y == h + 2 && biome_is_desert(biome) && h > 63 {
@@ -1199,8 +1265,24 @@ fn tree_species(biome: u8) -> (i32, u16, u16, u16, i32, i32) {
         6 => (2, 17, 0, 18, 4, 6),            // marais
         1 | 129 => (1, 17, 0, 18, 4, 6),      // plaines, rare
         34 => (2, 17, 1, 18, 6, 9),           // extreme hills boisee
+        14 => (3, 99, 0, 99, 4, 6),           // champignons geants
         _ => (0, 17, 0, 18, 4, 6),            // desert, mesa, ocean, neige...
     }
+}
+
+// Pied (meta 10) puis chapeau : plat et brun, ou en dome et rouge.
+fn huge_mushroom(dx: i32, dy: i32, dz: i32, trunk: i32, brown: bool) -> u16 {
+    let (ax, az) = (dx.abs(), dz.abs());
+    let cap: u16 = if brown { (99 << 4) | 14 } else { (100 << 4) | 14 };
+    if ax > 2 || az > 2 || dy < 1 { return 0; }
+    if brown {
+        if dy == trunk + 1 && !(ax == 2 && az == 2) { return cap; }
+    } else {
+        if dy == trunk + 1 && ax <= 1 && az <= 1 { return cap; }
+        if dy >= trunk - 1 && dy <= trunk && (ax == 2) != (az == 2) { return cap; }
+    }
+    if dx == 0 && dz == 0 && dy <= trunk { return (99 << 4) | 10; }
+    0
 }
 
 fn tree_block(x: i32, y: i32, z: i32) -> u16 {
@@ -1218,20 +1300,44 @@ fn tree_block_map(x: i32, y: i32, z: i32, map: Option<&GlBiomeMap>) -> u16 {
         let lz = 2 + ((r >> 16) % 12) as i32;
         let ox = cx * 16 + lx;
         let oz = cz * 16 + lz;
-        if (x - ox).abs() > 2 || (z - oz).abs() > 2 {
+        // 3 : les lianes des marais pendent autour de la canopee.
+        if (x - ox).abs() > 3 || (z - oz).abs() > 3 {
             continue;
         }
         let h = overworld_height(ox, oz);
-        if h <= 64 || h > 90 {
+        if h < 62 || h > 105 || matches!(WORLD_TYPE.get(), Some(1)) {
             continue;
         }
         let biome = gl_biome_for_generation(map, ox, oz, h);
+        // Seuls les arbres des marais poussent les pieds dans l'eau.
+        if h < 63 && biome != 6 {
+            continue;
+        }
         let (attempts, log_id, meta, leaf_id, tmin, tmax) = tree_species(biome);
         if t >= attempts || r % 100 >= 72 {
             continue; // densite effective ~72 % des tentatives
         }
+        // Une forêt melange un bouleau pour quatre chenes.
+        let meta = if matches!(biome, 4 | 18) && (r >> 32) % 5 == 0 { 2 } else { meta };
         let trunk = tmin + ((r >> 24) % ((tmax - tmin + 1) as u64)) as i32;
         let dy = y - h;
+        if biome == 14 {
+            let block = huge_mushroom(x - ox, dy, z - oz, trunk, (r >> 40) & 1 == 0);
+            if block != 0 { return block; }
+            continue;
+        }
+        let (ax, az) = ((x - ox).abs(), (z - oz).abs());
+        if ax == 3 || az == 3 {
+            if biome == 6 && (3..=12).contains(&lx) && (3..=12).contains(&lz)
+                && ax.min(az) <= 1 && dy >= trunk - 3 && dy < trunk
+                && hash2i(x, z, 4245) % 3 == 0
+            {
+                // accrochee au feuillage, du cote de l'arbre
+                let side = if x - ox == 3 { 2 } else if ox - x == 3 { 8 } else if z - oz == 3 { 4 } else { 1 };
+                return (106 << 4) | side;
+            }
+            continue;
+        }
         if x == ox && z == oz && dy >= 1 && dy <= trunk {
             return (log_id << 4) | meta;
         }
@@ -1671,6 +1777,8 @@ struct Shared {
     // Terrain genere (sans editions ni grottes) par (dim, cx, cz), 64 Kio chacun.
     base_chunk_cache: HashMap<(i32, i32, i32), Arc<Vec<u16>>>,
     gen_spawners: HashMap<(i32, i32, i32), Vec<(i32, i32, i32)>>,
+    settled: HashSet<(i32, i32)>,
+    arrivals: Vec<(i32, i32, f64, f64, f64)>,
     // v16 server.properties
     motd: String,
     max_players: i32,
@@ -1841,11 +1949,22 @@ fn base_chunk(world: &World, dim: i32, cx: i32, cz: i32) -> Arc<Vec<u16>> {
         }
     }
     let made = Arc::new(blocks);
+    let residents = if dim == 0 && !matches!(WORLD_TYPE.get(), Some(1)) && (cx.abs() > 1 || cz.abs() > 1) {
+        bridge::world::structure_mobs(world_seed(), cx, cz, structure_site)
+    } else { Vec::new() };
     let mut g = world.lock();
     if !found.is_empty() { g.gen_spawners.insert(key, found); }
+    // Une seule fois par monde : les habitants arrivent quand le chunk est cree.
+    if !residents.is_empty() && g.settled.insert((cx, cz)) { g.arrivals.extend(residents); }
     if g.base_chunk_cache.len() >= BASE_CHUNK_CACHE_MAX { g.base_chunk_cache.clear(); }
     g.base_chunk_cache.insert(key, Arc::clone(&made));
     made
+}
+
+// Biome et sol reels d'une colonne, pour ancrer les structures.
+fn structure_site(x: i32, z: i32) -> (u8, i32) {
+    let h = overworld_height(x, z);
+    (biome_at(x, z, h), h)
 }
 
 // Petites mares : lave en surface ou sous terre, plus rarement qu'en vanilla.
@@ -1892,6 +2011,18 @@ fn carve_springs(cx: i32, cz: i32, blocks: &mut Vec<u16>) {
         if around.iter().filter(|b| **b == 0).count() != 1 || around.iter().filter(|b| **b == 1).count() != 3 { continue; }
         let fluid: u16 = if water < 2 { water += 1; 9 } else if lava < 1 && y < 40 { lava += 1; 11 } else { break };
         if let Some(slot) = blocks.get_mut(((y * 16 + z) * 16 + x) as usize) { *slot = fluid << 4; }
+        // La source coule deja : dans l'ouverture puis jusqu'au sol. Calcule
+        // a la generation, sans charger les ticks de fluide.
+        let (ox, oz) = if get(blocks, x + 1, y, z) == 0 { (x + 1, z) }
+            else if get(blocks, x - 1, y, z) == 0 { (x - 1, z) }
+            else if get(blocks, x, y, z + 1) == 0 { (x, z + 1) } else { (x, z - 1) };
+        let flowing: u16 = (fluid - 1) << 4;
+        let mut fall = y;
+        while fall > 4 && get(blocks, ox, fall, oz) == 0 {
+            let level: u16 = if fall == y { 1 } else { 9 };
+            if let Some(slot) = blocks.get_mut(((fall * 16 + oz) * 16 + ox) as usize) { *slot = flowing | level; }
+            fall -= 1;
+        }
     }
 }
 
@@ -1906,7 +2037,7 @@ fn decorate_base(dim: i32, cx: i32, cz: i32, blocks: &mut Vec<u16>) {
         carve_springs(cx, cz, blocks);
     }
     let (x0, z0) = (cx.wrapping_mul(16), cz.wrapping_mul(16));
-    for (wx, wy, wz, st) in bridge::world::structure_overrides_for_chunk(world_seed(), cx, cz, dim) {
+    for (wx, wy, wz, st) in bridge::world::structure_overrides_for_chunk(world_seed(), cx, cz, dim, structure_site) {
         let (lx, lz) = (wx.wrapping_sub(x0), wz.wrapping_sub(z0));
         if lx >= 0 && lx < 16 && lz >= 0 && lz < 16 && wy >= 0 && wy < 128 {
             if let Some(slot) = blocks.get_mut(((wy * 16 + lz) * 16 + lx) as usize) { *slot = st; }
@@ -3215,6 +3346,7 @@ fn chest_table_v5(table: i32) -> Vec<(u32, i16, i16, u8, u8)> {
             add(5, 297, 0, 1, 3); add(5, 372, 0, 3, 7); add(5, 329, 0, 1, 1);
             add(5, 417, 0, 1, 1); add(5, 418, 0, 1, 1); add(5, 419, 0, 1, 1);
             add(5, 49, 0, 1, 4); add(5, 259, 0, 1, 1);
+            add(5, 283, 0, 1, 1); add(5, 315, 0, 1, 1);
         }
     }
     v
@@ -4027,6 +4159,27 @@ fn ent_mirror_sync_locked(g: &mut Shared, dim: i32, counter: u64)
                 }
                 y_fix.push((eid, y as f32));
             } else if walks { y = mob_ground(edits_ref(g, dim), dim, ex, at, ez); }
+            else if dim == 0 && estate != 4 && kind == 65 {
+                // La chauve-souris vit aussi sous terre : elle volette et
+                // rebondit sur la roche au lieu d'etre remontee en surface.
+                if estate != 6 { y = ey + ((counter as f64 * 0.23 + eid as f64).sin() * 0.14) as f32 as f64; }
+                let rock = |g: &Shared, x: f64, y: f64, z: f64| known_block(g, dim, block_coord(x), y.floor() as i32, block_coord(z))
+                    .map(|b| is_solid_id(b >> 4)).unwrap_or(false);
+                if rock(g, ex, y, ez) {
+                    // Plafond ou sol : on garde l'altitude ; paroi : la place.
+                    y = ey;
+                    if rock(g, ex, y, ez) {
+                        if let Some((ox, _, oz)) = current { ex = ox; ez = oz; }
+                    }
+                }
+                let store = ent_store_mut(g, dim);
+                let i = store.index_of(eid);
+                if i >= 0 {
+                    ent_set_f32(&mut store.x, i as usize, ex as f32);
+                    ent_set_f32(&mut store.y, i as usize, y as f32);
+                    ent_set_f32(&mut store.z, i as usize, ez as f32);
+                }
+            }
             else if dim == 0 && estate != 4 && ent_can_fly(kind as u8) {
                 let ground = (overworld_height(block_coord(ex), block_coord(ez)) + 1) as f64;
                 if y < ground + 2.0 { y = ground + 2.0; }
@@ -5622,6 +5775,7 @@ fn save_state(world: &World) -> bool {
         s.push_str(&format!("WSPAWN {} {} {}\n", g.world_spawn.0, g.world_spawn.1, g.world_spawn.2));
         if g.dragon_defeated { s.push_str("DRAGON 1\n"); }
         for n in g.seen_credits.iter() { s.push_str(&format!("CREDITS {}\n", n)); }
+        for (cx, cz) in g.settled.iter() { s.push_str(&format!("SETTLED {} {}\n", cx, cz)); }
         s.push_str(&format!("T {} {}\n", g.time, g.weather));
         for (dim, map) in [(0, &g.edits), (-1, &g.edits_nether), (1, &g.edits_end)].iter() {
             for (_ck, bucket) in map.chunks.iter() {
@@ -5894,6 +6048,8 @@ fn load_state(world: &World) {
             g.world_spawn = (num(1) as i32, num(2) as i32, num(3) as i32);
         } else if kind == "DRAGON" {
             g.dragon_defeated = true;
+        } else if kind == "SETTLED" && parts.len() >= 3 {
+            g.settled.insert((num(1) as i32, num(2) as i32));
         } else if kind == "CREDITS" {
             if let Some(nm) = parts.get(1) { g.seen_credits.push(nm.to_string()); }
         } else if kind == "WORLDGEN" || kind == "SAVEFORMAT" || kind == "END_STATE" {
@@ -8244,11 +8400,9 @@ fn v17_random_tick(world: &World, counter: u64) {
                 match id {
                     78 => {
                         // Vanilla : la neige ne fond qu'a la lumiere des blocs (> 11).
+                        // La neige qui tombe ne fait qu'une couche en 1.8.9.
                         if v19_block_light_at(world, dim, x, y, z) > 11 {
                             set_block_dim(world, dim, x, y, z, 0);
-                        } else if weather > 0 && dim == 0 && biome_cold && meta < 7 {
-                            let nm = bridge::world::weather_snow_accumulate(meta as u8, 7);
-                            set_block_dim(world, dim, x, y, z, (78 << 4) | (nm as u16));
                         }
                     }
                     80 => {
@@ -8356,12 +8510,13 @@ fn v17_player_environment(world: &World, counter: u64) {
                 broadcast_dim(world, *dim, -1, 0x2A,
                     &particle_payload(19, x + 2.0, y + 1.0, z + 2.0, 5));
             }
-            // Sons ambiance: grotte sous terre, Nether, nuit.
+            // Sons ambiance: vanilla, dans le noir des grottes et au Nether.
             if counter % 600 == 0 {
                 let snd = if *dim == -1 { "ambient.cave.cave" }
                     else if *y < 40.0 { "ambient.cave.cave" }
                     else { "ambient.weather.rain" };
-                if *dim == -1 || *y < 40.0 {
+                let dark = *y < 40.0 && v19_block_light_at(world, *dim, bx, by + 1, bz) < 8;
+                if *dim == -1 || dark {
                     let _ = send_packet(tx, true, 0x29,
                         &sound_payload(snd, *x, *y, *z, 0.7, 80));
                 }
@@ -9604,6 +9759,20 @@ fn world_tick(world: World, queue: LogQueue) {
         enderman_tick(&world);
         if counter % 2 == 0 { enderman_stare(&world); }
         v26_elder_guardian_tick(&world, counter);
+        mob_voice_tick(&world, counter);
+        let arrivals: Vec<(i32, i32, f64, f64, f64)> = { let mut g = world.lock(); g.arrivals.drain(..).collect() };
+        for (kind, variant, x, y, z) in arrivals {
+            let eid = if variant < 0 { spawn_mob(&world, kind, x, y, z, 0) }
+                else { spawn_mob_variant(&world, kind, variant, x, y, z, 0) };
+            // Sorciere et gardiens d'une structure ne disparaissent jamais.
+            let mut g = world.lock();
+            let store = ent_store_mut(&mut g, 0);
+            let i = store.index_of(eid);
+            if i >= 0 {
+                let flags = ent_get_i32(&store.flags, i as usize) | 128;
+                ent_set_i32(&mut store.flags, i as usize, flags);
+            }
+        }
         v26_zombie_cure_tick(&world);
         // v26: foudre 0x2C pendant orage (weather == 2) + transformation mobs
         if counter % 20 == 0 {
@@ -15659,11 +15828,10 @@ fn gl_eval_layer_inner(stage: i32, x: i32, z: i32, seed: u64,
                 && rng.next_int(2) == 0 { 1 } else { v }
         }
         8 => {
-            // AddSnow: terre -> neigeux 1/6, froid 1/5, sinon chaud/tempere
+            // AddSnow vanilla : neigeux 1/6, froid 1/6, sinon chaud. Le
+            // tempere ne nait que de la frontiere chaud/froid (stage 10).
             if gl_is_oceanic(v) { return v; }
-            if rng.next_int(6) == 0 { return 4; }
-            if rng.next_int(5) == 0 { return 3; }
-            if rng.next_int(2) == 0 { 1 } else { 2 }
+            match rng.next_int(6) { 0 => 4, 1 => 3, _ => 1 }
         }
         10 => {
             // AddEdge cool: chaud adjacent froid/neigeux -> tempere
@@ -15678,19 +15846,19 @@ fn gl_eval_layer_inner(stage: i32, x: i32, z: i32, seed: u64,
             v
         }
         11 => {
-            // AddEdge heat: froid adjacent chaud -> tempere
-            if v == 3 || v == 4 {
+            // AddEdge heat: neigeux adjacent chaud ou tempere -> froid
+            if v == 4 {
                 let n = gl_eval_layer_memo(p, x, z - 1, seed, cache);
                 let s = gl_eval_layer_memo(p, x, z + 1, seed, cache);
                 let w = gl_eval_layer_memo(p, x - 1, z, seed, cache);
                 let e = gl_eval_layer_memo(p, x + 1, z, seed, cache);
-                if n == 1 || s == 1 || w == 1 || e == 1 { return 2; }
+                if [n, s, w, e].iter().any(|c| *c == 1 || *c == 2) { return 3; }
             }
             v
         }
         12 => {
-            // AddEdge special: chaud -> special 1/13
-            if v == 1 && rng.next_int(13) == 0 { 5 } else { v }
+            // AddEdge special 1/13 : plateau mesa, jungle ou mega taiga
+            if (1..=3).contains(&v) && rng.next_int(13) == 0 { v + 4 } else { v }
         }
         16 => {
             // DeepOcean: ocean entoure d'ocean -> deep ocean 24
@@ -15698,7 +15866,10 @@ fn gl_eval_layer_inner(stage: i32, x: i32, z: i32, seed: u64,
                 && gl_is_oceanic(gl_eval_layer_memo(p, x, z - 1, seed, cache))
                 && gl_is_oceanic(gl_eval_layer_memo(p, x, z + 1, seed, cache))
                 && gl_is_oceanic(gl_eval_layer_memo(p, x - 1, z, seed, cache))
-                && gl_is_oceanic(gl_eval_layer_memo(p, x + 1, z, seed, cache)) { 24 } else { v }
+                && gl_is_oceanic(gl_eval_layer_memo(p, x + 1, z, seed, cache)) {
+                // AddMushroomIsland : rare, en pleine mer
+                if rng.next_int(100) == 0 { 14 } else { 24 }
+            } else { v }
         }
         20 => {
             // RiverInit: terre -> id aleatoire 2..300001, ocean -> 0
@@ -15725,8 +15896,10 @@ fn gl_eval_layer_inner(stage: i32, x: i32, z: i32, seed: u64,
         30 => {
             // GenLayerBiome: climat -> biome (tables reconstruites)
             match v {
-                0 => 0, 24 => 24,
-                5 => match rng.next_int(3) { 0 => 37, 1 => 37, _ => 21 },
+                0 => 0, 24 => 24, 14 => 14,
+                5 => match rng.next_int(3) { 0 => 37, 1 => 38, _ => 39 },
+                6 => 21,
+                7 => 32,
                 1 => match rng.next_int(6) { 0 | 1 | 2 => 2, 3 | 4 => 35, _ => 1 },
                 3 => match rng.next_int(4) { 0 => 4, 1 => 3, 2 => 5, _ => 1 },
                 4 => match rng.next_int(4) { 0 | 1 | 2 => 12, _ => 30 },
@@ -15808,6 +15981,8 @@ fn gl_biome_at_block_cached(x: i32, z: i32, seed: u64,
 // RiverMix (biome terrestre sous la riviere, fallback integration).
 fn gl_biome_stage_cached(x: i32, z: i32, seed: u64, stage: i32,
                          cache: &mut HashMap<(i32, i32, i32), i32>) -> i32 {
+    // Grands biomes : les memes, quatre fois plus etendus.
+    let (x, z) = if matches!(WORLD_TYPE.get(), Some(3)) { (x >> 2, z >> 2) } else { (x, z) };
     let px = gl_floor_div(x, 4); let pz = gl_floor_div(z, 4);
     let fx = (x - px * 4) as f64 / 4.0;
     let fz = (z - pz * 4) as f64 / 4.0;
@@ -18135,14 +18310,16 @@ impl EntStore {
             }
 
             // Y : vol / nage / sol / chute lente poule
-            if ent_can_fly(kind) {
+            if ent_can_fly(kind) && kind != 65 {
+                // La chauve-souris n'a pas d'altitude imposee : elle volette
+                // ou elle est (synchro miroir, qui connait la roche).
                 let hover = if kind == 63 { ground_y + 30.0 }
                     else if kind == 56 { ground_y + 12.0 }
                     else { ground_y + 3.0 };
                 let cy = ent_get_f32(&self.y, i);
                 ent_set_f32(&mut self.y, i, cy + (hover - cy) * 0.05);
-            } else if ent_aquatic(kind) {
-                // nage et chute : la synchro miroir connait les blocs
+            } else if ent_aquatic(kind) || kind == 65 {
+                // nage, vol de chauve-souris : la synchro miroir connait les blocs
             } else if kind == 93 {
                 // poule chute lente
                 let cy = ent_get_f32(&self.y, i);
@@ -23673,6 +23850,9 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
     for (oeid, oname, ouuid, ox, oy, oz, oyaw, opitch) in others.iter() {
         let _ = send_packet(&tx, true, 0x38, &player_list_add_payload(ouuid, oname));
         let _ = send_packet(&tx, true, 0x0C, &spawn_player_payload(*oeid, ouuid, *ox, *oy, *oz, *oyaw, *opitch));
+        // Ses parties de skin affichees (cape, manches, chapeau...).
+        let parts = { let g = world.lock(); g.players.iter().find(|p| p.eid == *oeid).map(|p| p.skin_parts).unwrap_or(0x7F) };
+        let _ = send_packet(&tx, true, 0x1C, &rules::entities::entity_metadata_skin_payload_0x1c(*oeid, parts));
     }
     // Annonce aux autres
     broadcast(&world, eid, 0x38, &player_list_add_payload(&uuid, &name));
@@ -24067,7 +24247,7 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                     } else if cmd == "/locate" {
                         let target_s = arg(1).to_lowercase();
                         if target_s == "desert_well" || target_s == "well" || target_s == "puits" {
-                            let (wx, wy, wz) = bridge::world::first_desert_well_pos(world_seed());
+                            let (wx, wy, wz) = bridge::world::first_desert_well_pos(world_seed(), structure_site);
                             let _ = send_packet(&tx, true, 0x02, &chat_payload(&format!("Puits du desert trouve en {} {} {}", wx, wy, wz)));
                         } else {
                             let (sx, sz) = rules::world::stronghold_pos(world_seed(), 0);
@@ -24175,14 +24355,10 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                         pdim = target;
                         if target == -1 {
                             px = 8.5; py = 52.0; pz = 8.5;
-                            // plateforme + portail retour
-                            for dx in -2..=2i32 {
-                                for dz in -2..=2i32 {
-                                    set_block_dim(&world, -1, 8 + dx, 50, 8 + dz, 49 << 4);
-                                }
-                            }
-                            set_block_dim(&world, -1, 8, 51, 8, 90 << 4);
-                            set_block_dim(&world, -1, 8, 52, 8, 90 << 4);
+                            // Plateforme et portail retour : cadre d'obsidienne
+                            // 4x5, interieur 2x3, a cote du point d'arrivee.
+                            v20_build_portal_frame(&world, -1, 8, 51, 8, 0, true);
+                            px = 8.5; py = 51.0; pz = 9.5;
                         } else if target == 1 {
                             px = 0.5; py = 70.0; pz = 20.5;
                         } else {
@@ -24889,7 +25065,8 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                 let mut req_z = pz;
                 if id == 0x04 || id == 0x06 {
                     if let (Some(x), Some(y), Some(z)) = (read_f64(&body, &mut pos), read_f64(&body, &mut pos), read_f64(&body, &mut pos)) {
-                        if x.is_finite() && y.is_finite() && z.is_finite() {
+                        // y = -999 : un passager n'envoie pas de position.
+                        if x.is_finite() && y.is_finite() && z.is_finite() && y != -999.0 {
                             req_x = x; req_y = y; req_z = z;
                             pos_updated = true;
                         }
@@ -24927,8 +25104,14 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                         let bid = block_at_dim(&world, pdim, block_coord(req_x), block_coord(req_y), block_coord(req_z)) >> 4;
                         bid == 8 || bid == 9 || bid == 10 || bid == 11 || bid == 65 || bid == 106
                     };
+                    // Vol stationnaire : seulement s'il n'y a aucun bloc autour des
+                    // pieds (toile d'araignee, echelle, rebord... ne comptent pas).
+                    let held_up = in_liq || (!on_ground_pkt && (block_coord(req_x - 0.36)..=block_coord(req_x + 0.36)).any(|x|
+                        (block_coord(req_z - 0.36)..=block_coord(req_z + 0.36)).any(|z|
+                            ((req_y - 0.55).floor() as i32..=(req_y + 1.8).floor() as i32)
+                                .any(|y| block_at_dim(&world, pdim, x, y, z) >> 4 != 0))));
                     let verdict = bridge::entities::movement_anticheat_step(
-                        &mut ac_state, req_x, req_y, req_z, on_ground_pkt, in_liq, false, gamemode,
+                        &mut ac_state, req_x, req_y, req_z, on_ground_pkt, held_up, false, gamemode,
                     );
                     if verdict.kick {
                         let _ = send_packet(&tx, true, 0x40, &chat_payload(&verdict.reason));
@@ -24937,7 +25120,6 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                         ac_state.last_x = req_x;
                         ac_state.last_y = req_y;
                         ac_state.last_z = req_z;
-                        ac_state.air_ticks = 0;
                         px = req_x.clamp(-30000000.0, 30000000.0);
                         py = req_y.clamp(-64.0, 512.0);
                         pz = req_z.clamp(-30000000.0, 30000000.0);
@@ -25857,14 +26039,19 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                                     let _ = send_packet(&tx, true, 0x30, &window_items_payload_nbt(&inventory, &inv_nbt));
                                 }
                             }
-                        } else if item == 326 && pdim == -1 {
-                            // v10 vanilla: eau s'evapore dans le Nether.
-                            broadcast_dim(&world, pdim, -1, 0x29, &sound_payload("random.fizz", bx as f64, by as f64, bz as f64, 0.5, 100));
-                            broadcast_dim(&world, pdim, -1, 0x2A, &particle_payload(11, bx as f64, by as f64, bz as f64, 20));
-                        } else if item == 326 {
-                            set_block_dim(&world, pdim, bx, by, bz, 9 << 4);
-                        } else if item == 327 {
-                            set_block_dim(&world, pdim, bx, by, bz, 11 << 4);
+                        } else if item == 326 || item == 327 {
+                            if item == 326 && pdim == -1 {
+                                // v10 vanilla: eau s'evapore dans le Nether.
+                                broadcast_dim(&world, pdim, -1, 0x29, &sound_payload("random.fizz", bx as f64, by as f64, bz as f64, 0.5, 100));
+                                broadcast_dim(&world, pdim, -1, 0x2A, &particle_payload(11, bx as f64, by as f64, bz as f64, 20));
+                            } else {
+                                set_block_dim(&world, pdim, bx, by, bz, if item == 326 { 9 << 4 } else { 11 << 4 });
+                            }
+                            // Vanilla : hors creatif, il reste le seau vide.
+                            if gamemode != 1 {
+                                survival::trade_held(&world, &mut inventory, &mut inv_nbt, held, 325, (px, py, pz), pdim);
+                                let _ = send_packet(&tx, true, 0x30, &window_items_payload_nbt(&inventory, &inv_nbt));
+                            }
                         } else if matches!(item, 268 | 272 | 267 | 283 | 276) {
                             // Blocage a l'epee 1.8.9 (-50% degats melee/fleches)
                             let mut g = world.lock();
@@ -28186,6 +28373,7 @@ fn main() {
         biome_chunk_cache: HashMap::new(),
         base_chunk_cache: HashMap::new(),
         gen_spawners: HashMap::new(),
+        settled: HashSet::new(), arrivals: Vec::new(),
         motd: "RattleCraft v26 (Rattle Foundation)".to_string(),
         max_players: 20, favicon_b64: String::new(),
         ender_chests: HashMap::new(), resource_pack_url: String::new(),
@@ -34043,6 +34231,42 @@ fn v26_elder_guardian_tick(world: &World, counter: u64) {
     for (peid, _pdim, ptx) in cursed_targets.iter() {
         let _ = send_packet(ptx, true, 0x2B, &curse.packet_0x2b_payload);
         v19_apply_effect_world(world, *peid, curse.effect_id, curse.amplifier, curse.duration_ticks);
+    }
+}
+
+// Cri au repos de chaque espece (les muets, comme le creeper, n'en ont pas).
+fn mob_voice(kind: i32) -> &'static str {
+    match kind {
+        51 => "mob.skeleton.say", 52 => "mob.spider.say", 54 => "mob.zombie.say",
+        56 => "mob.ghast.moan", 57 => "mob.zombiepig.zpig", 58 => "mob.endermen.idle",
+        60 | 67 => "mob.silverfish.say", 61 => "mob.blaze.breathe", 65 => "mob.bat.idle",
+        68 => "mob.guardian.idle", 90 => "mob.pig.say", 91 => "mob.sheep.say",
+        92 | 96 => "mob.cow.say", 93 => "mob.chicken.say", 95 => "mob.wolf.bark",
+        98 => "mob.cat.meow", 100 => "mob.horse.idle", 120 => "mob.villager.idle",
+        _ => "",
+    }
+}
+
+// Une fois par seconde, un mob proche d'un joueur a une chance sur dix de crier.
+fn mob_voice_tick(world: &World, counter: u64) {
+    if counter % 20 != 11 { return; }
+    let cries: Vec<(i32, &'static str, f64, f64, f64)> = {
+        let mut g = world.lock();
+        let mut rng = g.world_rng;
+        let ears: Vec<(i32, f64, f64, f64)> = g.players.iter().map(|p| (p.dim, p.x, p.y, p.z)).collect();
+        let mut out = Vec::new();
+        for m in g.mobs.iter() {
+            let name = mob_voice(m.kind);
+            if name.is_empty() || m.hp <= 0 { continue; }
+            let heard = ears.iter().any(|e| e.0 == m.dim
+                && (e.1 - m.x).powi(2) + (e.2 - m.y).powi(2) + (e.3 - m.z).powi(2) <= 256.0);
+            if heard && bridge::world::v25_rng_int(&mut rng, 10) == 0 { out.push((m.dim, name, m.x, m.y, m.z)); }
+        }
+        g.world_rng = rng;
+        out
+    };
+    for (dim, name, x, y, z) in cries {
+        broadcast_dim(world, dim, -1, 0x29, &sound_payload(name, x, y, z, 1.0, 63));
     }
 }
 

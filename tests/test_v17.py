@@ -78,7 +78,11 @@ def main():
     t.step("pomme doree effets 0x1D", len(effs) >= 2, f"{len(effs)}")
 
     # Peche: eau a cote, lancer + relever -> drop ou xp
-    a.send_chat(f"/setblock {bx+3} {by-1} {bz} 9")
+    # A real pond on a stone bed: the bobber must land in water whatever the
+    # terrain around spawn looks like.
+    a.send_chat(f"/fill {bx} {by-2} {bz-2} {bx+6} {by-2} {bz+14} 1"); time.sleep(0.3)
+    a.send_chat(f"/fill {bx} {by} {bz-2} {bx+6} {by+4} {bz+14} 0"); time.sleep(0.3)
+    a.send_chat(f"/fill {bx} {by-1} {bz-2} {bx+6} {by-1} {bz+14} 9"); time.sleep(0.3)
     a.send_chat(f"/tp {bx+3} {by+1} {bz}"); time.sleep(0.5)
     a.send_position(bx + 3.5, by + 1.0, bz + 0.5); time.sleep(0.3)
     a.conn.send_packet(0x09, struct.pack(">h", 2)); time.sleep(0.2)

@@ -11,12 +11,18 @@ called AURA-Rattle, are in [docs/history](docs/history/CHANGELOG-aura-v2-v26.md)
   and the save file is `rattlecraft-state.txt`. An old `aura-rattle-state.txt` is loaded
   when no new file exists, and is never changed (RC-06).
 - **Source folders.** `src/v24_*.rt` is now `src/rules/`, `src/v25_*_bridge.rt` is now `src/bridge/`.
-- **The scoreboard is 289 of 329.** An audit of every green line took it from 294 to 177 (RC-11).
+- **The scoreboard is 321 of 329.** An audit of every green line took it from 294 to 177 (RC-11).
   Lines then earn their place back with a proof that plays the game: `tests/test_proof_*.py`.
 - **No operators on a new server.** Use `--op NAME`, `ops.txt` or the console (RC-30).
 
 ### Closer to vanilla
 
+- **The terrain follows the biomes** (hills, oceans, swamps, rivers), large-biome worlds work,
+  and nether fortresses moved onto the bridges. Existing worlds get new terrain in chunks
+  that were never changed.
+- Villages, witch huts and monuments have their mobs; bats stay underground; mushroom
+  islands, swamp vines, snowfall, skins and mob sounds.
+- Fix: a player hovering in survival is now kicked, as intended.
 - Crafting, furnaces, brewing and the beacon follow the 1.8.9 recipes and timings.
 - Hunger, damage, armour, saving and restart behave as in the game.
 - Block hardness, tools, drops, XP, placement direction and support.

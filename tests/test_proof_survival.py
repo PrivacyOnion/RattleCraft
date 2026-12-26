@@ -281,7 +281,8 @@ def rod_enchants():
     with Arena(size=8) as w:
         a = w.a
         splashes = lambda since: [s for s in a.sound_log if s[0] >= since and s[1] == "random.splash"]
-        a.cmd("/fill 6 100 10 10 100 14 9", 0.4); a.tp(8.5, Y, 8.5); a.look(0, 35)
+        # A stone bed under the pond, or the water pours down onto the flowers below.
+        a.cmd("/fill 5 99 9 11 99 15 1", 0.4); a.cmd("/fill 6 100 10 10 100 14 9", 0.4); a.tp(8.5, Y, 8.5); a.look(0, 35)
         treasures = {261, 403, 346, 421, 329, 111}
         def fish(ench, casts, patience):
             a.cmd("/gamemode 1"); a.give(36, 346, 1, 0, ench); a.hold(0); waits = []; caught = []
@@ -289,7 +290,7 @@ def rod_enchants():
                 a.cmd("/kill @e[type=Item]", 0.2); t = time.monotonic(); a.use(item=(346, 1, 0, b""))
                 a.wait_until(lambda c: splashes(t), patience)
                 waits.append(splashes(t)[0][0] - t if splashes(t) else patience)
-                before = {e["eid"] for e in a.items()}; a.use(item=(346, 1, 0, b"")); time.sleep(0.5)
+                before = {e["eid"] for e in a.items()}; a.use(item=(346, 1, 0, b"")); time.sleep(1.5)
                 caught += [e["meta"].get(10, EMPTY)[0] for e in a.items() if e["eid"] not in before]
                 caught += [s[0] for s in a.inv[9:45] if s[0] in treasures | {349} and s[0] != 346]
             return waits, caught

@@ -82,7 +82,7 @@ def born(a, kind, seconds):
 
 @proof("Champimeuh (mooshroom)")
 def mooshroom():
-    with Arena(size=40, floor=110, spawn_animals="true", view_distance=3, difficulty=1) as w:
+    with Arena(size=64, floor=110, spawn_animals="true", view_distance=3, difficulty=1) as w:
         a = w.a; a.cmd("/kill @e[type=!Player]", 0.3); a.cmd("/time set 1000", 0.2)
         cows = born(a, 96, 45); check(cows, "no mooshroom on mycelium")
         pen(a); z = a.summon("MushroomCow", 96)
@@ -144,12 +144,13 @@ def bat():
                 a.cmd(f"/fill {x0 + 1} 21 {z0 + 1} {x0 + 30} 24 {z0 + 30} 0", 0.5)
         a.tp(8.5, Y, 8.5); a.cmd("/kill @e[type=!Player]", 0.3)
         # Bats may also turn up in natural caves: watch the one in our room.
-        inside = lambda: [b for b in a.mobs(65) if b["y0"] < 30]
+        inside = lambda: [b for b in a.mobs(65) if 20.5 < b["y0"] < 25 and -23 < b["x0"] < 40 and -23 < b["z0"] < 40]
         a.wait_until(lambda c: inside(), 70)
         check(inside(), f"no bat in the dark room: {[(round(b['x0']), round(b['y0'])) for b in a.mobs(65)]}")
         points = path(a, inside()[0]["eid"], 8)
         ys = [p[1] for p in points]
         check(roamed(points) > 1 and max(ys) - min(ys) > 0.3, f"the bat does not flutter: {roamed(points):.1f}")
+        check(max(ys) < 30, f"the bat left its cave for y={max(ys):.0f}")
         return f"appears in a dark room underground and flutters {roamed(points):.1f} blocks"
 
 def use_on_mob(a, ent, item=None, tries=1):
