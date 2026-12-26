@@ -3284,6 +3284,21 @@ fn log_near_leaf(world: &World, dim: i32, x: i32, y: i32, z: i32) -> bool {
     false
 }
 
+// Un bloc change : seuls les joueurs qui ont le chunk le recoivent, les autres
+// l'auront avec le chunk. Un chunk de marge couvre un joueur qui vient d'avancer.
+fn broadcast_block(world: &World, dim: i32, x: i32, z: i32, payload: &[u8]) {
+    let (cx, cz) = (x.div_euclid(16), z.div_euclid(16));
+    let targets: Vec<Arc<Mutex<TcpStream>>> = {
+        let g = world.lock();
+        let reach = g.view_distance.clamp(2, 7) + 1;
+        g.players.iter()
+            .filter(|p| p.dim == dim && (chunk_coord(p.x) - cx).abs() <= reach
+                && (chunk_coord(p.z) - cz).abs() <= reach)
+            .map(|p| Arc::clone(&p.tx)).collect()
+    };
+    for tx in targets.iter() { let _ = send_packet(tx, true, 0x23, payload); }
+}
+
 fn broadcast_dim(world: &World, dim: i32, except_eid: i32, id: u32, payload: &[u8]) {
     let targets: Vec<Arc<Mutex<TcpStream>>> = {
         let g = world.lock();
@@ -5102,7 +5117,7 @@ fn set_block_dim(world: &World, dim: i32, x: i32, y: i32, z: i32, state: u16) {
         chunk_version_bump(&mut g, dim, x, z);
         g.dirty = true; g.dirty_seq = g.dirty_seq.wrapping_add(1);
     }
-    broadcast_dim(world, dim, -1, 0x23, &block_change_payload(x, y, z, state));
+    broadcast_block(world, dim, x, z, &block_change_payload(x, y, z, state));
     let id = state >> 4;
     blocks::forget(world, x, y, z, dim, id);
     if state == 0 { blocks::settle(world, dim, x, y, z); }

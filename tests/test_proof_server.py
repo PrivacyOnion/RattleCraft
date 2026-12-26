@@ -65,6 +65,23 @@ def mob_positions():
     return f"a still squid is sent {repeats} times in 3 s; a far player gets nothing, and the right place on coming back"
 
 
+@proof("Changement de bloc : envoyé à ceux qui ont le chunk")
+def block_reach():
+    with Arena(size=4) as w:
+        a = w.a
+        bob = w.player("Bob")
+        at = (3, Y, 3)
+        bob.tp(408.5, Y + 20, 8.5, 1.5)
+        seen = len(bob.block_log)
+        a.cmd("/setblock %d %d %d 41" % at)
+        check(a.wait_until(lambda c: c.block(*at)[0] == 41, 4), "Anna does not see the block")
+        time.sleep(0.5)
+        check(not any(p == at for _, p, _ in bob.block_log[seen:]), "400 blocks away, Bob is told of the change")
+        bob.tp(4.5, Y, 8.5, 0.5)
+        check(bob.wait_until(lambda c: c.block(*at)[0] == 41, 6), f"back in range, Bob sees {bob.block(*at)}")
+    return "a far player is not sent the change, and finds the block with the chunk on coming back"
+
+
 @proof("Skins des joueurs")
 def skins():
     with Arena(size=8) as w:
