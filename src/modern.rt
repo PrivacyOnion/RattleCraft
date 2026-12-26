@@ -592,6 +592,34 @@ fn wired(id: u16) -> bool {
     matches!(id, 55 | 69 | 70 | 72 | 75 | 76 | 77 | 93 | 94 | 143 | 146 | 147 | 148 | 149 | 150 | 151 | 152)
 }
 
+fn is_stairs(id: u16) -> bool {
+    matches!(id, 53 | 67 | 108 | 109 | 114 | 128 | 134 | 135 | 136 | 156 | 163 | 164 | 180)
+}
+
+// Forme d'un escalier comme vanilla : 0 droit, 1/2 angle rentrant gauche/droite,
+// 3/4 angle sortant. meta 1.8 : 0 est, 1 ouest, 2 sud, 3 nord ; +4 retourne.
+fn stair_shape(chunks: &Columns, x: i32, y: i32, z: i32, meta: u16) -> u32 {
+    let step = |f: u16| match f { 0 => (1, 0), 1 => (-1, 0), 2 => (0, 1), _ => (0, -1) };
+    let facing = meta & 3;
+    let left = match facing { 0 => 3, 3 => 1, 1 => 2, _ => 0 };
+    let stair_at = |d: (i32, i32)| {
+        let old = get(chunks, x + d.0, y, z + d.1);
+        if is_stairs(old >> 4) { Some(old & 7) } else { None }
+    };
+    // Un escalier voisin qui continue la meme ligne empeche l'angle.
+    let free = |d: (i32, i32)| stair_at(d) != Some(meta & 7);
+    let turns = |other: u16| other & 4 == meta & 4 && (other & 3) / 2 != facing / 2;
+    let (dx, dz) = step(facing);
+    if let Some(front) = stair_at((dx, dz)) {
+        let (ox, oz) = step(front & 3);
+        if turns(front) && free((-ox, -oz)) { return if front & 3 == left { 3 } else { 4 }; }
+    }
+    if let Some(back) = stair_at((-dx, -dz)) {
+        if turns(back) && free(step(back & 3)) { return if back & 3 == left { 1 } else { 2 }; }
+    }
+    0
+}
+
 // L'etat dependant des voisins : None si le bloc n'en depend pas.
 fn shaped(chunks: &Columns, x: i32, y: i32, z: i32, old: u16) -> Option<u32> {
     let id = old >> 4;
@@ -648,6 +676,9 @@ fn shaped(chunks: &Columns, x: i32, y: i32, z: i32, old: u16) -> Option<u32> {
         let drop = (2 - e) * 432 + (2 - n) * 144 + (2 - s) * 3 + (2 - w);
         return Some(state.saturating_sub(drop));
     }
+    if is_stairs(id) {
+        return Some(state + stair_shape(chunks, x, y, z, meta) * 2);
+    }
     let t = tables();
     let (group, family) = t.joins.get(&state)?;
     let mut mask = 0u8;
@@ -660,7 +691,7 @@ fn shaped(chunks: &Columns, x: i32, y: i32, z: i32, old: u16) -> Option<u32> {
 
 // Les blocs dont `shaped` a quelque chose a dire.
 fn depends(id: u16) -> bool {
-    matches!(id, 2 | 54 | 55 | 85 | 101 | 102 | 113 | 139 | 146 | 160 | 175 | 188 | 189 | 190 | 191 | 192) || is_door(id)
+    matches!(id, 2 | 54 | 55 | 85 | 101 | 102 | 113 | 139 | 146 | 160 | 175 | 188 | 189 | 190 | 191 | 192) || is_door(id) || is_stairs(id)
 }
 
 fn state_at(chunks: &Columns, x: i32, y: i32, z: i32, old: u16) -> u32 {

@@ -16,6 +16,7 @@ Y = 101
 STONE, DIRT, COBBLESTONE, CHEST, CHEST_LEFT, CHEST_RIGHT = 1, 10, 14, 2955, 2957, 2959
 FENCE_ALONE, FENCE_EAST, FENCE_WEST, FENCE_BOTH = 5848, 5832, 5847, 5831
 WIRE_CROSS, DOOR_LOWER, DOOR_UPPER = 3558, 4653, 4645
+STAIR_EAST, STAIR_SOUTH = 2945, 2905  # oak, bottom, straight, dry
 ITEM_STONE, ITEM_DIRT, TYPE_ZOMBIE, TYPE_PLAYER = 1, 28, 124, 128
 ITEM_SIGN, TYPE_MINECART = 886, 69
 
@@ -322,6 +323,7 @@ def world():
         a.setblock(9, Y, 6, 55)
         a.setblock(11, Y, 6, 64, 0); a.setblock(11, Y + 1, 6, 64, 9)  # upper half, hinge on the right
         a.setblock(13, Y, 6, 54, 2); a.setblock(14, Y, 6, 54, 2)
+        a.setblock(16, Y, 6, 53, 0); a.setblock(17, Y, 6, 53, 2)  # a corner of stairs
         time.sleep(0.5)
         m = join(w)
         check({"minecraft:dimension_type", "minecraft:worldgen/biome", "minecraft:damage_type"} <= set(m.registries),
@@ -335,6 +337,8 @@ def world():
         check(door == (DOOR_LOWER, DOOR_UPPER), f"door {door}")
         chests = {m.block(13, Y, 6), m.block(14, Y, 6)}
         check(chests == {CHEST_LEFT, CHEST_RIGHT}, f"double chest {chests}")
+        stairs = (m.block(16, Y, 6), m.block(17, Y, 6))
+        check(stairs == (STAIR_EAST + 8, STAIR_SOUTH), f"stair corner {stairs}")  # outer right
         a.setblock(5, Y, 6, 0)
         check(m.wait(lambda: m.block(5, Y, 6) == 0 and m.block(4, Y, 6) == FENCE_ALONE
                      and m.block(6, Y, 6) == FENCE_ALONE), "fences stay joined to a removed one")
