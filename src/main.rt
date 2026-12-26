@@ -4003,12 +4003,17 @@ fn ent_reconcile_locked(g: &mut Shared, shadow: bool)
 // volants au-dessus, aquatiques inchanges. Retourne les moves a diffuser.
 // Sol sous un mob a la position (x, z), en partant de sa hauteur : blocs
 // poses d'abord, terrain ensuite. Monte d'une marche, tombe sinon.
+// Une seule couche de neige n'a pas d'epaisseur : on marche au travers.
+fn mob_solid(state: u16) -> bool {
+    state != 78 << 4 && is_solid_id(state >> 4)
+}
+
 fn mob_ground(edits: &ChunkEdits, dim: i32, x: f64, y: f64, z: f64) -> f64 {
     let (bx, bz) = (block_coord(x), block_coord(z));
     let height = if dim == 0 { overworld_height(bx, bz) } else { 0 };
     let solid = |yy: i32| -> bool {
         match edits.get(&(bx, yy, bz)) {
-            Some(v) => is_solid_id(*v >> 4),
+            Some(v) => mob_solid(*v),
             None => if dim == 0 { yy <= height } else { is_solid_id(generated_block_dim(dim, bx, yy, bz) >> 4) },
         }
     };
@@ -4030,7 +4035,7 @@ fn mob_blocked(edits: &ChunkEdits, dim: i32, x: f64, y: f64, z: f64) -> bool {
     let (bx, by, bz) = (block_coord(x), (y + 0.01).floor() as i32, block_coord(z));
     let solid = |yy: i32| -> bool {
         match edits.get(&(bx, yy, bz)) {
-            Some(v) => is_solid_id(*v >> 4),
+            Some(v) => mob_solid(*v),
             None => if dim == 0 { false } else { is_solid_id(generated_block_dim(dim, bx, yy, bz) >> 4) },
         }
     };
