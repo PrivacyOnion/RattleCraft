@@ -1506,7 +1506,8 @@ def run_all():
                f"under_roof={roofed} snow_blocks={sum(1 for st in a.blocks.values() if (st >> 4) == 78)}")
         cm0 = len(a.chats)
         a.chat("/moon")
-        a.wait_until(lambda c: len(c.chats) > cm0, 2.0)
+        # A late reply to an earlier command may arrive first.
+        a.wait_until(lambda c: any("lune" in m.lower() for m in c.chats[cm0:]), 4.0)
         moon_txt = " ".join(a.chats[cm0:])
         record(21, "Phase de lune, spawn selon lune",
                "lune" in moon_txt.lower(), f"moon_chat={moon_txt[:80]}")
