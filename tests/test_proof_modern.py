@@ -19,6 +19,7 @@ WIRE_CROSS, DOOR_LOWER, DOOR_UPPER = 3558, 4653, 4645
 STAIR_EAST, STAIR_SOUTH = 2945, 2905  # oak, bottom, straight, dry
 ITEM_STONE, ITEM_DIRT, TYPE_ZOMBIE, TYPE_PLAYER = 1, 28, 124, 128
 ITEM_SIGN, TYPE_MINECART = 886, 69
+ITEM_SWORD = 838
 
 
 def varint(n):
@@ -432,6 +433,11 @@ def extras():
         check(m.wait(lambda: m.got(0x34)), "the sign editor does not open")
         m.send(0x35, position(11, Y, 10) + b"\x01" + b"".join(string(t) for t in ("Bonjour", "la 1.8", "", "")))
         check(m.wait(lambda: m.got(0x07, b"Bonjour")), "the sign text does not come back")
+        m.creative(36, ITEM_SWORD, 1)
+        time.sleep(0.4)
+        m.command("enchant Bob 16 5")
+        check(m.wait(lambda: m.got(0x15, b"\x09\x01\x20\x05\x01") or m.got(0x13, b"\x09\x01\x20\x05\x01")),
+              "the sword does not look enchanted")
         a.cmd(f"/summon WitherBoss 8 {Y + 3} 16", 0.5)
         check(m.wait(lambda: m.got(0x0A, b"Wither")), "no boss bar")
         a.cmd("/kill @e[type=WitherBoss]", 0.5)
@@ -448,7 +454,7 @@ def extras():
         check(m.wait(lambda: m.got(0x20), 9), "no explosion")
         check(not m.closed and not m.kicked, "the 1.21 client was dropped")
         m.close()
-    return "chest block entity, title, sidebar score, sign written from 1.21, wither bar, minecart ride and TNT all arrive"
+    return "chest, title, score, sign written from 1.21, enchanted sword, wither bar, minecart ride and TNT all arrive"
 
 
 if __name__ == "__main__":

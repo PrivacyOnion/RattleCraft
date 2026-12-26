@@ -13,6 +13,7 @@ One line per table entry, the first word says what it is:
     I <1.8 item id> <meta> <1.21.1 item id>
     E <1.8 mob id | o+object type> <1.21.1 entity type>
     M <1.8 biome id> <index in the biome registry sent at login>
+    N <1.8 enchantment> <index in the enchantment registry sent at login>
     C <1.21.1 block state> <block> <family> <mask>   states that join their neighbours
     R <hex>   body of one Registry Data packet
     T <hex>   body of the Update Tags packet
@@ -270,14 +271,43 @@ def untag(value):
     return value
 
 
+def plain_enchantment(value):
+    """An enchantment without its references to tags: the client only needs names and levels."""
+    fields = dict(value["value"])
+    for gone in ("exclusive_set", "primary_items"):
+        fields.pop(gone, None)
+    fields["supported_items"] = {"type": "string", "value": "minecraft:stick"}
+    effects = fields.pop("effects", None)
+    if effects and "minecraft:attributes" in effects["value"]:
+        # Kept: the client predicts digging and swimming speeds from these.
+        fields["effects"] = {"type": "compound",
+                             "value": {"minecraft:attributes": effects["value"]["minecraft:attributes"]}}
+    return {"type": "compound", "value": fields}
+
+
+# 1.8.9 enchantment numbers.
+ENCHANTMENTS = {
+    0: "protection", 1: "fire_protection", 2: "feather_falling", 3: "blast_protection",
+    4: "projectile_protection", 5: "respiration", 6: "aqua_affinity", 7: "thorns", 8: "depth_strider",
+    16: "sharpness", 17: "smite", 18: "bane_of_arthropods", 19: "knockback", 20: "fire_aspect", 21: "looting",
+    32: "efficiency", 33: "silk_touch", 34: "unbreaking", 35: "fortune", 48: "power", 49: "punch",
+    50: "flame", 51: "infinity", 61: "luck_of_the_sea", 62: "lure",
+}
+
+
+def enchantment_table():
+    names = [e["key"].removeprefix("minecraft:") for e in CODEC["minecraft:enchantment"]["entries"]]
+    return [(old, names.index(name)) for old, name in sorted(ENCHANTMENTS.items())]
+
+
 def registries():
     for rid, reg in CODEC.items():
         entries = reg["entries"]
-        if rid == "minecraft:enchantment":
-            entries = []  # every one of them needs item tags
         body = string(rid) + varint(len(entries))
         for e in entries:
             tag = untag(e["value"]) if rid == "minecraft:wolf_variant" else e["value"]
+            if rid == "minecraft:enchantment":
+                tag = plain_enchantment(tag)
             body += string(e["key"]) + b"\x01"
             body += bytes([TAG_IDS[tag["type"]]]) + nbt_payload(tag["type"], tag["value"])
         yield body
@@ -317,6 +347,7 @@ def main():
     lines += [f"I {i} {m} {n}" for i, m, n in item_table()]
     lines += [f"E {k} {v}" for k, v in entity_table()]
     lines += [f"M {old} {new}" for old, new in biome_table()]
+    lines += [f"N {old} {new}" for old, new in enchantment_table()]
     lines += [f"C {s} {g} {f} {m}" for s, g, f, m in connecting_states()]
     lines += [f"R {body.hex()}" for body in registries()]
     lines.append(f"T {tags().hex()}")

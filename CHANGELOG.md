@@ -20,7 +20,8 @@ called AURA-Rattle, are in [docs/history](docs/history/CHANGELOG-aura-v2-v26.md)
 - **Minecraft 1.21.1 clients can join** (protocol 767), next to 1.8.9 ones: world, blocks, chat, entities,
   chests, furnaces and inventory. A first version, tested with a protocol client and mineflayer, not yet with
   the official game. Signs, chests and beds are drawn, and scoreboards, titles, boss bars, particles,
-  explosions and riding reach the modern client.
+  explosions and riding reach the modern client. Stairs turn their corners, items keep their enchantments
+  and names.
 - Fix: the operator status packet now has the 1.8.9 layout.
 - Fix: picked-up items go to the hotbar, then the backpack, never into the crafting grid or armour slots.
 - Faster chunk translation for 1.21.1 clients, with one lock per connection.
