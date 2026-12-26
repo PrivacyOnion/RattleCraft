@@ -29,6 +29,8 @@ called AURA-Rattle, are in [docs/history](docs/history/CHANGELOG-aura-v2-v26.md)
   same world block for block.
 - `/give` takes the data value, as in vanilla: `/give <player> <item> <count> <data>`.
 - Fix: the operator status packet now has the 1.8.9 layout.
+- Fix: a villager flees the nearest zombie, not the first one of the world, and ignores zombies more than
+  3 blocks above or below, as in vanilla (a zombie in a cave under a village no longer sends it running).
 - Mobs that are not chasing no longer walk off drops of more than 3 blocks.
 - Fix: mobs walk through a thin snow layer; a snow golem no longer climbs its own trail.
 - Fix: picked-up items go to the hotbar, then the backpack, never into the crafting grid or armour slots.

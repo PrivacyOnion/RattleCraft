@@ -18130,7 +18130,7 @@ impl EntStore {
         self.tick_count += 1;
         let is_day = world_time >= 0 && world_time < 12000;
         // Pre-scan : premier zombie / hostile / creeper (cibles golems etc.)
-        let mut zombie_pos: (f32, f32, bool) = (0.0, 0.0, false);
+        let mut zombies: Vec<(f32, f32, f32)> = Vec::new();
         let mut hostile_pos: (f32, f32, i32, bool) = (0.0, 0.0, -1, false);
         let mut creeper_pos: (f32, f32, bool) = (0.0, 0.0, false);
         let cats: Vec<(f32, f32)> = (0..self.eid.len())
@@ -18140,8 +18140,8 @@ impl EntStore {
         while j < self.eid.len() {
             if ent_get_u8(&self.state, j) != 4 {
                 let k = ent_get_u8(&self.kind, j);
-                if k == 54 && !zombie_pos.2 {
-                    zombie_pos = (ent_get_f32(&self.x, j), ent_get_f32(&self.z, j), true);
+                if k == 54 {
+                    zombies.push((ent_get_f32(&self.x, j), ent_get_f32(&self.y, j), ent_get_f32(&self.z, j)));
                 }
                 if k == 50 && !creeper_pos.2 {
                     creeper_pos = (ent_get_f32(&self.x, j), ent_get_f32(&self.z, j), true);
@@ -18399,15 +18399,19 @@ impl EntStore {
             // Villageois : panique zombie, horaire, maison
             if kind == 120 {
                 let mut fleeing = false;
-                if zombie_pos.2 {
-                    let zdx = mx - zombie_pos.0;
-                    let zdz = mz - zombie_pos.1;
-                    if zdx * zdx + zdz * zdz < 64.0 {
-                        ent_set_u8(&mut self.state, i, 9);
-                        self.ent_move_toward(i, mx + zdx, mz + zdz,
-                                         self.step_speed(i, 1.6));
-                        fleeing = true;
-                    }
+                // Le zombie le plus proche, a 8 blocs au sol et 3 en hauteur
+                // (vanilla) : ceux des grottes sous lui ne comptent pas.
+                let my = ent_get_f32(&self.y, i);
+                let near = zombies.iter()
+                    .filter(|z| (z.1 - my).abs() <= 3.0)
+                    .map(|z| (mx - z.0, mz - z.2))
+                    .filter(|d| d.0 * d.0 + d.1 * d.1 < 64.0)
+                    .min_by(|a, b| (a.0 * a.0 + a.1 * a.1).total_cmp(&(b.0 * b.0 + b.1 * b.1)));
+                if let Some((zdx, zdz)) = near {
+                    ent_set_u8(&mut self.state, i, 9);
+                    self.ent_move_toward(i, mx + zdx, mz + zdz,
+                                     self.step_speed(i, 1.6));
+                    fleeing = true;
                 }
                 if !fleeing {
                     let act = ent_villager_activity(world_time);

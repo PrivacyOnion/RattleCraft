@@ -55,8 +55,10 @@ def villagers():
         lists = {offers(a, v["eid"]) for v in robes.values()}
         check(len(lists - {b""}) >= 2, "every profession sells the same things")
         a.cmd("/kill @e[type=!Player]", 0.5)
-        # A zombie makes a villager run.
-        a.tp(8.5, Y, 8.5); v = a.summon("Villager", 120); time.sleep(5.5)
+        # A zombie makes a villager run, even when another one far off came first.
+        a.fill((28, Y - 12, 28), (30, Y - 12, 30), 1); a.tp(8.5, Y, 8.5)
+        a.summon("Zombie 29.5 %d 29.5" % (Y - 11), 54)
+        v = a.summon("Villager", 120); time.sleep(5.5)
         a.tp(where(a, v)[0] + 3, Y, where(a, v)[2], 0.2); z = a.summon("Zombie", 54); a.tp(-2.5, Y, -2.5)
         # The zombie gives chase: measure from where it first stood.
         danger = where(a, z); first = math.dist(where(a, v), danger)
@@ -64,12 +66,14 @@ def villagers():
         later = math.dist(where(a, v), danger)
         check(later > first + 4, f"does not flee: {first:.1f} then {later:.1f} blocks from where the zombie stood")
         a.cmd("/kill @e[type=!Player]", 0.5)
-        # At night it walks home through the door and shuts it.
+        # At night it walks home through the door and shuts it. No night spawns:
+        # a zombie on the platform would send it running instead.
+        a.cmd("/gamerule doMobSpawning false", 0.2)
         a.cmd("/time set 14000", 0.2); house(a)
         a.tp(2.5, Y, 2.5); v = a.summon("Villager 8.5 %d 8.5" % Y, 120); time.sleep(5.5)
         a.cmd("/tp @e[type=Villager] 13.5 %d 8.5" % Y, 0.3)
         a.wait_until(lambda c: c.block(10, Y, 8)[1] & 4, 30)
-        check(a.block(10, Y, 8)[1] & 4, f"the door stays shut, villager at {where(a, v)}")
+        check(a.block(10, Y, 8)[1] & 4, f"the door stays shut, villager at {where(a, v)} zombies {[where(a, m) for m in a.mobs(54)]}")
         a.wait_until(lambda c: where(c, v)[0] < 9.5, 20)
         check(where(a, v)[0] < 9.5, f"never comes in: {where(a, v)}")
         a.wait_until(lambda c: not c.block(10, Y, 8)[1] & 4, 20)
@@ -131,14 +135,18 @@ def siege():
 @proof("Villageois zombie et guérison")
 def cure():
     with arena(difficulty=3) as w:
-        a = w.a; a.cmd("/time set 18000", 0.2)
-        a.tp(8.5, Y, 8.5); victim = a.summon("Villager", 120); time.sleep(0.3)
-        since = time.monotonic(); zombie = a.summon("Zombie", 54); a.tp(-8.5, Y, -8.5)
+        a = w.a; a.cmd("/gamerule doMobSpawning false", 0.2); a.cmd("/time set 18000", 0.2)
+        a.cmd("/kill @e[type=!Player]", 0.5)   # no stray zombie from the night
+        # One block of room: a villager runs from a zombie and would get away.
+        pen(a, 7, 7, 9, 9, 3); time.sleep(0.3)
+        a.tp(8.5, Y, 8.5); victim = a.summon("Villager 8.5 %d 8.5" % Y, 120); time.sleep(0.3)
+        since = time.monotonic(); zombie = a.summon("Zombie 8.5 %d 8.5" % Y, 54); a.tp(-8.5, Y, -8.5)
         a.wait_until(lambda c: "gone" in c.ents[victim["eid"]], 60)
         check("gone" in a.ents[victim["eid"]], f"the zombie never kills: {where(a, victim)} {where(a, zombie)}")
         turned = lambda c: [m for m in c.mobs(54, since=since) if m["meta"].get(13) == 1]
         a.wait_until(turned, 5); found = turned(a); check(found, "the victim does not rise as a zombie villager")
         sick = found[0]
+        a.fill((7, Y, 7), (9, Y + 2, 9), 0); time.sleep(0.3)
         # Keep it on the platform: far below, it would despawn during the cure.
         x, z = int(math.floor(where(a, sick)[0])), int(math.floor(where(a, sick)[2]))
         pen(a, x - 3, z - 3, x + 3, z + 3, 3); time.sleep(0.3)
@@ -149,10 +157,11 @@ def cure():
         here = where(a, sick); a.tp(round(here[0] + 1.5, 2), Y, round(here[2], 2), 0.2); a.look(90, 60)
         a.use(item=(373, 1, 16424, b"")); time.sleep(0.8)
         a.hold(0); here = where(a, sick); a.tp(round(here[0] + 1.5, 2), Y, round(here[2], 2), 0.2)
+        a.cmd("/time set 14000", 0.2)   # the cure can last past sunrise, which burns zombies
         a.interact(sick["eid"]); a.wait_until(lambda c: (sick["eid"], 16) in c.statuses, 3)
         check((sick["eid"], 16) in a.statuses, "the weakened zombie villager refuses the golden apple")
         since = time.monotonic()
-        a.wait_until(lambda c: "gone" in c.ents[sick["eid"]], 320)
+        a.wait_until(lambda c: "gone" in c.ents[sick["eid"]] and c.mobs(120, since=since), 360)
         cured_after = time.monotonic() - since
         check("gone" in a.ents[sick["eid"]] and a.mobs(120, since=since), "no villager comes back")
         check(cured_after > 120, f"cured in only {cured_after:.0f}s")
