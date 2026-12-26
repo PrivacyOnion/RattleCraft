@@ -70,8 +70,9 @@ def spider_night():
         up = lambda since=0.0: [e for e in a.mobs(52, since=since) if e["y0"] >= Y - 0.5]
         check(not up(), "spiders in full daylight")
         since = time.monotonic(); night(a)
-        for _ in range(12):
-            a.wait_until(lambda c: up(since), 10)
+        # The cap refills within a second: many short draws, not a few long ones.
+        for _ in range(40):
+            a.wait_until(lambda c: up(since), 3)
             if up(since): break
             clear(a)          # the caves below fill the cap: free it
         born_ = up(since); check(born_, "no spider at night")

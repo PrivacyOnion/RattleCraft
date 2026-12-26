@@ -120,12 +120,13 @@ def siege():
         a.cmd("/time set 18000", 0.2); time.sleep(1.5)
         a.cmd("/time set 1000", 0.2); time.sleep(1.5)
         since = time.monotonic(); nights = 0
+        said = len(a.chats)          # a siege may have started before the count
         for nights in range(1, 90):
             a.cmd("/time set 18000", 0.1); time.sleep(1.2)
-            if any("Siege zombie" in c for c in a.chats[-6:]):
+            if any("Siege zombie" in c for c in a.chats[said:]):
                 break
             a.cmd("/time set 1000", 0.1); time.sleep(1.2)
-        check(any("Siege zombie" in c for c in a.chats[-30:]), f"no siege in {nights} nights")
+        check(any("Siege zombie" in c for c in a.chats[said:]), f"no siege in {nights} nights")
         a.wait_until(lambda c: len(c.mobs(54, since=since)) >= 20, 5)
         horde = a.mobs(54, since=since)
         check(len(horde) >= 20, f"only {len(horde)} zombies")
