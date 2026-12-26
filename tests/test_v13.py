@@ -52,6 +52,9 @@ def main():
     t.step("login+chunks v13", ok, f"{len(a.chunks)} chunks")
     a.send_chat("/op AliceV13"); time.sleep(0.3)
     a.send_chat("/gamemode 1"); time.sleep(0.3)
+    # Les montages sont loin du spawn : un changement de bloc n'est envoye qu'a
+    # un joueur qui a le chunk.
+    a.send_chat(f"/tp AliceV13 {X + 6} {Y + 3} 310"); time.sleep(1.0)
 
     # 1. levier -> fil -> lampe, extinction differee
     z = 300; floor(a, z)
