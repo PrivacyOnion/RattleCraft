@@ -21,6 +21,8 @@ called AURA-Rattle, are in [docs/history](docs/history/CHANGELOG-aura-v2-v26.md)
   chests, furnaces and inventory. A first version, tested with a protocol client and mineflayer, not yet with
   the official game.
 - Fix: the operator status packet now has the 1.8.9 layout.
+- Fix: picked-up items go to the hotbar, then the backpack, never into the crafting grid or armour slots.
+- Faster chunk translation for 1.21.1 clients, with one lock per connection.
 
 ### Closer to vanilla
 

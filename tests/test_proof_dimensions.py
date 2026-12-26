@@ -162,10 +162,15 @@ def atmosphere():
         check(a.respawns and a.respawns[-1] == -1, "the client is not told it is in the Nether (which is what tints the fog)")
         a.tp(300.5, 71, 300.5, 1.5)
         a.fill((294, 70, 294), (306, 70, 306), 112); a.fill((294, 71, 294), (306, 75, 306), 0)
-        a.cmd("/summon PigZombie 303 71 300"); a.cmd("/summon Ghast 296 74 300")
+        # The pigman first: the ghast's fireballs would blow the floor from under it.
         since = time.monotonic()
-        a.wait_until(lambda c: c.heard("mob.zombiepig.zpig", since) and c.heard("mob.ghast.moan", since), 60)
-        grunts, moans = len(a.heard("mob.zombiepig.zpig", since)), len(a.heard("mob.ghast.moan", since))
+        a.cmd("/summon PigZombie 303 71 300")
+        a.wait_until(lambda c: c.heard("mob.zombiepig.zpig", since), 60)
+        grunts = len(a.heard("mob.zombiepig.zpig", since))
+        since = time.monotonic()
+        a.cmd("/summon Ghast 296 74 300")
+        a.wait_until(lambda c: c.heard("mob.ghast.moan", since), 60)
+        moans = len(a.heard("mob.ghast.moan", since))
         check(grunts and moans, f"the Nether is silent: {grunts} grunts, {moans} moans")
     return f"dimension -1 sent to the client (red fog is drawn from it); heard {grunts} pigman grunts and {moans} ghast moans"
 

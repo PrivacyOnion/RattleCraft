@@ -465,9 +465,14 @@ struct Conn {
 
 static COUNT: AtomicUsize = AtomicUsize::new(0);
 
-fn conns() -> &'static Mutex<HashMap<usize, Conn>> {
-    static CONNS: OnceLock<Mutex<HashMap<usize, Conn>>> = OnceLock::new();
+// Un verrou par connexion : encoder les chunks d'un joueur ne bloque pas les autres.
+fn conns() -> &'static Mutex<HashMap<usize, Arc<Mutex<Conn>>>> {
+    static CONNS: OnceLock<Mutex<HashMap<usize, Arc<Mutex<Conn>>>>> = OnceLock::new();
     CONNS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn conn_of(tx: &Arc<Mutex<TcpStream>>) -> Option<Arc<Mutex<Conn>>> {
+    conns().lock().get(&key(tx)).map(Arc::clone)
 }
 
 fn key(tx: &Arc<Mutex<TcpStream>>) -> usize {
@@ -475,12 +480,12 @@ fn key(tx: &Arc<Mutex<TcpStream>>) -> usize {
 }
 
 pub fn register(tx: &Arc<Mutex<TcpStream>>) {
-    conns().lock().insert(key(tx), Conn {
+    conns().lock().insert(key(tx), Arc::new(Mutex::new(Conn {
         dim: 0, center: (i32::MAX, i32::MAX), teleport: 0, held: 0,
         window: vec![(-1, 0, 0); 46],
         open: Vec::new(), size: 0, brewing: false, action: 0, chunks: HashMap::new(),
         mobs: HashMap::new(), items: HashSet::new(), players: HashSet::new(),
-    });
+    })));
     COUNT.fetch_add(1, Ordering::SeqCst);
 }
 
@@ -493,9 +498,9 @@ pub fn forget(tx: &Arc<Mutex<TcpStream>>) {
 /// Paquets 767 qui remplacent ce paquet 1.8.9, ou None pour un client 1.8.9.
 pub fn outgoing(tx: &Arc<Mutex<TcpStream>>, id: u32, payload: &[u8]) -> Option<Vec<(u32, Vec<u8>)>> {
     if COUNT.load(Ordering::SeqCst) == 0 { return None; }
-    let mut all = conns().lock();
-    let conn = all.get_mut(&key(tx))?;
-    Some(translate_out(conn, id, payload))
+    let conn = conn_of(tx)?;
+    let mut guard = conn.lock();
+    Some(translate_out(&mut guard, id, payload))
 }
 
 // ------------------------------------------------------------------ chunks
@@ -650,6 +655,11 @@ fn shaped(chunks: &Columns, x: i32, y: i32, z: i32, old: u16) -> Option<u32> {
     Some(t.joined.get(&(*group, mask)).copied().unwrap_or(state))
 }
 
+// Les blocs dont `shaped` a quelque chose a dire.
+fn depends(id: u16) -> bool {
+    matches!(id, 2 | 54 | 55 | 85 | 101 | 102 | 113 | 139 | 146 | 160 | 175 | 188 | 189 | 190 | 191 | 192) || is_door(id)
+}
+
 fn state_at(chunks: &Columns, x: i32, y: i32, z: i32, old: u16) -> u32 {
     match shaped(chunks, x, y, z, old) {
         Some(s) => s,
@@ -689,13 +699,19 @@ fn pack(values: &[u32], bits: u32, out: W) -> W {
 
 // Conteneur a palette : une valeur, palette indirecte, ou valeurs directes.
 fn container(values: &[u32], min_bits: u32, max_bits: u32, direct: u32, out: W) -> W {
+    // Une section a peu d'etats, souvent repetes : recherche lineaire.
     let mut palette: Vec<u32> = Vec::new();
-    let mut index: HashMap<u32, u32> = HashMap::new();
+    let mut mapped: Vec<u32> = Vec::with_capacity(values.len());
+    let mut last = (u32::MAX, 0u32);
     for v in values {
-        if !index.contains_key(v) {
-            index.insert(*v, palette.len() as u32);
-            palette.push(*v);
+        if *v != last.0 {
+            let at = match palette.iter().position(|p| p == v) {
+                Some(i) => i,
+                None => { palette.push(*v); palette.len() - 1 }
+            };
+            last = (*v, at as u32);
         }
+        mapped.push(last.1);
     }
     if palette.len() == 1 {
         return out.u8(0).varint(palette.get(0).copied().unwrap_or(0)).varint(0);
@@ -707,7 +723,6 @@ fn container(values: &[u32], min_bits: u32, max_bits: u32, direct: u32, out: W) 
     }
     let mut out = out.u8(bits as u8).varint(palette.len() as u32);
     for v in palette.iter() { out = out.varint(*v); }
-    let mapped: Vec<u32> = values.iter().map(|v| index.get(v).copied().unwrap_or(0)).collect();
     pack(&mapped, bits, out)
 }
 
@@ -733,19 +748,22 @@ fn chunk_packet(conn: &Conn, x: i32, z: i32, mask: u16, data: &[u8], sky: bool) 
         let mut states = vec![0u32; SECTION];
         let mut solid = 0i16;
         if present {
-            for y in 0..16 {
-                for bz in 0..16 {
-                    for bx in 0..16 {
-                        let old = get(&conn.chunks, x * 16 + bx, s * 16 + y, z * 16 + bz);
-                        if old == 0 { continue; }
-                        let state = state_at(&conn.chunks, x * 16 + bx, s * 16 + y, z * 16 + bz, old);
-                        if state == 0 { continue; }
-                        if let Some(slot) = states.get_mut((y * 256 + bz * 16 + bx) as usize) { *slot = state; }
-                        solid += 1;
-                        if let Some(h) = heights.get_mut((bz * 16 + bx) as usize) {
-                            *h = (s * 16 + y + 1 + below * 16) as u32;
-                        }
-                    }
+            let start = (mask & ((1u16 << s.clamp(0, 15)) - 1)).count_ones() as usize * SECTION * 2;
+            let raw = data.get(start..start + SECTION * 2).unwrap_or(&[]);
+            for (i, (pair, slot)) in raw.chunks_exact(2).zip(states.iter_mut()).enumerate() {
+                let old = u16::from_le_bytes([pair.get(0).copied().unwrap_or(0), pair.get(1).copied().unwrap_or(0)]);
+                if old == 0 { continue; }
+                let (bx, bz, y) = ((i & 15) as i32, ((i >> 4) & 15) as i32, (i >> 8) as i32);
+                let state = if depends(old >> 4) {
+                    state_at(&conn.chunks, x * 16 + bx, s * 16 + y, z * 16 + bz, old)
+                } else {
+                    t.blocks.get(old as usize).copied().unwrap_or(1)
+                };
+                if state == 0 { continue; }
+                *slot = state;
+                solid += 1;
+                if let Some(h) = heights.get_mut(i & 255) {
+                    *h = (s * 16 + y + 1 + below * 16) as u32;
                 }
             }
         }
@@ -1317,11 +1335,12 @@ fn translate_out(conn: &mut Conn, id: u32, payload: &[u8]) -> Vec<(u32, Vec<u8>)
 /// Un paquet 767 (id compris) : le paquet 1.8.9 equivalent s'il y en a un,
 /// et les reponses 767 a envoyer telles quelles.
 pub fn incoming(tx: &Arc<Mutex<TcpStream>>, body: &[u8]) -> (Option<Vec<u8>>, Vec<(u32, Vec<u8>)>) {
-    let mut all = conns().lock();
-    let conn = match all.get_mut(&key(tx)) {
+    let shared = match conn_of(tx) {
         Some(c) => c,
         None => return (None, Vec::new()),
     };
+    let mut guard = shared.lock();
+    let conn: &mut Conn = &mut guard;
     let mut r = R::new(body);
     let id = r.varint();
     let mut replies: Vec<(u32, Vec<u8>)> = Vec::new();

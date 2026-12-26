@@ -15392,7 +15392,8 @@ fn plugin_apply_client(world: &World, tx: &Arc<Mutex<TcpStream>>, eid: i32, name
             }
             "give" => {
                 let mut done = false;
-                for slot in inventory.iter_mut() {
+                for i in (36..45usize).chain(9..36usize) {
+                    let slot = match inventory.get_mut(i) { Some(s) => s, None => continue };
                     if slot.0 == -1 { *slot = (a.a as i16, a.b.clamp(1, 64) as u8, a.c as i16, 0); done = true; break; }
                 }
                 if done { let _ = send_packet(tx, true, 0x30, &window_items_payload(inventory)); }
@@ -30810,11 +30811,13 @@ fn v19_pickup_near(world: &World, dim: i32, px: f64, py: f64, pz: f64,
     };
     if cands.is_empty() { return false; }
     let mut changed = false;
+    // Comme vanilla : la barre d'abord, puis le sac ; jamais le craft ni l'armure.
+    let order: Vec<usize> = (36..45usize).chain(9..36usize).collect();
     for cand in cands.iter() {
         // Place disponible pour cet item/meta/enchant.
         let limit = stack_limit(cand.item) as i32;
         let mut space = 0;
-        for slot in inventory.iter() {
+        for slot in order.iter().filter_map(|i| inventory.get(*i)) {
             if slot.0 == cand.item && slot.2 == cand.meta
                 && slot.3 == cand.enchant && (slot.1 as i32) < limit {
                 space += limit - slot.1 as i32;
@@ -30851,8 +30854,9 @@ fn v19_pickup_near(world: &World, dim: i32, px: f64, py: f64, pz: f64,
         if taken <= 0 { continue; }
         // Verser dans l'inventaire (piles existantes puis slots vides).
         let mut left = taken;
-        for slot in inventory.iter_mut() {
+        for i in order.iter() {
             if left <= 0 { break; }
+            let slot = match inventory.get_mut(*i) { Some(s) => s, None => continue };
             if slot.0 == cand.item && slot.2 == cand.meta
                 && slot.3 == cand.enchant && (slot.1 as i32) < limit {
                 let add = (limit - slot.1 as i32).min(left);
@@ -30860,8 +30864,9 @@ fn v19_pickup_near(world: &World, dim: i32, px: f64, py: f64, pz: f64,
                 left -= add;
             }
         }
-        for slot in inventory.iter_mut() {
+        for i in order.iter() {
             if left <= 0 { break; }
+            let slot = match inventory.get_mut(*i) { Some(s) => s, None => continue };
             if slot.0 == -1 {
                 let add = limit.min(left);
                 *slot = (cand.item, add as u8, cand.meta, cand.enchant);

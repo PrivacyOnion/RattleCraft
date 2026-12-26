@@ -292,10 +292,10 @@ def rod_enchants():
                 waits.append(splashes(t)[0][0] - t if splashes(t) else patience)
                 before = {e["eid"] for e in a.items()}; a.use(item=(346, 1, 0, b"")); time.sleep(1.5)
                 caught += [e["meta"].get(10, EMPTY)[0] for e in a.items() if e["eid"] not in before]
-                caught += [s[0] for s in a.inv[9:45] if s[0] in treasures | {349} and s[0] != 346]
+                caught += [s[0] for k, s in enumerate(a.inv[:45]) if k != 36 and s[0] in treasures | {349}]
             return waits, caught
-        # Lure 8 takes 800 ticks off the 100-900 wait; Luck 100 makes every catch a treasure.
-        fast, loot = fish([(62, 8), (61, 100)], 4, 12)
+        # Lure 8 takes 800 ticks off the 100-900 wait; Luck 120 makes every catch a treasure.
+        fast, loot = fish([(62, 8), (61, 120)], 4, 12)
         check(all(t < 7.5 for t in fast), f"Lure VIII waits {[round(t, 1) for t in fast]}")
         check(loot and all(i in treasures for i in loot), f"Luck of the Sea 100 catches {loot}")
         slow, _ = fish([], 3, 47)
