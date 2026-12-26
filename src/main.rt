@@ -800,9 +800,13 @@ fn cave_at(x: i32, y: i32, z: i32, h: i32) -> bool {
     let fz = z as f32;
     let n1 = value_noise3(fx / 26.0, fy / 16.0, fz / 26.0, 901);
     let n2 = value_noise3(fx / 26.0, fy / 16.0, fz / 26.0, 902);
+    let big = y < 55 && value_noise3(fx / 52.0, fy / 30.0, fz / 52.0, 903) > 0.74;
+    cave_shape(x, y, z, h, n1, n2, big)
+}
+
+fn cave_shape(x: i32, y: i32, z: i32, h: i32, n1: f32, n2: f32, cheese: bool) -> bool {
     let w: f32 = if y < 20 { 0.048 } else { 0.040 };
     let spaghetti = (n1 - 0.5).abs() < w && (n2 - 0.5).abs() < w * 1.7;
-    let cheese = y < 55 && value_noise3(fx / 52.0, fy / 30.0, fz / 52.0, 903) > 0.74;
     if !spaghetti && !cheese {
         return false;
     }
@@ -813,6 +817,149 @@ fn cave_at(x: i32, y: i32, z: i32, h: i32) -> bool {
         return h > 64 && hash2i(x.div_euclid(8), z.div_euclid(8), 904) % 23 == 0;
     }
     true
+}
+
+// value_noise3 le long d'une colonne (x et z fixes) : les coins ne changent pas
+// d'un bloc a l'autre, on les interpole en x une fois par niveau du reseau.
+#[derive(Clone, Copy)]
+struct NoiseColumn { near: [f32; 9], far: [f32; 9], zf: f32 }
+
+fn noise_column(x: f32, z: f32, seed: u64) -> NoiseColumn {
+    let (xi, zi) = (x.floor() as i32, z.floor() as i32);
+    let xf = smooth(x - xi as f32);
+    let edge = |yi: i32, zi: i32| -> f32 {
+        let a = rand01(hash3i(xi, yi, zi, seed));
+        let b = rand01(hash3i(xi.wrapping_add(1), yi, zi, seed));
+        a + (b - a) * xf
+    };
+    let mut col = NoiseColumn { near: [0.0; 9], far: [0.0; 9], zf: smooth(z - zi as f32) };
+    for i in 0..9usize {
+        col.near[i] = edge(i as i32, zi);
+        col.far[i] = edge(i as i32, zi.wrapping_add(1));
+    }
+    col
+}
+
+// Meme resultat que value_noise3, pour 0 <= y < 8.
+fn noise_in_column(col: &NoiseColumn, y: f32) -> f32 {
+    let yi = y.floor() as usize;
+    let yf = smooth(y - yi as f32);
+    let y0 = col.near[yi] + (col.near[yi + 1] - col.near[yi]) * yf;
+    let y1 = col.far[yi] + (col.far[yi + 1] - col.far[yi]) * yf;
+    y0 + (y1 - y0) * col.zf
+}
+
+// Ce qui sert a tous les blocs d'un chunk de la surface, calcule une fois :
+// le bruit des grottes et le terrain par colonne, les filons poses d'avance,
+// et les colonnes ou un arbre ou une structure peut exister.
+#[derive(Drop)]
+struct ChunkGen {
+    cx: i32,
+    cz: i32,
+    cols: Vec<(i32, i32)>,
+    caves: Vec<(NoiseColumn, NoiseColumn, NoiseColumn)>,
+    ores: Vec<u16>,
+    hill_ores: Vec<u16>, // vide si aucune colonne n'est en biome a emeraudes
+    trees: Vec<bool>,
+    built: Vec<bool>,
+}
+
+fn emerald_biome(biome: u8) -> bool { biome == 3 || biome == 20 || biome == 34 }
+
+// Les filons de ore_at, poses cellule par cellule dans le meme ordre : a
+// priorite egale la premiere cellule l'emporte. Index (y*16 + lz)*16 + lx.
+fn ore_map(cx: i32, cz: i32, biome: u8) -> Vec<u16> {
+    let mut map: Vec<u16> = vec![0; 32768];
+    let mut best: Vec<i8> = vec![-1; 32768];
+    let (x0, z0) = (cx.wrapping_mul(16), cz.wrapping_mul(16));
+    for x_cell in -1..5i32 {
+        for y_cell in -1..33i32 {
+            for z_cell in -1..5i32 {
+                let gx = cx.wrapping_mul(4).wrapping_add(x_cell);
+                let gz = cz.wrapping_mul(4).wrapping_add(z_cell);
+                let h = hash3i(gx, y_cell, gz, 920);
+                let (state, prio, rxz, ry) = ore_cell_type(h % 10000, y_cell * 4 + 2, biome);
+                if state == 0 { continue; }
+                let ox = gx * 4 + ((h >> 16) % 4) as i32;
+                let oy = y_cell * 4 + ((h >> 24) % 4) as i32;
+                let oz = gz * 4 + ((h >> 32) % 4) as i32;
+                // Les rayons ne depassent pas 2,7 (1,7 en hauteur).
+                for x in (ox - 2).max(x0)..(ox + 3).min(x0 + 16) {
+                    let dx = (x - ox) as f32 / rxz;
+                    for y in (oy - 1).max(0)..(oy + 2).min(128) {
+                        let dy = (y - oy) as f32 / ry;
+                        let flat = dx * dx + dy * dy;
+                        if flat > 1.0 { continue; }
+                        for z in (oz - 2).max(z0)..(oz + 3).min(z0 + 16) {
+                            let dz = (z - oz) as f32 / rxz;
+                            if flat + dz * dz > 1.0 { continue; }
+                            let at = ((y * 16 + z - z0) * 16 + x - x0) as usize;
+                            if prio <= best[at] as i32 { continue; }
+                            if state != (129 << 4) && hash3i(x, y, z, 921) % 100 >= 68 { continue; }
+                            map[at] = state;
+                            best[at] = prio as i8;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    map
+}
+
+fn chunk_gen(cx: i32, cz: i32, map: &GlBiomeMap) -> ChunkGen {
+    let mut cols = Vec::with_capacity(256);
+    let mut caves = Vec::with_capacity(256);
+    let mut built = Vec::with_capacity(256);
+    let mut hills = false;
+    for lz in 0..16i32 {
+        for lx in 0..16i32 {
+            let x = cx.wrapping_mul(16).wrapping_add(lx);
+            let z = cz.wrapping_mul(16).wrapping_add(lz);
+            let col = terrain_column(0, x, z);
+            cols.push(col);
+            if emerald_biome(gl_biome_for_generation(Some(map), x, z, col.0)) { hills = true; }
+            let (fx, fz) = (x as f32, z as f32);
+            caves.push((noise_column(fx / 26.0, fz / 26.0, 901),
+                        noise_column(fx / 26.0, fz / 26.0, 902),
+                        noise_column(fx / 52.0, fz / 52.0, 903)));
+            built.push(structure_near(x, z));
+        }
+    }
+    let mut trees: Vec<bool> = vec![false; 256];
+    for t in 0..10i32 {
+        let (lx, lz) = tree_spot(tree_roll(cx, cz, t));
+        for z in (lz - 3).max(0)..(lz + 4).min(16) {
+            for x in (lx - 3).max(0)..(lx + 4).min(16) { trees[(z * 16 + x) as usize] = true; }
+        }
+    }
+    let hill_ores = if hills { ore_map(cx, cz, 3) } else { Vec::new() };
+    ChunkGen { cx, cz, cols, caves, ores: ore_map(cx, cz, 1), hill_ores, trees, built }
+}
+
+impl ChunkGen {
+    // Index de colonne d'un bloc du chunk, None s'il est ailleurs.
+    fn column(&self, x: i32, z: i32) -> Option<usize> {
+        let lx = x.wrapping_sub(self.cx.wrapping_mul(16));
+        let lz = z.wrapping_sub(self.cz.wrapping_mul(16));
+        if lx >= 0 && lx < 16 && lz >= 0 && lz < 16 { Some((lz * 16 + lx) as usize) } else { None }
+    }
+}
+
+// Comme cave_at, avec le bruit deja prepare pour la colonne.
+fn cave_in_chunk(pre: &ChunkGen, x: i32, y: i32, z: i32, h: i32) -> bool {
+    if y < 5 || y > h {
+        return false;
+    }
+    let col = match pre.column(x, z).and_then(|i| pre.caves.get(i)) {
+        Some(c) => c,
+        None => return cave_at(x, y, z, h),
+    };
+    let fy = y as f32;
+    let n1 = noise_in_column(&col.0, fy / 16.0);
+    let n2 = noise_in_column(&col.1, fy / 16.0);
+    let big = y < 55 && noise_in_column(&col.2, fy / 30.0) > 0.74;
+    cave_shape(x, y, z, h, n1, n2, big)
 }
 
 // Ravin simplifie : contour de bruit 2D (longues failles ~7 blocs de large),
@@ -834,8 +981,9 @@ fn ravine_bottom(x: i32, z: i32, h: i32) -> i32 {
 // et bedrock (les structures ne sont jamais percees). Retourne :
 //   -1 = pas de creusement, sinon state a poser (air, ou lave en profondeur
 //   comme les lacs de lave vanilla sous y=10).
-fn carve_block(x: i32, y: i32, z: i32, h: i32, ravine: i32) -> i32 {
-    if (y >= 8 && y <= h && y > ravine) || cave_at(x, y, z, h) {
+fn carve_block(x: i32, y: i32, z: i32, h: i32, ravine: i32, pre: Option<&ChunkGen>) -> i32 {
+    if (y >= 8 && y <= h && y > ravine)
+        || match pre { Some(g) => cave_in_chunk(g, x, y, z, h), None => cave_at(x, y, z, h) } {
         if y <= 8 {
             return 11 << 4; // lave stagnante de fond de grotte
         }
@@ -905,7 +1053,13 @@ fn ore_cell_type(roll: u64, cy: i32, biome: u8) -> (u16, i32, f32, f32) {
 
 // State du filon couvrant (x,y,z), ou 0. Ne remplace que la pierre : a
 // appeler uniquement dans la zone y < h-3 de generated_block_v5.
-fn ore_at(x: i32, y: i32, z: i32, biome: u8) -> u16 {
+fn ore_at(x: i32, y: i32, z: i32, biome: u8, pre: Option<&ChunkGen>) -> u16 {
+    if let Some(p) = pre {
+        let ready = if emerald_biome(biome) { &p.hill_ores } else { &p.ores };
+        if let (Some(i), true) = (p.column(x, z), y >= 0 && y < 128) {
+            if let Some(v) = ready.get(y as usize * 256 + i) { return *v; }
+        }
+    }
     let mut best: u16 = 0;
     let mut best_prio: i32 = -1;
     let bx = x.div_euclid(4);
@@ -1011,11 +1165,18 @@ fn generated_block(x: i32, y: i32, z: i32) -> u16 {
 // v13: map = cache biome partage du chunk (centre+halo) en bulk,
 // None = requete isolee (block_at). Meme resultat, fonction pure.
 fn generated_block_map(x: i32, y: i32, z: i32, map: Option<&GlBiomeMap>,
-                       h: i32, ravine: i32) -> u16 {
+                       h: i32, ravine: i32, pre: Option<&ChunkGen>) -> u16 {
     if y < 0 || y > 127 {
         return 0;
     }
-    let structure = structure_block(x, y, z);
+    let (mut built, mut wooded) = (true, true);
+    if let Some(p) = pre {
+        if let Some(i) = p.column(x, z) {
+            built = p.built.get(i).copied().unwrap_or(true);
+            wooded = p.trees.get(i).copied().unwrap_or(true);
+        }
+    }
+    let structure = if built { structure_block(x, y, z) } else { -1 };
     if structure >= 0 {
         return structure as u16;
     }
@@ -1033,14 +1194,14 @@ fn generated_block_map(x: i32, y: i32, z: i32, map: Option<&GlBiomeMap>,
     // Grottes / ravins : percent pierre, filons et sous-sol, jamais les
     // structures (teste plus haut) ni la bedrock.
     if y <= h {
-        let carved = carve_block(x, y, z, h, ravine);
+        let carved = carve_block(x, y, z, h, ravine, pre);
         if carved >= 0 {
             return carved as u16;
         }
     }
     // Arbres purs (§5) : visibles par block_at_dim, donc cassables.
     // Borne h+14 = tronc max 12 + canopee, evite le calcul dans le ciel vide.
-    if y > h && y <= h + 14 {
+    if wooded && y > h && y <= h + 14 {
         let tree = tree_block_map(x, y, z, map);
         if tree != 0 {
             return tree;
@@ -1050,7 +1211,7 @@ fn generated_block_map(x: i32, y: i32, z: i32, map: Option<&GlBiomeMap>,
     // n'en ont pas besoin (evite la requete isolee hors bulk).
     let biome = gl_biome_for_generation(map, x, z, h);
     if y < h - 3 {
-        let ore = ore_at(x, y, z, biome);
+        let ore = ore_at(x, y, z, biome, pre);
         if ore != 0 {
             return ore;
         }
@@ -1268,15 +1429,22 @@ fn tree_block(x: i32, y: i32, z: i32) -> u16 {
     tree_block_map(x, y, z, None)
 }
 
+// Tirage et emplacement de la tentative d'arbre t d'un chunk.
+fn tree_roll(cx: i32, cz: i32, t: i32) -> u64 {
+    hash2i(cx.wrapping_mul(7).wrapping_add(t), cz.wrapping_mul(13).wrapping_sub(t), 4242)
+}
+
+fn tree_spot(r: u64) -> (i32, i32) {
+    (2 + ((r >> 8) % 12) as i32, 2 + ((r >> 16) % 12) as i32)
+}
+
 fn tree_block_map(x: i32, y: i32, z: i32, map: Option<&GlBiomeMap>) -> u16 {
     let cx = x.div_euclid(16);
     let cz = z.div_euclid(16);
     // Au plus 10 tentatives (jungle) ; chaque origine est recalculee.
     for t in 0..10i32 {
-        let r = hash2i(cx.wrapping_mul(7).wrapping_add(t),
-                       cz.wrapping_mul(13).wrapping_sub(t), 4242);
-        let lx = 2 + ((r >> 8) % 12) as i32;
-        let lz = 2 + ((r >> 16) % 12) as i32;
+        let r = tree_roll(cx, cz, t);
+        let (lx, lz) = tree_spot(r);
         let ox = cx * 16 + lx;
         let oz = cz * 16 + lz;
         // 3 : les lianes des marais pendent autour de la canopee.
@@ -1343,6 +1511,18 @@ fn tree_block_map(x: i32, y: i32, z: i32, map: Option<&GlBiomeMap>) -> u16 {
 // ============================================================================
 
 // ---------- v4: structures procedurales deterministes (fonction pure) ----------
+// Faux : structure_block ne rend rien sur toute la colonne (x, z). Les bornes
+// sont celles de structure_block, a changer ensemble.
+fn structure_near(x: i32, z: i32) -> bool {
+    let lx = x.rem_euclid(512);
+    let lz = z.rem_euclid(512);
+    let seed_h = hash2i(x.div_euclid(512), z.div_euclid(512), 2024);
+    let near = |cx: i32, cz: i32, r: i32| (lx - cx).abs() <= r && (lz - cz).abs() <= r;
+    near(128, 128, 28) || near(384, 128, 10) || near(384, 384, 14)
+        || near(64 + (seed_h % 300) as i32, 300 + ((seed_h >> 8) % 150) as i32, 3)
+        || lz == 448 || ((x - 1024).abs() <= 6 && z.abs() <= 6)
+}
+
 fn structure_block(x: i32, y: i32, z: i32) -> i32 {
     // Retourne -1 si aucune structure, sinon state. Grille de regions 512.
     let rx = x.div_euclid(512);
@@ -1906,14 +2086,18 @@ fn base_chunk(world: &World, dim: i32, cx: i32, cz: i32) -> Arc<Vec<u16>> {
     }
     let map = if dim == 0 { gl_biome_map_halo(cx, cz, 8) } else { gl_biome_map(0, 0, 1, 1) };
     let mut blocks: Vec<u16> = vec![0; 32768];
+    let pre = if dim == 0 { Some(chunk_gen(cx, cz, &map)) } else { None };
     for lz in 0..16i32 {
         for lx in 0..16i32 {
             let x = cx.wrapping_mul(16).wrapping_add(lx);
             let z = cz.wrapping_mul(16).wrapping_add(lz);
-            let col = terrain_column(dim, x, z);
+            let col = match pre.as_ref().and_then(|p| p.cols.get((lz * 16 + lx) as usize)) {
+                Some(c) => *c,
+                None => terrain_column(dim, x, z),
+            };
             for y in 0..128i32 {
                 let b = generated_block_col(dim, x, y, z,
-                    if dim == 0 { Some(&map) } else { None }, col);
+                    if dim == 0 { Some(&map) } else { None }, col, pre.as_ref());
                 if b != 0 {
                     if let Some(slot) = blocks.get_mut(((y * 16 + lz) * 16 + lx) as usize) {
                         *slot = b;
@@ -2015,7 +2199,7 @@ fn carve_springs(cx: i32, cz: i32, blocks: &mut Vec<u16>) {
 fn decorate_base(dim: i32, cx: i32, cz: i32, blocks: &mut Vec<u16>) {
     if dim == 0 && matches!(WORLD_TYPE.get(), Some(1)) { return; }
     if dim == 0 {
-        let _ = gl_carve_caves_chunk(world_seed(), cx, cz, blocks);
+        gl_carve_caves_chunk(world_seed(), cx, cz, blocks);
         // Le spawn reste intact.
         if cx.abs() <= 1 && cz.abs() <= 1 { return; }
         carve_lakes(cx, cz, blocks);
@@ -3008,16 +3192,16 @@ fn terrain_column(dim: i32, x: i32, z: i32) -> (i32, i32) {
 }
 
 fn generated_block_col(dim: i32, x: i32, y: i32, z: i32,
-                       map: Option<&GlBiomeMap>, col: (i32, i32)) -> u16 {
+                       map: Option<&GlBiomeMap>, col: (i32, i32), pre: Option<&ChunkGen>) -> u16 {
     if dim == -1 { generated_block_nether(x, y, z, col.0, col.1) }
     else if dim == 1 { generated_block_end(x, y, z, col.0) }
-    else { generated_block_map(x, y, z, map, col.0, col.1) }
+    else { generated_block_map(x, y, z, map, col.0, col.1, pre) }
 }
 
 fn generated_block_dim_map(dim: i32, x: i32, y: i32, z: i32,
                            map: Option<&GlBiomeMap>) -> u16 {
     if y < 0 || y > 127 { return 0; }
-    generated_block_col(dim, x, y, z, map, terrain_column(dim, x, z))
+    generated_block_col(dim, x, y, z, map, terrain_column(dim, x, z), None)
 }
 
 fn edits_ref<'a>(g: &'a Shared, dim: i32) -> &'a ChunkEdits {
@@ -8924,7 +9108,7 @@ fn rc24_fast_block_ow(edits: &ChunkEdits,
         let r = hash2i(x.wrapping_mul(7).wrapping_add(y), z.wrapping_mul(11), 31337) % 100;
         if r < (100 - y * 22) as u64 { return 7 << 4; }
     }
-    let carved = carve_block(x, y, z, surf, ravine_bottom(x, z, surf));
+    let carved = carve_block(x, y, z, surf, ravine_bottom(x, z, surf), None);
     if carved >= 0 { return carved as u16; }
     1 << 4
 }
@@ -16390,12 +16574,8 @@ fn gl_chunk_rng(seed: u64, cx: i32, cz: i32) -> GlJavaRandom {
     GlJavaRandom::new(s as u64)
 }
 
-#[derive(Drop)]
-struct GlCarveStats { carved: i32, tunnels: i32, rooms: i32 }
-
 fn gl_carve_ellipsoid(blocks: &mut Vec<u16>, tcx: i32, tcz: i32,
-                   cx: f64, cy: f64, cz: f64, rx: f64, ry: f64) -> i32 {
-    let mut carved = 0;
+                   cx: f64, cy: f64, cz: f64, rx: f64, ry: f64) {
     let x0 = (cx - rx).floor() as i32; let x1 = (cx + rx).floor() as i32;
     let y0 = (cy - ry).floor() as i32; let y1 = (cy + ry).floor() as i32;
     let z0 = (cz - rx).floor() as i32; let z1 = (cz + rx).floor() as i32;
@@ -16429,7 +16609,6 @@ fn gl_carve_ellipsoid(blocks: &mut Vec<u16>, tcx: i32, tcz: i32,
                                     | 24 | 56 | 73 | 74 | 82 | 110 | 129 | 159) {
                                     if let Some(slot) = blocks.get_mut(idx) {
                                         *slot = if y < 10 { 11 << 4 } else { 0 };
-                                        carved += 1;
                                     }
                                 }
                             }
@@ -16442,14 +16621,15 @@ fn gl_carve_ellipsoid(blocks: &mut Vec<u16>, tcx: i32, tcz: i32,
         }
         y += 1;
     }
-    carved
 }
 
-fn gl_add_tunnel(rand: &mut GlJavaRandom, blocks: &mut Vec<u16>, tcx: i32, tcz: i32,
+// Un point d'une grotte : (x, y, z, rayon horizontal, rayon vertical).
+type CaveBlob = (f64, f64, f64, f64, f64);
+
+fn gl_add_tunnel(rand: &mut GlJavaRandom, out: &mut Vec<CaveBlob>,
               mut x: f64, mut y: f64, mut z: f64,
               mut yaw: f32, mut pitch: f32, radius: f32,
-              length: i32, depth: i32, stats: &mut GlCarveStats) {
-    stats.tunnels += 1;
+              length: i32, depth: i32) {
     let mut yaw_vel: f32 = 0.0;
     let mut pitch_vel: f32 = 0.0;
     let branch_at = rand.next_int_bound(length.max(1));
@@ -16458,21 +16638,16 @@ fn gl_add_tunnel(rand: &mut GlJavaRandom, blocks: &mut Vec<u16>, tcx: i32, tcz: 
         let progress = step as f32 / length as f32;
         let r = (1.5 + (progress * 3.14159265).sin() * radius) as f64;
         let ry = r * 0.7;
-        // ne creuse que pres du chunk cible, mais avance toujours
-        let dx = x - (tcx.wrapping_mul(16).wrapping_add(8)) as f64;
-        let dz = z - (tcz.wrapping_mul(16).wrapping_add(8)) as f64;
-        if dx * dx + dz * dz < 900.0 {
-            stats.carved += gl_carve_ellipsoid(blocks, tcx, tcz, x, y, z, r, ry);
-        }
+        out.push((x, y, z, r, ry));
         if step == branch_at && depth < 2 {
             // branche: deux tunnels enfants (vanilla addTunnel recursif)
             let y1 = yaw + (rand.next_float() - 0.5) * 1.2;
             let p1 = pitch + (rand.next_float() - 0.5) * 0.6;
-            gl_add_tunnel(rand, blocks, tcx, tcz, x, y, z, y1, p1,
-                       radius * 0.8, length - step, depth + 1, stats);
+            gl_add_tunnel(rand, out, x, y, z, y1, p1,
+                       radius * 0.8, length - step, depth + 1);
             let y2 = yaw - (rand.next_float() - 0.5) * 1.2;
-            gl_add_tunnel(rand, blocks, tcx, tcz, x, y, z, y2, pitch,
-                       radius * 0.8, length - step, depth + 1, stats);
+            gl_add_tunnel(rand, out, x, y, z, y2, pitch,
+                       radius * 0.8, length - step, depth + 1);
             return;
         }
         yaw_vel += (rand.next_float() - rand.next_float()) * 0.1;
@@ -16489,52 +16664,72 @@ fn gl_add_tunnel(rand: &mut GlJavaRandom, blocks: &mut Vec<u16>, tcx: i32, tcz: 
     }
 }
 
-fn gl_carve_caves_chunk(seed: u64, tcx: i32, tcz: i32, blocks: &mut Vec<u16>) -> GlCarveStats {
-    let mut stats = GlCarveStats { carved: 0, tunnels: 0, rooms: 0 };
-    // range vanilla 8 chunks autour de la cible
-    let mut ocx = tcx - 8;
-    while ocx <= tcx + 8 {
-        let mut ocz = tcz - 8;
-        while ocz <= tcz + 8 {
-            let mut rand = gl_chunk_rng(seed, ocx, ocz);
-            // densite 1.7+: size = nextInt(nextInt(nextInt(15)+1)+1),
-            // annule 6 fois sur 7
-            let d1 = rand.next_int_bound(15) + 1;
-            let d2 = rand.next_int_bound(d1) + 1;
-            let mut size = rand.next_int_bound(d2);
-            if rand.next_int_bound(7) != 0 { size = 0; }
-            let mut i = 0;
-            while i < size {
-                let sx = (ocx * 16 + rand.next_int_bound(16)) as f64;
-                let ybound = rand.next_int_bound(120) + 8;
-                let sy = rand.next_int_bound(ybound) as f64;
-                let sz = (ocz * 16 + rand.next_int_bound(16)) as f64;
-                let mut tunnels = 1;
-                if rand.next_int_bound(4) == 0 {
-                    tunnels += rand.next_int_bound(4);
-                    // salle circulaire
-                    stats.rooms += 1;
-                    let rr = 3.0 + rand.next_float() as f64 * 3.0;
-                    stats.carved += gl_carve_ellipsoid(blocks, tcx, tcz,
-                        sx, sy, sz, rr, rr * 0.6);
-                }
-                let mut t = 0;
-                while t < tunnels {
-                    let yaw = rand.next_float() * 6.2831853;
-                    let pitch = (rand.next_float() - 0.5) * 0.5;
-                    let radius = 1.0 + rand.next_float() * 2.0;
-                    let length = 60 + rand.next_int_bound(60);
-                    gl_add_tunnel(&mut rand, blocks, tcx, tcz, sx, sy, sz,
-                               yaw, pitch, radius, length, 0, &mut stats);
-                    t += 1;
-                }
-                i += 1;
-            }
-            ocz += 1;
+// Les grottes qui partent du chunk (ocx, ocz). Elles ne dependent pas du chunk
+// creuse : chacune sert aux 289 chunks autour, on les garde.
+fn gl_cave_source(seed: u64, ocx: i32, ocz: i32) -> Arc<Vec<CaveBlob>> {
+    type Sources = HashMap<(u64, i32, i32), Arc<Vec<CaveBlob>>>;
+    static SOURCES: std::sync::OnceLock<std::sync::Mutex<Sources>> = std::sync::OnceLock::new();
+    let sources = SOURCES.get_or_init(|| std::sync::Mutex::new(HashMap::new()));
+    let key = (seed, ocx, ocz);
+    let known = sources.lock().get(&key).map(Arc::clone);
+    if let Some(found) = known { return found; }
+    let mut out: Vec<CaveBlob> = Vec::new();
+    let mut rand = gl_chunk_rng(seed, ocx, ocz);
+    // densite 1.7+: size = nextInt(nextInt(nextInt(15)+1)+1),
+    // annule 6 fois sur 7
+    let d1 = rand.next_int_bound(15) + 1;
+    let d2 = rand.next_int_bound(d1) + 1;
+    let mut size = rand.next_int_bound(d2);
+    if rand.next_int_bound(7) != 0 { size = 0; }
+    let mut i = 0;
+    while i < size {
+        let sx = (ocx * 16 + rand.next_int_bound(16)) as f64;
+        let ybound = rand.next_int_bound(120) + 8;
+        let sy = rand.next_int_bound(ybound) as f64;
+        let sz = (ocz * 16 + rand.next_int_bound(16)) as f64;
+        let mut tunnels = 1;
+        if rand.next_int_bound(4) == 0 {
+            tunnels += rand.next_int_bound(4);
+            // salle circulaire
+            let rr = 3.0 + rand.next_float() as f64 * 3.0;
+            out.push((sx, sy, sz, rr, rr * 0.6));
         }
-        ocx += 1;
+        let mut t = 0;
+        while t < tunnels {
+            let yaw = rand.next_float() * 6.2831853;
+            let pitch = (rand.next_float() - 0.5) * 0.5;
+            let radius = 1.0 + rand.next_float() * 2.0;
+            let length = 60 + rand.next_int_bound(60);
+            gl_add_tunnel(&mut rand, &mut out, sx, sy, sz, yaw, pitch, radius, length, 0);
+            t += 1;
+        }
+        i += 1;
     }
-    stats
+    let made = Arc::new(out);
+    let mut all = sources.lock();
+    if all.len() >= 8192 {
+        let old: Vec<(u64, i32, i32)> = all.keys().take(2048).copied().collect();
+        for k in old.iter() { all.remove(k); }
+    }
+    all.insert(key, Arc::clone(&made));
+    made
+}
+
+fn gl_carve_caves_chunk(seed: u64, tcx: i32, tcz: i32, blocks: &mut Vec<u16>) {
+    let mid_x = (tcx.wrapping_mul(16).wrapping_add(8)) as f64;
+    let mid_z = (tcz.wrapping_mul(16).wrapping_add(8)) as f64;
+    // range vanilla 8 chunks autour de la cible
+    for ocx in tcx - 8..=tcx + 8 {
+        for ocz in tcz - 8..=tcz + 8 {
+            for &(x, y, z, r, ry) in gl_cave_source(seed, ocx, ocz).iter() {
+                // Plus loin que 30 blocs du centre, rien n'atteint ce chunk.
+                let (dx, dz) = (x - mid_x, z - mid_z);
+                if dx * dx + dz * dz < 900.0 {
+                    gl_carve_ellipsoid(blocks, tcx, tcz, x, y, z, r, ry);
+                }
+            }
+        }
+    }
 }
 
 // ================= Structures placement vanilla =================
@@ -33128,7 +33323,7 @@ fn v20_chunk_grid(world: &World, dim: i32, cx: i32, cz: i32)
             }
         }
     }
-    if dim == 0 { let _ = gl_carve_caves_chunk(world_seed(), cx, cz, &mut grid); }
+    if dim == 0 { gl_carve_caves_chunk(world_seed(), cx, cz, &mut grid); }
     {
         let g = world.lock();
         if let Some(bucket) = edits_ref(&g, dim).chunk(cx, cz) {
