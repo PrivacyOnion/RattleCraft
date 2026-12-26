@@ -170,6 +170,18 @@ def clear_column(c, x, y0, y1, z):
         setblock(c, x, y, z, 0)
 
 
+def items_at(client, mark, x, z):
+    """Les items apparus au-dessus de ce bloc : d'autres tombent ailleurs."""
+    return [i for i in spawns(client, mark, kind=2)
+            if abs(i["x"] - x - 0.5) < 1 and abs(i["z"] - z - 0.5) < 1]
+
+
+def thrown(client, mark, x, y, z):
+    """Les items partis du joueur, au-dessus de ce bloc (a un bloc pres)."""
+    return [i for i in spawns(client, mark, kind=2)
+            if abs(i["x"] - x - 0.5) < 2 and abs(i["z"] - z - 0.5) < 2 and i["y"] > y]
+
+
 def main():
     a = t.Client("AliceV19").login()
     ok = a.wait_until(lambda c: len(c.chunks) >= 9 and c.position_look and c.eid, 12.0)
@@ -181,6 +193,9 @@ def main():
     by = 100
     a.send_chat("/op AliceV19"); a.send_chat("/gamemode 1"); time.sleep(0.4)
     a.send_position(bx + 0.5, by + 1.0, bz + 4.5); time.sleep(0.3)
+    # Un sol sous le joueur : un item jete reste a portee au lieu de tomber
+    # 35 blocs plus bas, parfois dans l'eau.
+    a.send_chat(f"/fill {bx - 3} {by - 1} {bz + 2} {bx + 12} {by - 1} {bz + 16} 1"); time.sleep(0.3)
 
     # --- 1. Sable : entite type 70, chute acceleree, atterrissage ---
     setblock(a, bx, by - 1, bz, 1)            # sol pierre y=99
@@ -256,7 +271,7 @@ def main():
     mark = a.snapshot()
     dig(a, 4)                                  # Q : 1 diamant
     time.sleep(0.4)
-    items = spawns(a, mark, kind=2)
+    items = thrown(a, mark, bx, by, bz + 4)
     t.step("Q: spawn item type2 avec velocite non nulle",
            len(items) >= 1 and items[0]["vel"] not in (None, (0, 0, 0)),
            f"{items}")
@@ -301,7 +316,7 @@ def main():
     mark = a.snapshot()
     a.send_chat("/give AliceV19 264 1")
     time.sleep(1.2)                            # delay naturel 10t ecoule
-    items = spawns(a, mark, kind=2)
+    items = thrown(a, mark, bx, by, bz + 4)
     for _ in range(4):
         a.send_position(bx + 0.5, by + 1.0, bz + 4.5); time.sleep(0.2)
     t.step("inventaire plein: pas de collect (item non detruit)",
@@ -333,10 +348,10 @@ def main():
     a.send_chat("/give AliceV19 266 1")        # lingot d'or au-dessus
     deadline = time.time() + 10
     time.sleep(2.5)
-    items = spawns(a, mark, kind=2)
+    items = items_at(a, mark, ox, bz)
     while time.time() < deadline and not (items and destroyed(a, mark, items[-1]["eid"])):
         time.sleep(0.25)
-        items = spawns(a, mark, kind=2)
+        items = items_at(a, mark, ox, bz)
     sucked = bool(items) and destroyed(a, mark, items[-1]["eid"])
     t.step("hopper: item aspire (Destroy)", sucked, f"items={items}")
     a.send_position(ox + 0.5, by + 1.0, bz + 2.5); time.sleep(0.2)
@@ -364,10 +379,10 @@ def main():
     a.send_chat("/give AliceV19 263 1")        # charbon lache dans la lave
     deadline = time.time() + 10
     time.sleep(2.5)
-    items = spawns(a, mark, kind=2)
+    items = items_at(a, mark, lx, bz)
     while time.time() < deadline and not (items and destroyed(a, mark, items[-1]["eid"])):
         time.sleep(0.25)
-        items = spawns(a, mark, kind=2)
+        items = items_at(a, mark, lx, bz)
     t.step("lave: item brule (Destroy)",
            bool(items) and destroyed(a, mark, items[-1]["eid"]),
            f"items={items}")

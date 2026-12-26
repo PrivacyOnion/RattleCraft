@@ -288,29 +288,51 @@ def main():
     time.sleep(4.0)
     a.send_chat("/kill @e")
     time.sleep(0.4)
+    start = a.snapshot()
     a.send_chat(f"/summon Villager {vx + 2} {vy} {vz + 2}")
     a.send_chat(f"/summon Villager {vx + 4} {vy} {vz + 2}")
     time.sleep(0.6)
-    a.send_position(vx + 3.5, vy, vz + 2.5)
     t.creative_set(a, 36, 297, 64)  # pain
     a.conn.send_packet(0x09, struct.pack(">h", 0))
     time.sleep(0.2)
     mark = a.snapshot()
-    for _ in range(8):  # 3 pains/villageois suffisent, marge 8
-        # Dig status 4 = jeter 1 item (handler 0x07 existant).
-        a.conn.send_packet(0x07, b"\x04" + t.encode_position(0, 0, 0) + b"\x00")
-        time.sleep(0.15)
-    # Scan village toutes les 200 ticks (10 s) : bebe sous ~40 s.
+
+    def villagers():
+        """eid -> derniere position connue (Spawn Mob puis teleportations)."""
+        where = {}
+        for pid, pl in a.events_since(start):
+            if pid not in (0x0F, 0x18):
+                continue
+            eid, pos = t.decode_varint(pl, 0)
+            if pid == 0x0F:
+                if pl[pos] != 120:
+                    continue
+                pos += 1
+            elif eid not in where:
+                continue
+            where[eid] = tuple(v / 32 for v in struct.unpack_from(">iii", pl, pos))
+        return where
+
+    # Les villageois se promenent et ne partagent que le pain a 8 blocs : on le
+    # jette a leurs pieds, a tour de role. Scan village toutes les 200 ticks.
     deadline = time.monotonic() + 40.0
     baby = False
+    turn = 0
     while time.monotonic() < deadline and not baby:
+        parents = sorted(villagers().items())[:2]
+        if parents and turn < 16:  # 3 pains par villageois suffisent, marge 8
+            x, y, z = parents[turn % len(parents)][1]
+            a.send_chat(f"/tp AliceV19 {x:.2f} {y:.2f} {z:.2f}")
+            time.sleep(0.2)
+            # Dig status 4 = jeter 1 item (handler 0x07 existant).
+            a.conn.send_packet(0x07, b"\x04" + t.encode_position(0, 0, 0) + b"\x00")
+            turn += 1
+        time.sleep(0.3)
         for pid, pl in a.events_since(mark):
             if pid == 0x0F and len(pl) > 2:
                 _eid, pos = t.decode_varint(pl, 0)
                 if pos < len(pl) and pl[pos] == 120:
                     baby = True
-        if not baby:
-            time.sleep(0.5)
     t.step("village 6 portes + pain -> bebe villageois", baby)
 
     a.close()

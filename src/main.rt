@@ -2644,8 +2644,20 @@ fn send_packet(tx: &Arc<Mutex<TcpStream>>, compressed: bool, id: u32, payload: &
     send_frame(tx, compressed, id, payload)
 }
 
-#[unconfined]
 fn send_frame(tx: &Arc<Mutex<TcpStream>>, compressed: bool, id: u32, payload: &[u8]) -> bool {
+    write_frames(tx, &encode_frame(compressed, id, payload))
+}
+
+#[unconfined]
+fn write_frames(tx: &Arc<Mutex<TcpStream>>, frames: &[u8]) -> bool {
+    let mut stream = tx.lock();
+    match stream.write_all(frames) {
+        Ok(()) => stream.flush().is_ok(),
+        Err(_) => false,
+    }
+}
+
+fn encode_frame(compressed: bool, id: u32, payload: &[u8]) -> Vec<u8> {
     let mut body = Vec::new();
     write_varint(&mut body, id);
     body.extend_from_slice(payload);
@@ -2671,11 +2683,7 @@ fn send_frame(tx: &Arc<Mutex<TcpStream>>, compressed: bool, id: u32, payload: &[
         f.extend_from_slice(&body);
         f
     };
-    let mut stream = tx.lock();
-    match stream.write_all(&frame) {
-        Ok(()) => stream.flush().is_ok(),
-        Err(_) => false,
-    }
+    frame
 }
 
 // Statut: 0 = paquet, 1 = timeout (rien recu), 2 = ferme/invalide.
@@ -3233,6 +3241,62 @@ fn block_at_dim(world: &World, dim: i32, x: i32, y: i32, z: i32) -> u16 {
     if y < 0 || y > 127 { return 0; }
     let chunk = base_chunk(world, dim, x.div_euclid(16), z.div_euclid(16));
     chunk.get(((y * 16 + z.rem_euclid(16)) * 16 + x.rem_euclid(16)) as usize).copied().unwrap_or(0)
+}
+
+// Lit plusieurs cases avec un seul verrou du monde : un verrou par case coute
+// cher quand chaque joueur a son fil. Les cases dont le terrain n'est pas encore
+// genere sont relues ensuite, hors verrou.
+fn blocks_at_dim(world: &World, dim: i32, cells: &[(i32, i32, i32)]) -> Vec<u16> {
+    let known: Vec<Option<u16>> = {
+        let g = world.lock();
+        cells.iter().map(|c| known_block(&g, dim, c.0, c.1, c.2)).collect()
+    };
+    known.iter().zip(cells.iter()).map(|(k, c)| match k {
+        Some(v) => *v,
+        None => block_at_dim(world, dim, c.0, c.1, c.2),
+    }).collect()
+}
+
+// Les cases d'un cube de rayon 4, les plus proches d'abord.
+fn leaf_reach() -> &'static Vec<(i32, i32, i32)> {
+    static CELLS: std::sync::OnceLock<Vec<(i32, i32, i32)>> = std::sync::OnceLock::new();
+    CELLS.get_or_init(|| {
+        let mut out: Vec<(i32, i32, i32)> = Vec::new();
+        for r in 0..=12i32 {
+            for dx in -4..=4i32 {
+                for dy in -4..=4i32 {
+                    for dz in -4..=4i32 {
+                        if dx.abs() + dy.abs() + dz.abs() == r { out.push((dx, dy, dz)); }
+                    }
+                }
+            }
+        }
+        out
+    })
+}
+
+// Un tronc a 4 blocs au plus (cube) : la feuille tient.
+fn log_near_leaf(world: &World, dim: i32, x: i32, y: i32, z: i32) -> bool {
+    for part in leaf_reach().chunks(32) {
+        let cells: Vec<(i32, i32, i32)> = part.iter().map(|d| (x + d.0, y + d.1, z + d.2)).collect();
+        if blocks_at_dim(world, dim, &cells).iter().any(|b| *b >> 4 == 17 || *b >> 4 == 162) { return true; }
+    }
+    false
+}
+
+// Un bloc change : seuls les joueurs qui ont le chunk le recoivent, les autres
+// l'auront avec le chunk. Un chunk de marge couvre un joueur qui vient d'avancer.
+fn broadcast_block(world: &World, dim: i32, x: i32, z: i32, payload: &[u8]) {
+    let (cx, cz) = (x.div_euclid(16), z.div_euclid(16));
+    let targets: Vec<Arc<Mutex<TcpStream>>> = {
+        let g = world.lock();
+        let reach = g.view_distance.clamp(2, 7) + 1;
+        g.players.iter()
+            .filter(|p| p.dim == dim && (chunk_coord(p.x) - cx).abs() <= reach
+                && (chunk_coord(p.z) - cz).abs() <= reach)
+            .map(|p| Arc::clone(&p.tx)).collect()
+    };
+    for tx in targets.iter() { let _ = send_packet(tx, true, 0x23, payload); }
 }
 
 fn broadcast_dim(world: &World, dim: i32, except_eid: i32, id: u32, payload: &[u8]) {
@@ -5053,7 +5117,7 @@ fn set_block_dim(world: &World, dim: i32, x: i32, y: i32, z: i32, state: u16) {
         chunk_version_bump(&mut g, dim, x, z);
         g.dirty = true; g.dirty_seq = g.dirty_seq.wrapping_add(1);
     }
-    broadcast_dim(world, dim, -1, 0x23, &block_change_payload(x, y, z, state));
+    broadcast_block(world, dim, x, z, &block_change_payload(x, y, z, state));
     let id = state >> 4;
     blocks::forget(world, x, y, z, dim, id);
     if state == 0 { blocks::settle(world, dim, x, y, z); }
@@ -8420,6 +8484,18 @@ fn v17_chunk_base_section_mask(dim: i32, cx: i32, cz: i32, is_flat: bool, weathe
         // Flat world surface is y=63 (section 3); include section 4 when snow can deposit.
         return if weather > 0 { 0x0018u16 } else { 0x0008u16 };
     }
+    static BANDS: std::sync::OnceLock<std::sync::Mutex<HashMap<(i32, i32), u16>>> = std::sync::OnceLock::new();
+    let bands = BANDS.get_or_init(|| std::sync::Mutex::new(HashMap::new()));
+    if let Some(mask) = bands.lock().get(&(cx, cz)) { return *mask; }
+    let mask = v17_surface_band(cx, cz);
+    let mut known = bands.lock();
+    if known.len() >= 65536 { known.clear(); }
+    known.insert((cx, cz), mask);
+    mask
+}
+
+// Sections ou se trouve la surface d'un chunk.
+fn v17_surface_band(cx: i32, cz: i32) -> u16 {
     // Conservative surface band from 4 corners + center (y=63 water/ice always kept).
     let bx = cx * 16;
     let bz = cz * 16;
@@ -8474,12 +8550,12 @@ fn v17_random_tick(world: &World, counter: u64) {
 
     // Unique active chunks (never tick a chunk twice when players share it).
     let mut active_set: HashSet<(i32, i32, i32)> = HashSet::new();
-    for (px, _py, pz, dim) in players.iter() {
-        let pcx = chunk_coord(*px);
-        let pcz = chunk_coord(*pz);
+    let stands: HashSet<(i32, i32, i32)> = players.iter()
+        .map(|p| (p.3, chunk_coord(p.0), chunk_coord(p.2))).collect();
+    for (dim, pcx, pcz) in stands.iter() {
         for dz in -vd..=vd {
             for dx in -vd..=vd {
-                active_set.insert((*dim, pcx + dx, pcz + dz));
+                active_set.insert((*dim, *pcx + dx, *pcz + dz));
             }
         }
     }
@@ -9756,41 +9832,7 @@ fn rc24_hostile_spawn_tick(world: &World, _counter: u64) {
             let mut opaque_roof: HashMap<(i32, i32), i32> = HashMap::new();
             // RC-42: only edits that can influence a spawn matter. A pack can walk
             // 15 blocks out of its chunk and light reaches 14 more, so 2 chunks of margin.
-            let mut scan_set: HashSet<(i32, i32)> = HashSet::new();
-            if !edits.is_empty() {
-                let r = RC24_CHUNK_RADIUS + 2;
-                for (px, _py, pz) in plist.iter() {
-                    let pcx = chunk_coord(*px);
-                    let pcz = chunk_coord(*pz);
-                    for dx in -r..=r {
-                        for dz in -r..=r {
-                            scan_set.insert((pcx + dx, pcz + dz));
-                        }
-                    }
-                }
-            }
-            for (scx, scz) in scan_set.iter() {
-                let bucket = match edits.chunk(*scx, *scz) {
-                    Some(b) => b,
-                    None => continue,
-                };
-                for (pos, state) in bucket.iter() {
-                    let id = *state >> 4;
-                    let em = light_emission(id) as i32;
-                    if em > 0 {
-                        light_sources.push((pos.0, pos.1, pos.2, em));
-                    }
-                    if dim == 0 && light_opacity(id) >= 15 {
-                        let col = (pos.0, pos.2);
-                        match opaque_roof.get(&col) {
-                            Some(&prev) => {
-                                if pos.1 > prev { opaque_roof.insert(col, pos.1); }
-                            }
-                            None => { opaque_roof.insert(col, pos.1); }
-                        }
-                    }
-                }
-            }
+            let mut scanned: HashSet<(i32, i32)> = HashSet::new();
             let _ = dim_idx;
             let attempts: usize = if eligible_len < 12 { eligible_len } else { 12 };
             let mut att = 0usize;
@@ -9801,6 +9843,34 @@ fn rc24_hostile_spawn_tick(world: &World, _counter: u64) {
                     Some(&v) => v,
                     None => continue,
                 };
+                // Les blocs poses autour de cet essai, lus une seule fois.
+                if !edits.is_empty() {
+                    for scx in cx - 2..=cx + 2 {
+                        for scz in cz - 2..=cz + 2 {
+                            if !scanned.insert((scx, scz)) { continue; }
+                            let bucket = match edits.chunk(scx, scz) {
+                                Some(b) => b,
+                                None => continue,
+                            };
+                            for (pos, state) in bucket.iter() {
+                                let id = *state >> 4;
+                                let em = light_emission(id) as i32;
+                                if em > 0 {
+                                    light_sources.push((pos.0, pos.1, pos.2, em));
+                                }
+                                if dim == 0 && light_opacity(id) >= 15 {
+                                    let col = (pos.0, pos.2);
+                                    match opaque_roof.get(&col) {
+                                        Some(&prev) => {
+                                            if pos.1 > prev { opaque_roof.insert(col, pos.1); }
+                                        }
+                                        None => { opaque_roof.insert(col, pos.1); }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
                 let bx0 = cx * 16 + bridge::world::v25_rng_int(&mut rng, 16);
                 let bz0 = cz * 16 + bridge::world::v25_rng_int(&mut rng, 16);
                 let kind = rc24_pick_monster_kind(dim, &mut rng);
@@ -9897,11 +9967,58 @@ fn bench_tick_flush(path: &Option<String>, buf: &mut String) {
     buf.clear();
 }
 
+// Distance (en x et z) au-dela de laquelle le client ne dessine plus ce mob ;
+// les tres grands se voient de partout.
+fn mob_track_range(kind: i32) -> f64 {
+    if kind == 53 || kind == 56 || kind == 63 || kind == 64 { 1.0e9 }
+    else if kind == 55 || kind == 62 { 144.0 }
+    else { 128.0 }
+}
+
+// Positions des mobs : seulement aux joueurs qui peuvent les voir, en une seule
+// ecriture par joueur. Une position inchangee n'est renvoyee qu'une fois par
+// seconde, ce qui replace aussi le mob pour un joueur qui arrive a portee.
+fn send_mob_moves(world: &World, moves: &[(i32, f64, f64, f64, i32)], guided: &[i32],
+                  counter: u64, sent: &mut HashMap<i32, (i32, i32, i32)>) {
+    if moves.is_empty() { return; }
+    let (viewers, kinds): (Vec<(Arc<Mutex<TcpStream>>, i32, f64, f64)>, HashMap<i32, i32>) = {
+        let g = world.lock();
+        (g.players.iter().map(|p| (Arc::clone(&p.tx), p.dim, p.x, p.z)).collect(),
+         g.mobs.iter().map(|m| (m.eid, m.kind)).collect())
+    };
+    // (dimension, x, z, portee, paquet, trame 1.8)
+    let mut changed: Vec<(i32, f64, f64, f64, Vec<u8>, Vec<u8>)> = Vec::new();
+    for (eid, x, y, z, dim) in moves.iter() {
+        if guided.contains(eid) { continue; }
+        let at = ((*x * 32.0) as i32, (*y * 32.0) as i32, (*z * 32.0) as i32);
+        let due = (counter / 2).wrapping_add(*eid as u64) % 10 == 0;
+        if !due && sent.get(eid) == Some(&at) { continue; }
+        sent.insert(*eid, at);
+        let range = mob_track_range(kinds.get(eid).copied().unwrap_or(0));
+        let payload = teleport_payload(*eid, *x, *y, *z, 0.0, 0.0);
+        let frame = encode_frame(true, 0x18, &payload);
+        changed.push((*dim, *x, *z, range, payload, frame));
+    }
+    if sent.len() > kinds.len() * 2 + 64 { sent.retain(|eid, _| kinds.contains_key(eid)); }
+    for (tx, dim, px, pz) in viewers.iter() {
+        let mut out: Vec<u8> = Vec::new();
+        for m in changed.iter() {
+            if m.0 != *dim || (m.1 - px).abs() > m.3 || (m.2 - pz).abs() > m.3 { continue; }
+            match modern::outgoing(tx, 0x18, &m.4) {
+                Some(frames) => for (i, p) in frames.iter() { out.extend_from_slice(&encode_frame(true, *i, p)); },
+                None => out.extend_from_slice(&m.5),
+            }
+        }
+        if !out.is_empty() { let _ = write_frames(tx, &out); }
+    }
+}
+
 fn world_tick(world: World, queue: LogQueue) {
     let (bench_ticks, bench_log_path) = bench_tick_config();
     let mut bench_buf: String = String::new();
     let mut bench_buffered: u64 = 0;
     let mut counter: u64 = 0;
+    let mut mob_sent: HashMap<i32, (i32, i32, i32)> = HashMap::new();
     loop {
         let tick_start = std::time::Instant::now();
         counter = counter.wrapping_add(1);
@@ -10324,9 +10441,7 @@ fn world_tick(world: World, queue: LogQueue) {
         }
         // Une monture guidee ne suit que horse_tick.
         let guided: Vec<i32> = { let g = world.lock(); g.guided.keys().cloned().collect() };
-        for (eid, x, y, z, dim) in moves.iter().filter(|m| !guided.contains(&m.0)) {
-            broadcast_dim(&world, *dim, -1, 0x18, &teleport_payload(*eid, *x, *y, *z, 0.0, 0.0));
-        }
+        send_mob_moves(&world, &moves, &guided, counter, &mut mob_sent);
         for (tx, health, food) in hurts.iter() {
             let _ = send_packet(tx, true, 0x06, &health_payload(*health, *food));
         }
@@ -29149,21 +29264,18 @@ fn v19_light_at(world: &World, dim: i32, x: i32, y: i32, z: i32,
         } else {
             y
         };
-        let mut yy = y + 1;
-        while yy <= max_gen {
-            let id = block_at_dim_bmap(world, dim, x, yy, z, bmap) >> 4;
-            if v17_is_opaque(id) { open = false; break; }
-            yy += 1;
-        }
+        let column: Vec<(i32, i32, i32)> = (y + 1..=max_gen).map(|yy| (x, yy, z)).collect();
+        if blocks_at_dim(world, dim, &column).iter().any(|b| v17_is_opaque(*b >> 4)) { open = false; }
         if open && max_gen < 255 {
             let g = world.lock();
-            let ed = edits_ref(&g, dim);
-            let mut ey = max_gen + 1;
-            while ey < 256 {
-                if let Some(st) = ed.get(&(x, ey, z)) {
-                    if v17_is_opaque(*st >> 4) { open = false; break; }
+            if let Some(bucket) = edits_ref(&g, dim).chunk(x.div_euclid(16), z.div_euclid(16)) {
+                let mut ey = max_gen + 1;
+                while ey < 256 {
+                    if let Some(st) = bucket.get(&(x, ey, z)) {
+                        if v17_is_opaque(*st >> 4) { open = false; break; }
+                    }
+                    ey += 1;
                 }
-                ey += 1;
             }
         }
         if open {
@@ -29171,16 +29283,17 @@ fn v19_light_at(world: &World, dim: i32, x: i32, y: i32, z: i32,
             best = 4;
         }
     }
+    let mut around: Vec<(i32, i32, i32)> = Vec::with_capacity(125);
     for dx in -2..=2i32 {
         for dy in -2..=2i32 {
-            for dz in -2..=2i32 {
-                let id = block_at_dim_bmap(world, dim, x + dx, y + dy, z + dz, bmap) >> 4;
-                let e = light_emission(id) as i32;
-                if e > 0 {
-                    let d = dx.abs() + dy.abs() + dz.abs();
-                    if e - d > best { best = e - d; }
-                }
-            }
+            for dz in -2..=2i32 { around.push((x + dx, y + dy, z + dz)); }
+        }
+    }
+    for (b, c) in blocks_at_dim(world, dim, &around).iter().zip(around.iter()) {
+        let e = light_emission(*b >> 4) as i32;
+        if e > 0 {
+            let d = (c.0 - x).abs() + (c.1 - y).abs() + (c.2 - z).abs();
+            if e - d > best { best = e - d; }
         }
     }
     best
@@ -29189,16 +29302,18 @@ fn v19_neighborhood(world: &World, dim: i32, x: i32, y: i32, z: i32,
                     block: u16, bmap: Option<&GlBiomeMap>) -> ([i32; 9], [bool; 9]) {
     let mut moisture: [i32; 9] = [-1; 9];
     let mut same: [bool; 9] = [false; 9];
-    let mut i = 0usize;
+    let mut cells: Vec<(i32, i32, i32)> = Vec::with_capacity(18);
     for dz in -1..=1i32 {
         for dx in -1..=1i32 {
-            let below = block_at_dim_bmap(world, dim, x + dx, y - 1, z + dz, bmap);
-            if below >> 4 == 60 { moisture[i] = (below & 15) as i32; }
-            if i != 4 && block_at_dim_bmap(world, dim, x + dx, y, z + dz, bmap) >> 4 == block {
-                same[i] = true;
-            }
-            i += 1;
+            cells.push((x + dx, y - 1, z + dz));
+            cells.push((x + dx, y, z + dz));
         }
+    }
+    let got = blocks_at_dim(world, dim, &cells);
+    for i in 0..9usize {
+        let below = got[i * 2];
+        if below >> 4 == 60 { moisture[i] = (below & 15) as i32; }
+        if i != 4 && got[i * 2 + 1] >> 4 == block { same[i] = true; }
     }
     // ATTENTION indexation : boucle dz externe => index = (dz+1)*3
     // +(dx+1) ; les paires EW/NS de v19_growth_chance supposent
@@ -29382,16 +29497,13 @@ fn v19_crop_random_tick(world: &World, dim: i32, x: i32, y: i32, z: i32,
             // au-dessus, redevient terre.
             let mut wet = raining && dim == 0;
             if !wet {
+                let mut cells: Vec<(i32, i32, i32)> = Vec::with_capacity(162);
                 for dx in -4..=4i32 {
-                    if wet { break; }
                     for dz in -4..=4i32 {
-                        if wet { break; }
-                        for dy in 0..=1i32 {
-                            let b = block_at_dim_bmap(world, dim, x + dx, y + dy, z + dz, bmap) >> 4;
-                            if b == 8 || b == 9 { wet = true; break; }
-                        }
+                        for dy in 0..=1i32 { cells.push((x + dx, y + dy, z + dz)); }
                     }
                 }
+                wet = blocks_at_dim(world, dim, &cells).iter().any(|b| *b >> 4 == 8 || *b >> 4 == 9);
             }
             if wet {
                 if meta != 7 { set_block_dim(world, dim, x, y, z, (60 << 4) | 7); }
@@ -29420,18 +29532,7 @@ fn v19_crop_random_tick(world: &World, dim: i32, x: i32, y: i32, z: i32,
             // 1/20 (jungle meta&3==3 : 1/40), pomme chene 1/200
             // independante. Corrige le bug pomme inatteignable.
             if meta & 4 != 0 { return true; }
-            let mut log_near = false;
-            for dx in -4..=4i32 {
-                if log_near { break; }
-                for dy in -4..=4i32 {
-                    if log_near { break; }
-                    for dz in -4..=4i32 {
-                        let b = block_at_dim_bmap(world, dim, x + dx, y + dy, z + dz, bmap) >> 4;
-                        if b == 17 || b == 162 { log_near = true; break; }
-                    }
-                }
-            }
-            if !log_near {
+            if !log_near_leaf(world, dim, x, y, z) {
                 set_block_dim(world, dim, x, y, z, 0);
                 let jungle = id == 18 && (meta & 3) == 3;
                 if v19_roll(rng, if jungle { 40 } else { 20 }) {

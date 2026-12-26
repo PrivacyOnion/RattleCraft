@@ -43,6 +43,45 @@ def snowfall():
     return f"{len(snow)} of {len(deck)} cells covered by one layer in the ice plains, none under a roof or on warm plains"
 
 
+@proof("Positions des mobs : aux joueurs à portée, sans répétition")
+def mob_positions():
+    with Arena(size=12) as w:
+        a = w.a
+        bob = w.player("Bob")
+        sent = lambda c, eid: c.ents.get(eid, {}).get("tps", 0)
+        still = a.summon("Squid 8.5 %d 8.5" % Y, 94)["eid"]          # a squid out of water stays put
+        time.sleep(1.5); seen = sent(a, still); time.sleep(3.0)
+        repeats = sent(a, still) - seen
+        check(1 <= repeats <= 5, f"a mob that does not move was sent {repeats} times in 3 s (30 expected before)")
+        bob.tp(408.5, Y + 20, 8.5, 1.0)
+        fell = a.summon("Cow 4.5 %d 4.5" % (Y + 14), 92)["eid"]
+        check(a.wait_until(lambda c: c.ents[fell]["y"] < Y + 0.1, 8), "Anna does not see the cow land")
+        time.sleep(1.2)
+        check(sent(bob, fell) == 0, f"400 blocks away, Bob is still sent the cow {sent(bob, fell)} times")
+        bob.tp(4.5, Y, 8.5)
+        at = lambda c: [c.ents[fell][k] for k in "xyz"]
+        check(bob.wait_until(lambda c: fell in c.ents and math.dist(at(c), at(a)) < 0.6, 3),
+              f"back in range, Bob sees the cow at {at(bob)}, Anna at {at(a)}")
+    return f"a still squid is sent {repeats} times in 3 s; a far player gets nothing, and the right place on coming back"
+
+
+@proof("Changement de bloc : envoyé à ceux qui ont le chunk")
+def block_reach():
+    with Arena(size=4) as w:
+        a = w.a
+        bob = w.player("Bob")
+        at = (3, Y, 3)
+        bob.tp(408.5, Y + 20, 8.5, 1.5)
+        seen = len(bob.block_log)
+        a.cmd("/setblock %d %d %d 41" % at)
+        check(a.wait_until(lambda c: c.block(*at)[0] == 41, 4), "Anna does not see the block")
+        time.sleep(0.5)
+        check(not any(p == at for _, p, _ in bob.block_log[seen:]), "400 blocks away, Bob is told of the change")
+        bob.tp(4.5, Y, 8.5, 0.5)
+        check(bob.wait_until(lambda c: c.block(*at)[0] == 41, 6), f"back in range, Bob sees {bob.block(*at)}")
+    return "a far player is not sent the change, and finds the block with the chunk on coming back"
+
+
 @proof("Skins des joueurs")
 def skins():
     with Arena(size=8) as w:
