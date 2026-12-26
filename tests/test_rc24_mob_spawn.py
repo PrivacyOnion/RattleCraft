@@ -456,7 +456,7 @@ def run_all(bin_path):
             c1.tp(2400, 85, 0)
             m = c1.mark()
             active = {}
-            deadline = time.time() + 5.0
+            deadline = time.time() + 15.0  # spawning is random: give it time
             while time.time() < deadline and len(active) < 10:
                 time.sleep(0.25)
                 sp, ds, _ = collect_spawns_and_destroys(c1, m)

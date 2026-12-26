@@ -162,6 +162,9 @@ def atmosphere():
         check(a.respawns and a.respawns[-1] == -1, "the client is not told it is in the Nether (which is what tints the fog)")
         a.tp(300.5, 71, 300.5, 1.5)
         a.fill((294, 70, 294), (306, 70, 306), 112); a.fill((294, 71, 294), (306, 75, 306), 0)
+        # Walls, or the pigman wanders off down the netherrack and out of earshot.
+        for x0, z0, x1, z1 in ((293, 293, 307, 293), (293, 307, 307, 307), (293, 294, 293, 306), (307, 294, 307, 306)):
+            a.fill((x0, 71, z0), (x1, 72, z1), 112)
         # The pigman first: the ghast's fireballs would blow the floor from under it.
         since = time.monotonic()
         a.cmd("/summon PigZombie 303 71 300")

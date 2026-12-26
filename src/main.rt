@@ -4139,7 +4139,13 @@ fn ent_mirror_sync_locked(g: &mut Shared, dim: i32, counter: u64)
                     g.mobs[k].repath = wait.max(0);
                 }
             }
-            if walks && mob_blocked(edits_ref(g, dim), dim, ex, at, ez)
+            // Hors chasse, un mob ne s'avance pas au-dessus d'un vide de plus
+            // de 3 blocs (le recul d'un coup, lui, le pousse toujours).
+            let cliff = walks && estate != 1 && (ex - ox).powi(2) + (ez - oz).powi(2) < 0.09
+                && (block_coord(ex), block_coord(ez)) != (block_coord(ox), block_coord(oz))
+                && mob_ground(edits_ref(g, dim), dim, ex, at, ez) < at - 3.5
+                && mob_ground(edits_ref(g, dim), dim, ox, at, oz) >= at - 3.5;
+            if cliff || walks && mob_blocked(edits_ref(g, dim), dim, ex, at, ez)
                 && !mob_blocked(edits_ref(g, dim), dim, ox, at, oz) {
                 ex = ox;
                 ez = oz;

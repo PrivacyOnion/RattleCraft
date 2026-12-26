@@ -23,6 +23,7 @@ called AURA-Rattle, are in [docs/history](docs/history/CHANGELOG-aura-v2-v26.md)
   explosions and riding reach the modern client. Stairs turn their corners, items keep their enchantments
   and names.
 - Fix: the operator status packet now has the 1.8.9 layout.
+- Mobs that are not chasing no longer walk off drops of more than 3 blocks.
 - Fix: picked-up items go to the hotbar, then the backpack, never into the crafting grid or armour slots.
 - Faster chunk translation for 1.21.1 clients, with one lock per connection.
 - Much less CPU: biome cells are now kept, where every block lookup of the physics rebuilt them
