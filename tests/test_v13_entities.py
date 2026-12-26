@@ -146,9 +146,9 @@ def main():
            ws is not None and ws_meta is not None
            and ws_meta["entries"].get(13) == 1, f"{ws} {ws_meta}")
     eg, eg_meta, _ = summon(a, "ElderGuardian", 68)
-    t.step("summon ElderGuardian metadata elder16=1 hp80",
+    t.step("summon ElderGuardian metadata elder16=4 hp80",
            eg is not None and eg_meta is not None
-           and eg_meta["entries"].get(16) == 1
+           and eg_meta["entries"].get(16) == 4  # drapeau 1.8.9 "ancien"
            and eg_meta["entries"].get(6) == 80.0, f"{eg} {eg_meta}")
     vil, vil_meta, _ = summon(a, "Villager", 120)
     t.step("summon Villager metadata profession16",

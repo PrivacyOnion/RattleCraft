@@ -1075,6 +1075,9 @@ fn generated_block_map(x: i32, y: i32, z: i32, map: Option<&GlBiomeMap>,
     if y == h + 1 && h > 63 {
         return surface_vegetation(x, z, biome);
     }
+    if y == h + 2 && h > 63 && surface_vegetation(x, z, biome) >> 4 == 175 {
+        return (175 << 4) | 8; // moitie haute
+    }
     if y == h + 2 && biome_is_desert(biome) && h > 63 {
         // Deuxieme etage du cactus pose par surface_vegetation.
         let r = hash2i(x.wrapping_mul(3), z.wrapping_mul(5), 606) % 100;
@@ -1131,6 +1134,7 @@ fn surface_vegetation(x: i32, z: i32, biome: u8) -> u16 {
             if r < 8 { 39 << 4 }       // champignon brun
             else if r < 10 { 40 << 4 } // champignon rouge
             else if r < 22 { (31 << 4) | 1 }
+            else if r < 25 { (38 << 4) | 1 } // orchidee bleue
             else { 0 }
         }
         21 | 22 | 23 => {
@@ -1146,6 +1150,10 @@ fn surface_vegetation(x: i32, z: i32, biome: u8) -> u16 {
             else if r < 14 { 37 << 4 }
             else if r < 15 { 38 << 4 }      // coquelicot
             else if r < 16 { (38 << 4) | 2 } // allium
+            else if r < 17 {
+                // lilas, rosier ou pivoine, sur deux blocs
+                (175 << 4) | [1u16, 4, 5][(hash2i(x, z, 607) % 3) as usize]
+            }
             else { 0 }
         }
         35 | 36 => if r < 14 { (31 << 4) | 1 } else { 0 },
@@ -1154,6 +1162,10 @@ fn surface_vegetation(x: i32, z: i32, biome: u8) -> u16 {
             if r < 10 { (31 << 4) | 1 }
             else if r < 12 { 37 << 4 }
             else if r < 13 { 38 << 4 }
+            else if r < 14 && biome == 1 {
+                // tulipes (4..7), houstonie (3), marguerite (8), par plaques
+                (38 << 4) | [3u16, 4, 5, 6, 7, 8][(hash2i(x.div_euclid(12), z.div_euclid(12), 608) % 6) as usize]
+            }
             else { 0 }
         }
     }
@@ -1658,6 +1670,7 @@ struct Shared {
     biome_chunk_cache: HashMap<(i32, i32), Arc<GlBiomeMap>>,
     // Terrain genere (sans editions ni grottes) par (dim, cx, cz), 64 Kio chacun.
     base_chunk_cache: HashMap<(i32, i32, i32), Arc<Vec<u16>>>,
+    gen_spawners: HashMap<(i32, i32, i32), Vec<(i32, i32, i32)>>,
     // v16 server.properties
     motd: String,
     max_players: i32,
@@ -1686,6 +1699,7 @@ struct Shared {
     mob_fire: HashMap<i32, i32>,
     // Betes en laisse : eid du mob -> eid du joueur.
     leashes: HashMap<i32, i32>,
+    carried: HashMap<i32, u16>, // bloc porte par un enderman
     // TNT amorcees visibles : (dim, x, y, z, eid).
     primed_tnt: Vec<(i32, i32, i32, i32, i32)>,
     // Plaques et fils enfonces : (dim, x, y, z) -> ticks avant de remonter.
@@ -1729,6 +1743,17 @@ struct Shared {
     cart_fuse: HashMap<i32, i32>,
     cart_inv: HashMap<i32, Vec<(i16, u8, i16, i32)>>,
     village_rep: i32,
+    // Reputation aupres du village, par joueur (<= -15 : le golem attaque).
+    village_rep_by: HashMap<String, i32>,
+    // Mobs sous faiblesse (potion jetable) : eid -> tick de fin.
+    weak_mobs: HashMap<i32, u64>,
+    // Portes ouvertes par un villageois : (dim, x, y, z, tick de fermeture).
+    villager_doors: Vec<(i32, i32, i32, i32, u64)>,
+    siege_rolled: bool,
+    // Bateaux : vitesse et commandes ; degats accumules des vehicules.
+    boats: Vec<BoatState>,
+    guided: HashMap<i32, (f64, f64)>,
+    vehicle_damage: HashMap<i32, f32>,
     plugin_mtimes: Vec<bridge::entities::PluginMtimeSnapshot>,
 }
 
@@ -1779,7 +1804,7 @@ fn light_emission(id: u16) -> u8 {
 const LIGHT_HALO: i32 = 15; // v8: halo 8 (perf streaming), coutures sources >8 blocs
 
 // 256 chunks = 16 Mio au plus. Un joueur a distance de vue 2 en utilise 49.
-const BASE_CHUNK_CACHE_MAX: usize = 256;
+const BASE_CHUNK_CACHE_MAX: usize = 1024;
 
 // Terrain genere d'un chunk pour y < 128, index (y*16 + lz)*16 + lx. L'eclairage
 // d'un chunk lit aussi ses 8 voisins : sans cache, chacun est genere 9 fois.
@@ -1807,11 +1832,86 @@ fn base_chunk(world: &World, dim: i32, cx: i32, cz: i32) -> Arc<Vec<u16>> {
             }
         }
     }
+    decorate_base(dim, cx, cz, &mut blocks);
+    let mut found: Vec<(i32, i32, i32)> = Vec::new();
+    for (at, b) in blocks.iter().enumerate() {
+        if *b >> 4 == 52 {
+            let at = at as i32;
+            found.push((cx * 16 + (at & 15), at >> 8, cz * 16 + ((at >> 4) & 15)));
+        }
+    }
     let made = Arc::new(blocks);
     let mut g = world.lock();
+    if !found.is_empty() { g.gen_spawners.insert(key, found); }
     if g.base_chunk_cache.len() >= BASE_CHUNK_CACHE_MAX { g.base_chunk_cache.clear(); }
     g.base_chunk_cache.insert(key, Arc::clone(&made));
     made
+}
+
+// Petites mares : lave en surface ou sous terre, plus rarement qu'en vanilla.
+fn carve_lakes(cx: i32, cz: i32, blocks: &mut Vec<u16>) {
+    let r = hash2i(cx, cz, 9100);
+    let surface = r % 60 == 0;
+    if !surface && r % 12 != 1 { return; }
+    let lx = 4 + ((r >> 8) % 8) as i32;
+    let lz = 4 + ((r >> 16) % 8) as i32;
+    let floor = if surface { overworld_height(cx * 16 + lx, cz * 16 + lz) } else { 12 + ((r >> 24) % 36) as i32 };
+    if surface && floor <= 64 { return; }
+    let fluid: u16 = if !surface && r % 24 == 1 { 9 << 4 } else { 11 << 4 };
+    for dz in -3..=3i32 {
+        for dx in -3..=3i32 {
+            if dx * dx + dz * dz > 9 { continue; }
+            let edge = dx * dx + dz * dz > 4;
+            for dy in -2..=3i32 {
+                let y = floor + dy;
+                if y < 5 || y > 127 { continue; }
+                let at = ((y * 16 + lz + dz) * 16 + lx + dx) as usize;
+                if let Some(slot) = blocks.get_mut(at) {
+                    *slot = if dy > 0 { 0 }
+                        else if edge || dy == -2 { if *slot == 0 { 1 << 4 } else { *slot } }
+                        else { fluid };
+                }
+            }
+        }
+    }
+}
+
+// Sources isolees dans une paroi de grotte : un seul cote donne sur le vide.
+fn carve_springs(cx: i32, cz: i32, blocks: &mut Vec<u16>) {
+    let get = |b: &Vec<u16>, x: i32, y: i32, z: i32| -> u16 {
+        b.get(((y * 16 + z) * 16 + x) as usize).copied().unwrap_or(0) >> 4
+    };
+    let (mut water, mut lava) = (0, 0);
+    for i in 0..600i32 {
+        let r = hash3i(cx, cz, i, 9200);
+        let x = 1 + (r % 14) as i32;
+        let z = 1 + ((r >> 8) % 14) as i32;
+        let y = 8 + ((r >> 16) % 48) as i32;
+        if get(blocks, x, y, z) != 1 || get(blocks, x, y + 1, z) != 1 || get(blocks, x, y - 1, z) != 1 { continue; }
+        let around = [get(blocks, x + 1, y, z), get(blocks, x - 1, y, z), get(blocks, x, y, z + 1), get(blocks, x, y, z - 1)];
+        if around.iter().filter(|b| **b == 0).count() != 1 || around.iter().filter(|b| **b == 1).count() != 3 { continue; }
+        let fluid: u16 = if water < 2 { water += 1; 9 } else if lava < 1 && y < 40 { lava += 1; 11 } else { break };
+        if let Some(slot) = blocks.get_mut(((y * 16 + z) * 16 + x) as usize) { *slot = fluid << 4; }
+    }
+}
+
+// Grottes et structures : le serveur doit voir ce que le client recoit.
+fn decorate_base(dim: i32, cx: i32, cz: i32, blocks: &mut Vec<u16>) {
+    if dim == 0 && matches!(WORLD_TYPE.get(), Some(1)) { return; }
+    if dim == 0 {
+        let _ = gl_carve_caves_chunk(world_seed(), cx, cz, blocks);
+        // Le spawn reste intact.
+        if cx.abs() <= 1 && cz.abs() <= 1 { return; }
+        carve_lakes(cx, cz, blocks);
+        carve_springs(cx, cz, blocks);
+    }
+    let (x0, z0) = (cx.wrapping_mul(16), cz.wrapping_mul(16));
+    for (wx, wy, wz, st) in bridge::world::structure_overrides_for_chunk(world_seed(), cx, cz, dim) {
+        let (lx, lz) = (wx.wrapping_sub(x0), wz.wrapping_sub(z0));
+        if lx >= 0 && lx < 16 && lz >= 0 && lz < 16 && wy >= 0 && wy < 128 {
+            if let Some(slot) = blocks.get_mut(((wy * 16 + lz) * 16 + lx) as usize) { *slot = st; }
+        }
+    }
 }
 
 fn compute_light_halo(world: &World, dim: i32, cx: i32, cz: i32,
@@ -2080,24 +2180,6 @@ fn chunk_payload_dim_uncached(world: &World, cx: i32, cz: i32, dim: i32) -> Vec<
                 let b = if y == h { 2 << 4 } else if y >= h - 3 { 3 << 4 } else { 1 << 4 };
                 if let Some(slot) = grid.get_mut(((y * 16 + lz) * 16 + lx) as usize) {
                     *slot = b;
-                }
-            }
-        }
-    }
-    if dim == 0 && lt != 1 { let _ = gl_carve_caves_chunk(world_seed(), cx, cz, &mut grid); }
-    // v26: structures vanilla 1.8.9 (preserve spawn OW pour test_v2)
-    let skip_spawn_ow = dim == 0 && cx.abs() <= 1 && cz.abs() <= 1;
-    if !(dim == 0 && lt == 1) && !skip_spawn_ow {
-        let x0 = cx.wrapping_mul(16);
-        let z0 = cz.wrapping_mul(16);
-        let ov = bridge::world::structure_overrides_for_chunk(world_seed(), cx, cz, dim);
-        for item in ov.iter() {
-            let (wx, wy, wz, st) = *item;
-            let lx = wx.wrapping_sub(x0);
-            let lz = wz.wrapping_sub(z0);
-            if lx >= 0 && lx < 16 && lz >= 0 && lz < 16 && wy >= 0 && wy < 256 {
-                if let Some(slot) = grid.get_mut(((wy * 16 + lz) * 16 + lx) as usize) {
-                    *slot = st;
                 }
             }
         }
@@ -2694,12 +2776,19 @@ fn set_block(world: &World, x: i32, y: i32, z: i32, state: u16) {
 fn generated_block_nether(x: i32, y: i32, z: i32, floor: i32, ceil: i32) -> u16 {
     if y < 0 || y > 127 { return 0; }
     if y == 0 || y == 127 { return 7 << 4; }
-    // Forteresse simplifiee: ponts en croix tous les 256 blocs
+    // Forteresse simplifiee: ponts en croix tous les 256 blocs, larges de 5
+    // avec un garde-corps de barrieres.
     let fx = x.rem_euclid(256);
     let fz = z.rem_euclid(256);
-    if (fx == 128 && fz > 96 && fz < 160) || (fz == 128 && fx > 96 && fx < 160) {
+    let (ax, az) = ((fx - 128).abs(), (fz - 128).abs());
+    let along_z = ax <= 2 && fz > 96 && fz < 160;
+    let along_x = az <= 2 && fx > 96 && fx < 160;
+    if along_z || along_x {
         if y >= 48 && y <= 52 { return 112 << 4; }
-        if y == 53 && (fx == 128 || fz == 128) { return 113 << 4; }
+        if y >= 53 && y <= 57 {
+            let rail = (along_z && ax == 2 && !along_x) || (along_x && az == 2 && !along_z);
+            return if y == 53 && rail { 113 << 4 } else { 0 };
+        }
     }
     if (y <= floor || y >= ceil) && v20_nether_cave_at(x, y, z) {
         return if y <= 10 { 11 << 4 } else { 0 };
@@ -2799,7 +2888,10 @@ fn block_at_dim(world: &World, dim: i32, x: i32, y: i32, z: i32) -> u16 {
         let g = world.lock();
         known_block(&g, dim, x, y, z)
     };
-    match known { Some(v) => v, None => generated_block_dim(dim, x, y, z) }
+    if let Some(v) = known { return v; }
+    if y < 0 || y > 127 { return 0; }
+    let chunk = base_chunk(world, dim, x.div_euclid(16), z.div_euclid(16));
+    chunk.get(((y * 16 + z.rem_euclid(16)) * 16 + x.rem_euclid(16)) as usize).copied().unwrap_or(0)
 }
 
 fn broadcast_dim(world: &World, dim: i32, except_eid: i32, id: u32, payload: &[u8]) {
@@ -3192,8 +3284,13 @@ fn chest_loot_table_at(world: &World, dim: i32, x: i32, y: i32, z: i32) -> i32 {
         let g = world.lock();
         g.edits.contains_key(&(x, y, z))
     };
-    if edited || structure_block(x, y, z) != (54 << 4) {
-        return -1;
+    if edited { return -1; }
+    if structure_block(x, y, z) != (54 << 4) {
+        // Structures placees par chunk : donjon sous terre, temple ou village.
+        if block_at_dim(world, dim, x, y, z) >> 4 != 54 { return -1; }
+        if y < 48 { return 0; }
+        let sand = (1..=2).any(|d| block_at_dim(world, dim, x, y - d, z) >> 4 == 24);
+        return if sand { 1 } else { 2 };
     }
     if y < 40 {
         return 0; // donjon souterrain (y 18..38 dans structure_block)
@@ -3235,7 +3332,17 @@ fn is_hostile(kind: i32) -> bool {
 }
 
 fn spawn_mob(world: &World, kind: i32, x: f64, y: f64, z: f64, dim: i32) -> i32 {
-    spawn_mob_variant(world, kind, ent_default_variant(kind), x, y, z, dim)
+    let variant = if kind == 120 { random_profession(world) } else { ent_default_variant(kind) };
+    spawn_mob_variant(world, kind, variant, x, y, z, dim)
+}
+
+// Vanilla : un villageois nait avec un des cinq metiers.
+fn random_profession(world: &World) -> i32 {
+    let mut g = world.lock();
+    let mut rng = g.world_rng;
+    let job = bridge::world::v25_rng_int(&mut rng, 5);
+    g.world_rng = rng;
+    job
 }
 
 // v13: spawn EntStore + miroir Mob, 0x0F puis metadata 0x1C (sante,
@@ -3258,7 +3365,7 @@ fn spawn_mob_variant(world: &World, kind: i32, variant: i32,
                       &ent_metadata_payload(eid, kind, variant, hp, flags, age));
     }
     if kind == 63 || kind == 64 { boss_register(world, eid, kind, dim, false); }
-    if kind == 100 { horse_register(world, eid); }
+    if kind == 100 { horse_register(world, eid, variant); horse_broadcast_metadata(world, eid); }
     // v18 equipement mobs: arme/armure deterministes (zombie/squelette/
     // pigman), paquets Entity Equipment 0x04 slots 0..4.
     if kind == 54 || kind == 51 || kind == 57 {
@@ -3294,6 +3401,7 @@ fn spawn_vehicle_data(world: &World, kind: i32, x: f64, y: f64, z: f64, dim: i32
     };
     broadcast_dim(world, dim, -1, 0x0E, &spawn_object_payload(eid, kind, x, y, z, data));
     if kind == 10 { cart_register(world, eid); }
+    if kind == 1 { world.lock().boats.push(BoatState { eid, vx: 0.0, vz: 0.0, yaw: 0.0, forward: 0.0, input_age: 99 }); }
     eid
 }
 
@@ -3394,7 +3502,11 @@ fn ent_metadata_payload(eid: i32, kind: i32, variant: i32, hp: i32,
     meta_push_byte(&mut p, 0, 0);
     meta_push_float(&mut p, 6, hp.max(0) as f32);
     if (kind >= 90 && kind <= 101) || kind == 120 {
-        meta_push_int(&mut p, 12, age);
+        meta_push_byte(&mut p, 12, (age.clamp(-1, 0) & 0xFF) as u8);
+    }
+    if kind == 54 {
+        meta_push_byte(&mut p, 12, if age < 0 || flags & 8 != 0 { 1 } else { 0 });
+        meta_push_byte(&mut p, 13, (variant & 1) as u8);
     }
     if kind == 120 {
         meta_push_int(&mut p, 16, variant.clamp(0, 5));
@@ -3408,13 +3520,18 @@ fn ent_metadata_payload(eid: i32, kind: i32, variant: i32, hp: i32,
     } else if kind == 51 {
         meta_push_byte(&mut p, 13, variant.clamp(0, 1) as u8);
     } else if kind == 68 {
-        meta_push_byte(&mut p, 16, variant.clamp(0, 1) as u8);
+        meta_push_int(&mut p, 16, if variant == 1 { 4 } else { 0 });
     } else if kind == 50 {
         meta_push_byte(&mut p, 17, if flags & 32 != 0 { 1 } else { 0 });
     } else if kind == 95 {
         let f = (if flags & 1 != 0 { 4 } else { 0 })
             | (if flags & 2 != 0 { 1 } else { 0 });
         meta_push_byte(&mut p, 16, f as u8);
+    } else if kind == 98 {
+        let f = (if flags & 1 != 0 { 4 } else { 0 })
+            | (if flags & 2 != 0 { 1 } else { 0 });
+        meta_push_byte(&mut p, 16, f as u8);
+        meta_push_byte(&mut p, 18, variant.clamp(0, 3) as u8);
     }
     p.push(127);
     p
@@ -3756,7 +3873,40 @@ fn mob_blocked(edits: &ChunkEdits, dim: i32, x: f64, y: f64, z: f64) -> bool {
             None => if dim == 0 { false } else { is_solid_id(generated_block_dim(dim, bx, yy, bz) >> 4) },
         }
     };
-    solid(by + 1)
+    // Une porte ouverte (bit 4 de sa moitie basse) laisse passer.
+    let door = |yy: i32| edits.get(&(bx, yy, bz)).map(|v| v19_is_wood_door(*v >> 4) && *v & 8 == 0 && *v & 4 != 0).unwrap_or(false);
+    solid(by + 1) && !door(by)
+}
+
+// Teleporte un enderman sur un sol a moins de 32 blocs, dans les deux
+// tables d'entites (le moteur n'est pas toujours autoritaire).
+fn enderman_blink(g: &mut Shared, dim: i32, eid: i32) -> Option<(f64, f64, f64)> {
+    let (x, y, z) = g.mobs.iter().filter(|m| m.eid == eid && m.dim == dim).map(|m| (m.x, m.y, m.z)).next()?;
+    let mut rng = g.world_rng;
+    let mut found = None;
+    for _ in 0..64 {
+        let nx = x + (bridge::world::v25_rng_int(&mut rng, 641) - 320) as f64 / 10.0;
+        let nz = z + (bridge::world::v25_rng_int(&mut rng, 641) - 320) as f64 / 10.0;
+        if (nx - x).abs() + (nz - z).abs() < 6.0 { continue; }
+        let ny = mob_ground(edits_ref(g, dim), dim, nx, y, nz);
+        // y - 1 : aucun sol sous ce point.
+        if ny == y - 1.0 || mob_blocked(edits_ref(g, dim), dim, nx, ny, nz) { continue; }
+        found = Some((nx, ny, nz));
+        break;
+    }
+    g.world_rng = rng;
+    let (nx, ny, nz) = found?;
+    for m in g.mobs.iter_mut() {
+        if m.eid == eid && m.dim == dim { m.x = nx; m.y = ny; m.z = nz; m.path.clear(); }
+    }
+    let store = ent_store_mut(g, dim);
+    let i = store.index_of(eid);
+    if i >= 0 {
+        ent_set_f32(&mut store.x, i as usize, nx as f32);
+        ent_set_f32(&mut store.y, i as usize, ny as f32);
+        ent_set_f32(&mut store.z, i as usize, nz as f32);
+    }
+    found
 }
 
 fn ent_mirror_sync_locked(g: &mut Shared, dim: i32, counter: u64)
@@ -3790,6 +3940,44 @@ fn ent_mirror_sync_locked(g: &mut Shared, dim: i32, counter: u64)
         let current = g.mobs.iter().filter(|m| m.eid == eid && m.dim == dim).map(|m| (m.x, m.y, m.z)).next();
         let walks = estate != 4 && !ent_can_fly(kind as u8) && !ent_aquatic(kind as u8);
         if let Some((ox, at, oz)) = current {
+            // En chasse derriere un obstacle : suivre un chemin A*.
+            if walks && estate == 1 {
+                let target = g.players.iter().filter(|p| p.dim == dim && p.gamemode == 0)
+                    .map(|p| (p.x, p.y, p.z))
+                    .min_by(|a, b| ((a.0 - ox).powi(2) + (a.2 - oz).powi(2))
+                        .partial_cmp(&((b.0 - ox).powi(2) + (b.2 - oz).powi(2))).unwrap_or(std::cmp::Ordering::Equal));
+                let blocked = match target {
+                    Some(t) => !mob_line_clear(edits_ref(g, dim), dim, (ox, at, oz), (t.0, t.2)),
+                    None => false,
+                };
+                let at_index = g.mobs.iter().position(|m| m.eid == eid && m.dim == dim);
+                if let (Some(k), Some(t)) = (at_index, target) {
+                    let mut path = std::mem::take(&mut g.mobs[k].path);
+                    let mut wait = g.mobs[k].repath - 1;
+                    if blocked && (wait <= 0 || path.is_empty()) && wait <= 10 {
+                        path = astar_path(edits_ref(g, dim), dim, block_coord(ox), (at + 0.01).floor() as i32, block_coord(oz),
+                                          block_coord(t.0), (t.1 + 0.01).floor() as i32, block_coord(t.2));
+                        wait = 20;
+                    }
+                    while path.first().map(|w| (w.0 - ox).abs() < 0.3 && (w.2 - oz).abs() < 0.3).unwrap_or(false) {
+                        path.remove(0);
+                    }
+                    if let Some(w) = path.first().copied() {
+                        let step = ((ex - ox).powi(2) + (ez - oz).powi(2)).sqrt().max(0.1).min(0.3);
+                        let d = ((w.0 - ox).powi(2) + (w.2 - oz).powi(2)).sqrt().max(0.001);
+                        ex = ox + (w.0 - ox) / d * step.min(d);
+                        ez = oz + (w.2 - oz) / d * step.min(d);
+                        let store = ent_store_mut(g, dim);
+                        let i = store.index_of(eid);
+                        if i >= 0 {
+                            ent_set_f32(&mut store.x, i as usize, ex as f32);
+                            ent_set_f32(&mut store.z, i as usize, ez as f32);
+                        }
+                    }
+                    g.mobs[k].path = path;
+                    g.mobs[k].repath = wait.max(0);
+                }
+            }
             if walks && mob_blocked(edits_ref(g, dim), dim, ex, at, ez)
                 && !mob_blocked(edits_ref(g, dim), dim, ox, at, oz) {
                 ex = ox;
@@ -4117,9 +4305,6 @@ fn ent_interact_locked(g: &mut Shared, player_eid: i32, player_name: &str,
             } else if (kind == 95 || kind == 98) && flags & 1 != 0
                 && (owner_name.is_empty() || owner_name == player_name) {
                 if store.toggle_sit(i) { out = (true, 0, -1, true); }
-            } else if kind == 54 && variant % 2 == 1 && held_item == 322
-                && held_meta == 0 && flags & 256 != 0 {
-                if store.start_cure(i) { out = (true, 1, -1, true); }
             } else if store.feed_breed(i, held_item as i32) {
                 store.events.push((14, target_eid, kind, 0));
                 out = (true, 1, -1, false);
@@ -4270,9 +4455,21 @@ fn ent_apply_events(world: &World, events: Vec<(i32, i32, i32, i32, i32)>) {
                         let vy = if b == 0 { 0.12 }
                             else if b == 1 || b == 2 || b == 5 { (ty2 + 0.9 - (my + 1.6)) / dist * pspeed }
                             else { (ty2 - my) / dist * pspeed * 0.5 };
-                        spawn_projectile(world, pkind, mx, my + 1.6, mz,
-                                         dx / dist * pspeed, vy,
+                        let proj = spawn_projectile(world, pkind, mx, my + 1.6, mz,
+                                         dx / dist * pspeed, if b == 3 { 0.2 } else { vy },
                                          dz / dist * pspeed, dim, eid);
+                        if b == 3 {
+                            // Choix de la sorciere : lenteur de loin, puis
+                            // poison, sinon degats instantanes.
+                            let mut g = world.lock();
+                            let (slowed, poisoned) = g.players.iter().filter(|p| p.eid == _peid)
+                                .map(|p| (v19_effect_get(&p.effects, 2) >= 0, v19_effect_get(&p.effects, 19) >= 0))
+                                .next().unwrap_or((false, false));
+                            let potion: i16 = if dist >= 8.0 && !slowed { 16394 }
+                                else if !poisoned { 16388 } else { 16396 };
+                            g.shots.insert(proj, survival::Shot { damage: 0.0, crit: false, punch: 0,
+                                flame: false, pickup: false, potion });
+                        }
                     }
                 }
             }
@@ -4345,10 +4542,16 @@ fn ent_apply_events(world: &World, events: Vec<(i32, i32, i32, i32, i32)>) {
                                 block_coord(mz), dim);
             }
             12 => {
+                let mut status = eid.to_be_bytes().to_vec();
+                status.push(7);
+                broadcast_dim(world, dim, -1, 0x1A, &status);
                 broadcast_dim(world, dim, -1, 0x2A,
                               &particle_payload(31, mx, my + 1.0, mz, 7));
             }
             13 => {
+                let mut status = eid.to_be_bytes().to_vec();
+                status.push(6);
+                broadcast_dim(world, dim, -1, 0x1A, &status);
                 broadcast_dim(world, dim, -1, 0x2A,
                               &particle_payload(8, mx, my + 1.0, mz, 7));
             }
@@ -5067,6 +5270,25 @@ fn try_light_portal(world: &World, dim: i32, x: i32, y: i32, z: i32) -> bool {
         }
     }
     false
+}
+
+// Douze cadres garnis d'un oeil autour d'un carre 3x3 : le portail s'ouvre.
+fn try_open_end_portal(world: &World, dim: i32, x: i32, y: i32, z: i32) {
+    let eyed = |bx: i32, bz: i32| {
+        let b = block_at_dim(world, dim, bx, y, bz);
+        b >> 4 == 120 && b & 4 != 0
+    };
+    for cx in (x - 2)..=(x + 2) {
+        for cz in (z - 2)..=(z + 2) {
+            let ring = (-1..=1i32).all(|i| eyed(cx + i, cz - 2) && eyed(cx + i, cz + 2)
+                                        && eyed(cx - 2, cz + i) && eyed(cx + 2, cz + i));
+            if !ring { continue; }
+            for dx in -1..=1i32 {
+                for dz in -1..=1i32 { set_block_dim(world, dim, cx + dx, y, cz + dz, 119 << 4); }
+            }
+            return;
+        }
+    }
 }
 
 // v13: explosion rayons MechSim (coquille 16^3, absorption blast
@@ -6087,19 +6309,20 @@ fn horse_metadata_payload(eid: i32, hp: i32, flags: i32) -> Vec<u8> {
     let mut mf = 0;
     if flags & 1 != 0 { mf |= 2; }
     if flags & 2 != 0 { mf |= 4; }
+    if flags & 4 != 0 { mf |= 8; }
     meta_push_int(&mut p, 16, mf);
-    meta_push_byte(&mut p, 17, 0);
-    meta_push_int(&mut p, 18, 0);
-    meta_push_string(&mut p, 19, "");
+    meta_push_byte(&mut p, 19, ((flags >> 5) & 3) as u8);
     meta_push_int(&mut p, 20, 0);
+    meta_push_string(&mut p, 21, "");
+    meta_push_int(&mut p, 22, (flags >> 3) & 3);
     p.push(127);
     p
 }
 
 fn attach_payload(rider: i32, vehicle: i32) -> Vec<u8> {
     let mut p = Vec::new();
-    write_varint(&mut p, rider as u32);
-    write_varint(&mut p, vehicle as u32); // -1 = descente
+    p.extend_from_slice(&rider.to_be_bytes());
+    p.extend_from_slice(&vehicle.to_be_bytes()); // -1 = descente
     p.push(0); // leash
     p
 }
@@ -6402,7 +6625,141 @@ fn yaw_from_dir(dx: f64, dz: f64) -> f32 {
     (dx.atan2(dz).to_degrees() * -1.0) as f32
 }
 
+#[derive(Drop)]
+struct BoatState {
+    eid: i32,
+    vx: f64,
+    vz: f64,
+    yaw: f32,
+    forward: f32,
+    input_age: i32,
+}
+
+fn boat_steer_input(world: &World, player_eid: i32, forward: f32) -> Option<(f64, f64, f64)> {
+    let mut g = world.lock();
+    let at = g.vehicles.iter().find(|v| v.1 == 1 && v.6 == player_eid).map(|v| (v.0, v.2, v.3, v.4))?;
+    for b in g.boats.iter_mut() {
+        if b.eid == at.0 { b.forward = forward.clamp(-1.0, 1.0); b.input_age = 0; }
+    }
+    Some((at.1, at.2, at.3))
+}
+
+// Physique du bateau : flotte, avance ou regarde son passager, et se brise
+// s'il heurte quelque chose a pleine vitesse.
+fn boat_tick(world: &World, counter: u64) {
+    let eids: Vec<i32> = {
+        let mut g = world.lock();
+        g.vehicle_damage.retain(|_, d| { *d -= 1.0; *d > 0.0 });
+        g.boats.iter().map(|b| b.eid).collect()
+    };
+    for eid in eids {
+        let snap = {
+            let g = world.lock();
+            let v = g.vehicles.iter().find(|v| v.0 == eid).map(|v| (v.2, v.3, v.4, v.5, v.6));
+            let b = g.boats.iter().find(|b| b.eid == eid).map(|b| (b.vx, b.vz, b.yaw, b.forward, b.input_age));
+            let look = v.and_then(|v| g.players.iter().find(|p| p.eid == v.4).map(|p| p.yaw));
+            v.zip(b).map(|(v, b)| (v, b, look))
+        };
+        let Some(((mut x, mut y, mut z, dim, rider), (mut vx, mut vz, mut yaw, forward, age), look)) = snap else { continue };
+        let id = |x: f64, y: f64, z: f64| block_at_dim(world, dim, block_coord(x), y.floor() as i32, block_coord(z)) >> 4;
+        let wet = |b: u16| b == 8 || b == 9;
+        let start = (x, y, z);
+        let under = (y - 0.05).floor();
+        let afloat;
+        if wet(id(x, under + 1.0, z)) { y += 0.1; afloat = true; }
+        else if wet(id(x, under, z)) { y += (under + 0.9 - y).clamp(-0.05, 0.05); afloat = true; }
+        else if is_solid_id(id(x, under, z)) { y = under + 1.0; afloat = false; }
+        else { y -= 0.25; afloat = false; }
+        if rider >= 0 && age <= 10 && forward != 0.0 {
+            if let Some(l) = look { yaw = l; }
+            let rad = (yaw as f64).to_radians();
+            vx += -rad.sin() * forward as f64 * 0.03;
+            vz += rad.cos() * forward as f64 * 0.03;
+        }
+        let drag = if afloat { 0.93 } else { 0.5 };
+        vx *= drag; vz *= drag;
+        let speed = (vx * vx + vz * vz).sqrt();
+        if speed > 0.4 { vx *= 0.4 / speed; vz *= 0.4 / speed; }
+        let (nx, nz) = (x + vx, z + vz);
+        let wall = speed > 0.002 && is_solid_id(id(nx + 0.6 * vx.signum() * (vx.abs() / speed), y + 0.2,
+                                                   nz + 0.6 * vz.signum() * (vz.abs() / speed)));
+        if wall && speed > 0.2 {
+            vehicle_destroy(world, eid, &[(5, 3), (280, 2)]);
+            continue;
+        }
+        if wall { vx = 0.0; vz = 0.0; } else { x = nx; z = nz; }
+        if y < 1.0 { y = 1.0; }
+        {
+            let mut g = world.lock();
+            for v in g.vehicles.iter_mut() {
+                if v.0 == eid { v.2 = x; v.3 = y; v.4 = z; }
+            }
+            for b in g.boats.iter_mut() {
+                if b.eid == eid { b.vx = vx; b.vz = vz; b.yaw = yaw; b.input_age = age.saturating_add(1); }
+            }
+            for p in g.players.iter_mut() {
+                if p.eid == rider { p.x = x; p.y = y; p.z = z; }
+            }
+        }
+        if counter % 2 == 0 && (x - start.0).abs() + (y - start.1).abs() + (z - start.2).abs() > 0.001 {
+            broadcast_dim(world, dim, -1, 0x18, &teleport_payload(eid, x, y, z, yaw, 0.0));
+        }
+    }
+}
+
+// Retire un bateau ou un wagonnet et laisse tomber ce qu'il faut.
+fn vehicle_destroy(world: &World, eid: i32, drops: &[(i16, i32)]) {
+    let (at, contents) = {
+        let mut g = world.lock();
+        let at = g.vehicles.iter().find(|v| v.0 == eid).map(|v| (v.2, v.3, v.4, v.5, v.6));
+        g.vehicles.retain(|v| v.0 != eid);
+        g.boats.retain(|b| b.eid != eid);
+        g.carts.retain(|c| c.eid != eid);
+        g.vehicle_damage.remove(&eid);
+        g.cart_variants.remove(&eid);
+        g.cart_fuel.remove(&eid);
+        g.cart_fuse.remove(&eid);
+        (at, g.cart_inv.remove(&eid).unwrap_or_default())
+    };
+    let Some((x, y, z, dim, rider)) = at else { return };
+    if rider >= 0 { broadcast_dim(world, dim, -1, 0x1B, &attach_payload(rider, -1)); }
+    broadcast_dim(world, dim, -1, 0x13, &destroy_payload(eid));
+    for (item, count) in drops {
+        spawn_drop_stack(world, *item, 0, *count, 0, x, y + 0.3, z, dim, 10, 0.0, 0.2, 0.0);
+    }
+    for slot in contents.iter().filter(|s| s.0 > 0 && s.1 > 0) {
+        spawn_drop_stack(world, slot.0, slot.2, slot.1 as i32, 0, x, y + 0.3, z, dim, 10, 0.0, 0.2, 0.0);
+    }
+}
+
+// Coup sur un vehicule : casse net en creatif, apres quelques coups sinon.
+fn vehicle_hit(world: &World, eid: i32, gamemode: i32, damage: f32) {
+    let hit = {
+        let mut g = world.lock();
+        let Some((kind, x, y, z, dim)) = g.vehicles.iter().find(|v| v.0 == eid).map(|v| (v.1, v.2, v.3, v.4, v.5)) else { return };
+        let total = g.vehicle_damage.entry(eid).or_insert(0.0);
+        *total += damage.max(1.0) * 10.0;
+        let broken = gamemode == 1 || *total > 40.0;
+        let item = g.cart_variants.get(&eid).copied().unwrap_or(0);
+        (kind, item, broken, x, y, z, dim)
+    };
+    let (kind, item, broken, x, y, z, dim) = hit;
+    if !broken {
+        broadcast_dim(world, dim, -1, 0x29, &sound_payload("dig.wood", x, y, z, 1.0, 63));
+        return;
+    }
+    let extra: i16 = match item { 342 => 54, 343 => 61, 407 => 46, 408 => 154, _ => 0 };
+    let own: i16 = if kind == 1 { 333 } else { 328 };
+    let mut drops: Vec<(i16, i32)> = Vec::new();
+    if gamemode != 1 {
+        drops.push((own, 1));
+        if extra > 0 { drops.push((extra, 1)); }
+    }
+    vehicle_destroy(world, eid, &drops);
+}
+
 fn boss_vehicle_tick(world: &World, counter: u64) {
+    boat_tick(world, counter);
     wither_dragon_tick(world, counter);
     cart_tick(world, counter);
     horse_tick(world, counter);
@@ -6924,6 +7281,20 @@ fn cart_tick(world: &World, counter: u64) {
         };
         if input_age < 99 { input_age += 1; }
         let live_input = if input_age <= 10 { input as f64 } else { 0.0 };
+        let (item, fuel, fuse) = {
+            let mut g = world.lock();
+            let item = g.cart_variants.get(cart_eid).copied().unwrap_or(0);
+            let fuel = g.cart_fuel.get(cart_eid).copied().unwrap_or(0);
+            if fuel > 0 { g.cart_fuel.insert(*cart_eid, fuel - 1); }
+            let mut fuse = g.cart_fuse.get(cart_eid).copied().unwrap_or(-1);
+            if fuse > 0 { fuse -= 1; g.cart_fuse.insert(*cart_eid, fuse); }
+            (item, fuel, fuse)
+        };
+        if fuse == 0 {
+            vehicle_destroy(world, *cart_eid, &[]);
+            explode_with_power(world, dim, block_coord(x), block_coord(y), block_coord(z), 4.0, false);
+            continue;
+        }
 
         // Rail sous le wagonnet (bloc courant ou juste en dessous).
         let bx = block_coord(x);
@@ -6978,6 +7349,20 @@ fn cart_tick(world: &World, counter: u64) {
                 sp -= slope_sign as f64 * 0.015 * dir_x.signum();
             } else if slope_axis == 2 {
                 sp -= slope_sign as f64 * 0.015 * dir_z.signum();
+            }
+            // Four : la combustion le pousse dans le sens ou il est parti.
+            if fuel > 0 && speed > 0.001 { sp = (sp + 0.02).min(0.2); }
+            // Entonnoir : avale ce qui traine sur la voie.
+            if item == 408 && counter % 4 == 0 && !(rid == 157 && rail_powered_at(world, dim, bx, rail_y, bz)) {
+                hopper_cart_collect(world, *cart_eid, x, y, z, dim);
+            }
+            // TNT : un rail activateur alimente allume la meche.
+            if item == 407 && fuse < 0 && rid == 157 && rail_powered_at(world, dim, bx, rail_y, bz) {
+                world.lock().cart_fuse.insert(*cart_eid, 40);
+                let mut status = cart_eid.to_be_bytes().to_vec();
+                status.push(10);
+                broadcast_dim(world, dim, -1, 0x1A, &status);
+                broadcast_dim(world, dim, -1, 0x29, &sound_payload("game.tnt.primed", x, y, z, 1.0, 63));
             }
             // Input passager (vanilla: faible poussee).
             if rider >= 0 && live_input != 0.0 {
@@ -7113,12 +7498,41 @@ fn cart_tick(world: &World, counter: u64) {
     }
 }
 
+// Le wagonnet entonnoir ramasse les objets a portee dans ses cinq cases.
+fn hopper_cart_collect(world: &World, eid: i32, x: f64, y: f64, z: f64, dim: i32) {
+    let taken = {
+        let mut g = world.lock();
+        let near: Vec<(i32, i16, i16, i32)> = g.drops.iter()
+            .filter(|d| d.dim == dim
+                    && (d.x - x).abs() < 1.2 && (d.z - z).abs() < 1.2 && (d.y - y).abs() < 1.2)
+            .map(|d| (d.eid, d.item, d.meta, d.count)).collect();
+        let mut taken: Vec<i32> = Vec::new();
+        for (drop_eid, item, meta, count) in near {
+            let slots = g.cart_inv.entry(eid).or_insert_with(|| vec![(-1, 0, 0, 0); 5]);
+            let limit = stack_limit(item) as i32;
+            let room = slots.iter().position(|s| s.0 == item && s.2 == meta && s.1 as i32 + count <= limit)
+                .or_else(|| slots.iter().position(|s| s.0 <= 0));
+            let Some(at) = room else { continue };
+            let held = if slots[at].0 == item { slots[at].1 as i32 } else { 0 };
+            slots[at] = (item, (held + count) as u8, meta, 0);
+            g.drops.retain(|d| d.eid != drop_eid);
+            taken.push(drop_eid);
+        }
+        taken
+    };
+    for drop_eid in taken {
+        broadcast_dim(world, dim, -1, 0x13, &destroy_payload(drop_eid));
+    }
+}
+
 // ---------- v5 A: cheval montable ----------
-fn horse_register(world: &World, eid: i32) {
+// MountState.flags : 1 apprivoise, 2 selle, 4 coffre, bits 3-4 armure
+// (fer, or, diamant), bits 5-6 espece (cheval, ane, mule).
+fn horse_register(world: &World, eid: i32, variant: i32) {
     let mut g = world.lock();
     g.mounts.retain(|m| m.horse_eid != eid);
     g.mounts.push(MountState {
-        horse_eid: eid, rider: -1, flags: 0, temper: 0, timer: 0,
+        horse_eid: eid, rider: -1, flags: (variant & 3) << 5, temper: 0, timer: 0,
         sideways: 0.0, forward: 0.0, jump: false, yaw: 0.0, vy: 0.0, input_age: 99,
     });
 }
@@ -7146,6 +7560,8 @@ fn dismount_player(world: &World, player_eid: i32, dim: i32) -> bool {
     let mut found = false;
     {
         let mut g = world.lock();
+        let left: Vec<i32> = g.mounts.iter().filter(|m| m.rider == player_eid).map(|m| m.horse_eid).collect();
+        for eid in left { g.guided.remove(&eid); }
         for m in g.mounts.iter_mut() {
             if m.rider == player_eid {
                 m.rider = -1;
@@ -7276,6 +7692,31 @@ fn horse_tick(world: &World, counter: u64) {
             vx = fx * forward as f64 * 0.35 + sx * sideways as f64 * 0.15;
             vz = fz * forward as f64 * 0.35 + sz * sideways as f64 * 0.15;
         }
+        // Cochon : il suit le regard de qui tient la carotte sur un baton.
+        let carrot = {
+            let g = world.lock();
+            if g.mobs.iter().any(|m| m.eid == *horse_eid && m.kind == 90) {
+                g.players.iter().find(|p| p.eid == rider
+                    && p.inventory.get(36 + p.held.max(0) as usize).map(|s| s.0 == 398).unwrap_or(false))
+                    .map(|p| p.yaw)
+            } else { None }
+        };
+        let mut yaw = yaw;
+        {
+            // Repartir d'ou la carotte l'a mene, pas d'ou son IA l'aurait tire.
+            let mut g = world.lock();
+            if carrot.is_some() {
+                if let Some(at) = g.guided.get(horse_eid) { x = at.0; z = at.1; }
+            } else {
+                g.guided.remove(horse_eid);
+            }
+        }
+        if let Some(look) = carrot {
+            yaw = look;
+            let rad = (look as f64).to_radians();
+            vx = -rad.sin() * 0.18;
+            vz = rad.cos() * 0.18;
+        }
         let ground = ground_below(world, dim, x + vx, y, z + vz);
         let floor_y = if ground >= 0 { ground as f64 + 1.0 } else { y - 4.0 };
         let on_ground = y <= floor_y + 0.01 && vy <= 0.0;
@@ -7308,6 +7749,14 @@ fn horse_tick(world: &World, counter: u64) {
                 if m.eid == *horse_eid {
                     m.x = x; m.y = y; m.z = z;
                 }
+            }
+            if carrot.is_some() { g.guided.insert(*horse_eid, (x, z)); }
+            let store = ent_store_mut(&mut g, dim);
+            let at = store.index_of(*horse_eid);
+            if at >= 0 {
+                ent_set_f32(&mut store.x, at as usize, x as f32);
+                ent_set_f32(&mut store.y, at as usize, y as f32);
+                ent_set_f32(&mut store.z, at as usize, z as f32);
             }
             for m in g.mounts.iter_mut() {
                 if m.horse_eid == *horse_eid {
@@ -7358,6 +7807,9 @@ fn boss_vehicle_use_entity(world: &World, player_eid: i32, target_eid: i32,
         crystal_destroy(world, target_eid);
         return 1;
     }
+    // Cochon selle : on monte dessus.
+    // La laisse et l'etiquette agissent sur le cochon au lieu de le monter.
+    if action != 1 && held_item != 420 && held_item != 421 && pig_mount(world, player_eid, target_eid, dim) { return 1; }
     // Cheval.
     let horse = {
         let g = world.lock();
@@ -7365,7 +7817,7 @@ fn boss_vehicle_use_entity(world: &World, player_eid: i32, target_eid: i32,
         for m in g.mounts.iter() {
             if m.horse_eid == target_eid {
                 for mob in g.mobs.iter() {
-                    if mob.eid == target_eid {
+                    if mob.eid == target_eid && mob.kind == 100 {
                         out = Some((m.rider, m.flags, mob.x, mob.y, mob.z));
                     }
                 }
@@ -7390,6 +7842,24 @@ fn boss_vehicle_use_entity(world: &World, player_eid: i32, target_eid: i32,
                 &sound_payload("mob.horse.leather", hx, hy, hz, 0.6, 100));
             return 2;
         }
+        // Armure (cheval) et coffre (ane, mule), une fois apprivoise.
+        let species = (flags >> 5) & 3;
+        let gear = if flags & 1 == 0 { 0 }
+            else if (417..=419).contains(&held_item) && species == 0 && flags & 24 == 0 { (held_item as i32 - 416) << 3 }
+            else if held_item == 54 && species != 0 && flags & 4 == 0 { 4 }
+            else { 0 };
+        if gear != 0 {
+            {
+                let mut g = world.lock();
+                for m in g.mounts.iter_mut() {
+                    if m.horse_eid == target_eid { m.flags |= gear; }
+                }
+            }
+            horse_broadcast_metadata(world, target_eid);
+            broadcast_dim(world, dim, -1, 0x29,
+                &sound_payload("mob.horse.armor", hx, hy, hz, 0.5, 63));
+            return 2;
+        }
         if rider >= 0 && rider != player_eid {
             return 1; // deja monte
         }
@@ -7411,6 +7881,57 @@ fn boss_vehicle_use_entity(world: &World, player_eid: i32, target_eid: i32,
         return 1;
     }
     0
+}
+
+fn pig_mount(world: &World, player_eid: i32, target_eid: i32, dim: i32) -> bool {
+    {
+        let mut g = world.lock();
+        if !g.mobs.iter().any(|m| m.eid == target_eid && m.kind == 90) { return false; }
+        let store = ent_store_mut(&mut g, dim);
+        let i = store.index_of(target_eid);
+        if i < 0 || ent_get_i32(&store.flags, i as usize) & 16 == 0 { return false; }
+        if g.mounts.iter().any(|m| m.horse_eid == target_eid && m.rider >= 0) { return true; }
+        g.mounts.retain(|m| m.horse_eid != target_eid);
+        // "Apprivoise" sans selle : la monture porte mais ne se dirige pas.
+        g.mounts.push(MountState {
+            horse_eid: target_eid, rider: player_eid, flags: 1, temper: 0, timer: 0,
+            sideways: 0.0, forward: 0.0, jump: false, yaw: 0.0, vy: 0.0, input_age: 99,
+        });
+    }
+    broadcast_dim(world, dim, -1, 0x1B, &attach_payload(player_eid, target_eid));
+    true
+}
+
+// Fenetre du cheval : selle, armure et les 15 cases du coffre.
+fn horse_window(world: &World, eid: i32) -> Option<(Vec<u8>, Vec<u8>)> {
+    let mut g = world.lock();
+    let flags = g.mounts.iter().filter(|m| m.horse_eid == eid).map(|m| m.flags).next()?;
+    if flags & 1 == 0 { return None; }
+    let size: usize = if flags & 4 != 0 { 17 } else { 2 };
+    let mut slots = g.cart_inv.get(&eid).cloned().unwrap_or_default();
+    slots.resize(size, (-1, 0, 0, 0));
+    slots[0] = if flags & 2 != 0 { (329, 1, 0, 0) } else { (-1, 0, 0, 0) };
+    slots[1] = if flags & 24 != 0 { (416 + ((flags >> 3) & 3) as i16, 1, 0, 0) } else { (-1, 0, 0, 0) };
+    g.cart_inv.insert(eid, slots.clone());
+    let mut open = open_window_payload(14, "EntityHorse", "Cheval", size as u8);
+    open.extend_from_slice(&eid.to_be_bytes());
+    Some((open, window_items_generic(14, &slots, size)))
+}
+
+// La selle et l'armure suivent les deux premieres cases de la fenetre.
+fn horse_window_store(world: &World, eid: i32, slots: Vec<(i16, u8, i16, i32)>) {
+    let saddle = slots.get(0).map(|v| v.0 == 329).unwrap_or(false);
+    let armor = slots.get(1).map(|v| if (417..=419).contains(&v.0) { v.0 as i32 - 416 } else { 0 }).unwrap_or(0);
+    {
+        let mut g = world.lock();
+        g.cart_inv.insert(eid, slots);
+        for m in g.mounts.iter_mut() {
+            if m.horse_eid == eid {
+                m.flags = (m.flags & !26) | (if saddle { 2 } else { 0 }) | (armor << 3);
+            }
+        }
+    }
+    horse_broadcast_metadata(world, eid);
 }
 
 // A la fin de send_world_entities: cristaux, metadata boss/cheval, attach.
@@ -7551,7 +8072,9 @@ fn block_at_dim_bmap(world: &World, dim: i32, x: i32, y: i32, z: i32,
         let g = world.lock();
         known_block(&g, dim, x, y, z)
     };
-    match known { Some(v) => v, None => generated_block_dim_map(dim, x, y, z, bmap) }
+    if let Some(v) = known { return v; }
+    let _ = bmap;
+    block_at_dim(world, dim, x, y, z)
 }
 
 fn v17_random_tick(world: &World, counter: u64) {
@@ -7862,6 +8385,23 @@ fn v18_spawner_tick(world: &World, counter: u64) {
                 if *state >> 4 == 52 { v.push((pos.0, pos.1, pos.2, -1)); }
             }
         }
+        // Ceux des donjons, forteresses et mines generes.
+        let mut near: Vec<(i32, i32, i32)> = Vec::new();
+        for p in g.players.iter() {
+            for dx in -1..=1i32 {
+                for dz in -1..=1i32 {
+                    let k = (p.dim, chunk_coord(p.x) + dx, chunk_coord(p.z) + dz);
+                    if !near.contains(&k) { near.push(k); }
+                }
+            }
+        }
+        for k in near {
+            let Some(list) = g.gen_spawners.get(&k) else { continue };
+            for (x, y, z) in list.iter() {
+                // Casse ou remplace : l'edition fait foi.
+                if edits_ref(&g, k.0).get(&(*x, *y, *z)).is_none() { v.push((*x, *y, *z, k.0)); }
+            }
+        }
         v
     };
     for (x, y, z, dim) in spawners.iter() {
@@ -7892,12 +8432,15 @@ fn v18_spawner_tick(world: &World, counter: u64) {
             }
             best
         };
-        let kind = if *dim == -1 { 61 } else if *y < 30 { 52 } else { 54 };
+        let kind = if *dim == -1 { 61 }
+            else if block_at_dim(world, *dim, *x, *y - 1, *z) >> 4 == 98 { 60 }  // forteresse
+            else if *y < 30 { 52 } else { 54 };
         let spawn_n = {
             let mut g = world.lock();
             let sp = g.spawner_live.entry((*x, *y, *z, *dim))
                 .or_insert_with(|| {
-                    let id = if kind == 61 { "Blaze" } else if kind == 52 { "Spider" } else { "Zombie" };
+                    let id = if kind == 61 { "Blaze" } else if kind == 60 { "Silverfish" }
+                        else if kind == 52 { "Spider" } else { "Zombie" };
                     let mut st = bridge::entities::spawner_live_new(id);
                     st.delay_ticks = 0;
                     st
@@ -8647,6 +9190,128 @@ fn snow_golem_trail(world: &World) {
     }
 }
 
+// Un joueur sans citrouille qui fixe la tete d'un enderman le met en colere.
+fn enderman_stare(world: &World) {
+    let mut g = world.lock();
+    let eyes: Vec<(f64, f64, f64, f64, f64, f64, i32)> = g.players.iter()
+        .filter(|p| p.gamemode == 0 && p.armor.get(0).map(|a| a.0 != 86).unwrap_or(true))
+        .map(|p| {
+            let (lx, lz) = v19_look_xz(p.yaw);
+            let pitch = (p.pitch as f64).to_radians();
+            (p.x, p.y + 1.62, p.z, lx * pitch.cos(), -pitch.sin(), lz * pitch.cos(), p.dim)
+        }).collect();
+    if eyes.is_empty() { return; }
+    let stared: Vec<(i32, i32)> = g.mobs.iter().filter(|m| m.kind == 58 && m.hp > 0).filter(|m| {
+        eyes.iter().any(|e| {
+            if e.6 != m.dim { return false; }
+            let (dx, dy, dz) = (m.x - e.0, m.y + 2.55 - e.1, m.z - e.2);
+            let d = (dx * dx + dy * dy + dz * dz).sqrt();
+            d > 0.5 && d < 64.0 && (dx * e.3 + dy * e.4 + dz * e.5) / d > 1.0 - 0.025 / d
+        })
+    }).map(|m| (m.eid, m.dim)).collect();
+    for (eid, dim) in stared {
+        let store = ent_store_mut(&mut g, dim);
+        let i = store.index_of(eid);
+        if i >= 0 { ent_set_i32(&mut store.anger, i as usize, 400); }
+    }
+}
+
+// Les endermen prennent un bloc autour d'eux et le reposent plus loin.
+fn enderman_tick(world: &World) {
+    let todo: Vec<(i32, i32, i32, i32, i32, Option<u16>, u64)> = {
+        let mut g = world.lock();
+        if g.gamerules.get("mobGriefing").map(|v| v == "false").unwrap_or(false) { return; }
+        let list: Vec<(i32, i32, i32, i32, i32)> = g.mobs.iter().filter(|m| m.kind == 58 && m.hp > 0)
+            .map(|m| (m.eid, block_coord(m.x), m.y.floor() as i32, block_coord(m.z), m.dim)).collect();
+        let mut rng = g.world_rng;
+        let mut out = Vec::new();
+        for (eid, x, y, z, dim) in list {
+            let held = g.carried.get(&eid).copied();
+            let chance = if held.is_some() { 2000 } else { 20 };
+            if bridge::world::v25_rng_int(&mut rng, chance) == 0 {
+                out.push((eid, x, y, z, dim, held, bridge::world::v25_rng_int(&mut rng, 75) as u64));
+            }
+        }
+        g.world_rng = rng;
+        out
+    };
+    for (eid, x, y, z, dim, held, pick) in todo {
+        let pick = pick as i32;
+        let (tx, ty, tz) = (x - 2 + pick % 5, y + pick / 25 - if held.is_some() { 0 } else { 1 }, z - 2 + pick / 5 % 5);
+        let there = block_at_dim(world, dim, tx, ty, tz);
+        let new = match held {
+            None => {
+                if !matches!(there >> 4, 2 | 3 | 12 | 13 | 37..=40 | 46 | 81 | 82 | 86 | 103 | 110) { continue; }
+                set_block_dim(world, dim, tx, ty, tz, 0);
+                there
+            }
+            Some(state) => {
+                if there != 0 || !is_solid_id(block_at_dim(world, dim, tx, ty - 1, tz) >> 4) { continue; }
+                set_block_dim(world, dim, tx, ty, tz, state);
+                0
+            }
+        };
+        {
+            let mut g = world.lock();
+            if new == 0 { g.carried.remove(&eid); } else { g.carried.insert(eid, new); }
+        }
+        let mut p = Vec::new();
+        write_varint(&mut p, eid as u32);
+        p.push((1 << 5) | 16);
+        p.extend_from_slice(&((new >> 4) as i16).to_be_bytes());
+        meta_push_byte(&mut p, 17, (new & 15) as u8);
+        p.push(127);
+        broadcast_dim(world, dim, -1, 0x1C, &p);
+    }
+}
+
+// Un trajet en ligne droite a hauteur de tete est-il libre ?
+fn mob_line_clear(edits: &ChunkEdits, dim: i32, from: (f64, f64, f64), to: (f64, f64)) -> bool {
+    let (dx, dz) = (to.0 - from.0, to.1 - from.2);
+    let steps = ((dx * dx + dz * dz).sqrt() * 2.0).ceil() as i32;
+    (1..steps).all(|k| {
+        let t = k as f64 / steps as f64;
+        !mob_blocked(edits, dim, from.0 + dx * t, from.1, from.2 + dz * t)
+    })
+}
+
+// Les blazes et squelettes wither ne naissent que sur la forteresse (les
+// ponts tous les 256 blocs), aux poids vanilla : blaze 10, wither 8,
+// pigman 5, cube de magma 3.
+fn fortress_spawn_tick(world: &World) {
+    let pick: Option<(i32, i32, f64, f64)> = {
+        let mut g = world.lock();
+        if !g.spawn_monsters || g.difficulty == 0
+            || g.gamerules.get("doMobSpawning").map(|v| v == "false").unwrap_or(false) { return; }
+        let players: Vec<(f64, f64)> = g.players.iter().filter(|p| p.dim == -1 && p.gamemode != 3)
+            .map(|p| (p.x, p.z)).collect();
+        if players.is_empty() { return; }
+        if g.mobs.iter().filter(|m| m.dim == -1 && matches!(m.kind, 61 | 51)).count() >= 8 { return; }
+        let mut rng = g.world_rng;
+        let mut out = None;
+        let who = players[bridge::world::v25_rng_int(&mut rng, players.len() as i32) as usize];
+        // Une case au hasard sur les bras de la forteresse la plus proche.
+        let cx = ((who.0 / 256.0).floor() as i32) * 256 + 128;
+        let cz = ((who.1 / 256.0).floor() as i32) * 256 + 128;
+        for _ in 0..8 {
+            let along = bridge::world::v25_rng_int(&mut rng, 63) - 31;
+            let side = bridge::world::v25_rng_int(&mut rng, 3) - 1;
+            let (x, z) = if bridge::world::v25_rng_int(&mut rng, 2) == 0 { (cx + side, cz + along) } else { (cx + along, cz + side) };
+            let d2 = (x as f64 - who.0).powi(2) + (z as f64 - who.1).powi(2);
+            let free = |y: i32| known_block(&g, -1, x, y, z).map(|b| b == 0).unwrap_or(false);
+            if d2 < 576.0 || d2 > 4096.0 || !free(53) || !free(54) { continue; }
+            let roll = bridge::world::v25_rng_int(&mut rng, 26);
+            let (kind, variant) = if roll < 10 { (61, 0) } else if roll < 18 { (51, 1) }
+                else if roll < 23 { (57, 0) } else { (62, 4) };
+            out = Some((kind, variant, x as f64 + 0.5, z as f64 + 0.5));
+            break;
+        }
+        g.world_rng = rng;
+        out
+    };
+    if let Some((kind, variant, x, z)) = pick { spawn_mob_variant(world, kind, variant, x, 53.0, z, -1); }
+}
+
 fn rc24_hostile_spawn_tick(world: &World, _counter: u64) {
     let to_spawn: Vec<(i32, f64, f64, f64, i32)> = {
         let mut g = world.lock();
@@ -8806,7 +9471,13 @@ fn rc24_hostile_spawn_tick(world: &World, _counter: u64) {
         spawns
     };
     for (kind, sx, sy, sz, dim) in to_spawn.iter() {
-        spawn_mob(world, *kind, *sx, *sy, *sz, *dim);
+        if *kind == 54 {
+            let roll = { let mut g = world.lock(); bridge::world::v25_rng_int(&mut g.world_rng, 400) };
+            let variant = (if roll % 20 == 0 { 2 } else { 0 }) + (if roll / 20 == 0 { 1 } else { 0 });
+            spawn_mob_variant(world, *kind, variant, *sx, *sy, *sz, *dim);
+        } else {
+            spawn_mob(world, *kind, *sx, *sy, *sz, *dim);
+        }
     }
 }
 
@@ -8929,6 +9600,9 @@ fn world_tick(world: World, queue: LogQueue) {
         if counter % 20 == 0 { daylight_tick(&world); }
         if counter % 400 == 200 { passive_spawn_tick(&world); }
         if counter % 4 == 0 { snow_golem_trail(&world); }
+        if counter % 40 == 7 { fortress_spawn_tick(&world); }
+        enderman_tick(&world);
+        if counter % 2 == 0 { enderman_stare(&world); }
         v26_elder_guardian_tick(&world, counter);
         v26_zombie_cure_tick(&world);
         // v26: foudre 0x2C pendant orage (weather == 2) + transformation mobs
@@ -9053,8 +9727,11 @@ fn world_tick(world: World, queue: LogQueue) {
                             let dz = tz - mob.z;
                             let dist = (dx * dx + dz * dz).sqrt();
                             if dist > 0.2 {
-                                mob.x += dx / dist * 0.10;
-                                mob.z += dz / dist * 0.10;
+                                let (nx, nz) = (mob.x + dx / dist * 0.10, mob.z + dz / dist * 0.10);
+                                if mob.kind != 100 || !mob_blocked(ground_edits, mob.dim, nx, mob.y, nz) {
+                                    mob.x = nx;
+                                    mob.z = nz;
+                                }
                             }
                             if mob.dim == 0 {
                                 mob.y = mob_ground(ground_edits, 0, mob.x, mob.y, mob.z);
@@ -9158,8 +9835,11 @@ fn world_tick(world: World, queue: LogQueue) {
                     let dz = tz - mob.z;
                     let dist = (dx * dx + dz * dz).sqrt();
                     if dist > 0.2 {
-                        mob.x += dx / dist * speed;
-                        mob.z += dz / dist * speed;
+                        let (nx, nz) = (mob.x + dx / dist * speed, mob.z + dz / dist * speed);
+                        if mob.kind != 100 || !mob_blocked(edits_ow, mob.dim, nx, mob.y, nz) {
+                            mob.x = nx;
+                            mob.z = nz;
+                        }
                     }
                     let ground = if mob.dim == 0 {
                         (overworld_height(block_coord(mob.x), block_coord(mob.z)) + 1) as f64
@@ -9247,7 +9927,9 @@ fn world_tick(world: World, queue: LogQueue) {
         for (bx, by, bz, bdim) in booms.iter() {
             explode(&world, *bdim, *bx, *by, *bz);
         }
-        for (eid, x, y, z, dim) in moves.iter() {
+        // Une monture guidee ne suit que horse_tick.
+        let guided: Vec<i32> = { let g = world.lock(); g.guided.keys().cloned().collect() };
+        for (eid, x, y, z, dim) in moves.iter().filter(|m| !guided.contains(&m.0)) {
             broadcast_dim(&world, *dim, -1, 0x18, &teleport_payload(*eid, *x, *y, *z, 0.0, 0.0));
         }
         for (tx, health, food) in hurts.iter() {
@@ -12236,7 +12918,15 @@ fn admin_exec(world: &World, ctx: &CmdCtx,
                                 for m in g.mobs.iter_mut() {
                                     if m.eid == t.eid {
                                         m.x = dx; m.y = dy; m.z = dz;
+                                        m.path.clear();
                                     }
+                                }
+                                let store = ent_store_mut(&mut g, t.dim);
+                                let i = store.index_of(t.eid);
+                                if i >= 0 {
+                                    ent_set_f32(&mut store.x, i as usize, dx as f32);
+                                    ent_set_f32(&mut store.y, i as usize, dy as f32);
+                                    ent_set_f32(&mut store.z, i as usize, dz as f32);
                                 }
                             }
                             (found, yaw, pitch)
@@ -12258,6 +12948,20 @@ fn admin_exec(world: &World, ctx: &CmdCtx,
                     (n, format!("Teleporte {} entite(s) en {:.1} {:.1} {:.1}",
                         n, dx, dy, dz))
                 }
+            }
+        }
+        "kill" if arg(1).starts_with("@e[") && arg(1).contains("type=Item") => {
+            // Les objets au sol ne sont pas des mobs : a part.
+            if ctx.op_level < 2 { (0, "Permission refusee (op niveau 2 pour les autres)".to_string()) }
+            else {
+                let gone: Vec<i32> = {
+                    let mut g = world.lock();
+                    let ids = g.drops.iter().filter(|d| d.dim == ctx.dim).map(|d| d.eid).collect();
+                    g.drops.retain(|d| d.dim != ctx.dim);
+                    ids
+                };
+                for eid in gone.iter() { broadcast_dim(world, ctx.dim, -1, 0x13, &destroy_payload(*eid)); }
+                (gone.len() as i32, format!("kill : {} objet(s)", gone.len()))
             }
         }
         "kill" | "heal" | "feed" => {
@@ -12901,6 +13605,18 @@ fn admin_exec(world: &World, ctx: &CmdCtx,
                 let x = admin_coord(&arg(2), ctx.x).unwrap_or(ctx.x + 2.0);
                 let y = admin_coord(&arg(3), ctx.y).unwrap_or(ctx.y);
                 let z = admin_coord(&arg(4), ctx.z).unwrap_or(ctx.z + 2.0);
+                // Etiquettes NBT courantes.
+                let tag = rest(5);
+                let mut variant = variant;
+                if kind == 54 && tag.contains("IsVillager:1") { variant |= 1; }
+                if kind == 54 && tag.contains("IsBaby:1") { variant |= 2; }
+                if kind == 51 && tag.contains("SkeletonType:1") { variant = 1; }
+                if kind == 120 {
+                    variant = match (0..6).find(|n| tag.contains(&format!("Profession:{}", n))) {
+                        Some(n) => n,
+                        None => random_profession(world),
+                    };
+                }
                 spawn_mob_variant(world, kind, variant, x, y, z, ctx.dim);
                 (1, format!("{} invoque", admin_kind_name(kind)))
             }
@@ -16567,7 +17283,7 @@ impl EntStore {
         self.state.push(0);
         self.timer.push(0);
         self.cooldown.push(0);
-        self.age.push(0);
+        self.age.push(if kind == 54 && variant >= 2 { -24000 } else { 0 });
         self.love.push(0);
         self.breed_cd.push(0);
         self.owner.push(-1);
@@ -16936,6 +17652,9 @@ impl EntStore {
         let mut zombie_pos: (f32, f32, bool) = (0.0, 0.0, false);
         let mut hostile_pos: (f32, f32, i32, bool) = (0.0, 0.0, -1, false);
         let mut creeper_pos: (f32, f32, bool) = (0.0, 0.0, false);
+        let cats: Vec<(f32, f32)> = (0..self.eid.len())
+            .filter(|&c| ent_get_u8(&self.kind, c) == 98 && ent_get_u8(&self.state, c) != 4)
+            .map(|c| (ent_get_f32(&self.x, c), ent_get_f32(&self.z, c))).collect();
         let mut j: usize = 0;
         while j < self.eid.len() {
             if ent_get_u8(&self.state, j) != 4 {
@@ -16983,7 +17702,7 @@ impl EntStore {
 
             // Age / timers generaux
             let age = ent_get_i32(&self.age, i);
-            ent_set_i32(&mut self.age, i, age + 1);
+            if kind != 54 || age >= 0 { ent_set_i32(&mut self.age, i, age + 1); }
             if age == -1 {
                 let fl = flags & !8;
                 ent_set_i32(&mut self.flags, i, fl);
@@ -17141,6 +17860,18 @@ impl EntStore {
                 if kind == 95 && flags & 1 != 0 { aggro = false; } // loup apprivoise
                 if kind == 99 && flags & 64 == 0 { aggro = false; } // golem village
                 if kind == 53 { aggro = false; } // geant sans IA vanilla
+            }
+
+            // Creeper : fuit les chats a moins de 6 blocs.
+            if kind == 50 {
+                let near = cats.iter().copied().find(|c| (c.0 - mx) * (c.0 - mx) + (c.1 - mz) * (c.1 - mz) < 36.0);
+                if let Some((cx, cz)) = near {
+                    ent_set_u8(&mut self.state, i, 2);
+                    ent_set_i32(&mut self.timer, i, 20);
+                    self.ent_move_toward(i, mx + (mx - cx) * 4.0, mz + (mz - cz) * 4.0, self.step_speed(i, 1.3));
+                    ent_set_f32(&mut self.y, i, ground_y);
+                    i += 1; continue;
+                }
             }
 
             // Creeper fuse (annulable si cible > 7 blocs)
@@ -18548,6 +19279,7 @@ impl MechSim {
             return if (dx, dy, dz) == back { 0 } else { 15 };
         }
         if id == MECH_PLATE_STONE || id == MECH_PLATE_WOOD { return if meta & 1 != 0 { 15 } else { 0 }; }
+        if id == 28 { return if meta & 8 != 0 { 15 } else { 0 }; }   // rail detecteur
         if id == MECH_LEVER || id == MECH_BUTTON_STONE || id == MECH_BUTTON_WOOD || id == MECH_TRIPWIRE_HOOK {
             return if meta & 8 != 0 { 15 } else { 0 };
         }
@@ -23034,6 +23766,11 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
     let mut trade_slots: Vec<(i16, u8, i16, i32)> = vec![(-1, 0, 0, 0); 3];
     let mut dig_start: Option<(i32, i32, i32, std::time::Instant)> = None;
     let mut portal_cool: i32 = 0;
+    // Arrive par un portail, il faut en sortir avant de repartir (vanilla).
+    let mut portal_stay: Option<(f64, f64, f64)> = None;
+    // Apres un changement de dimension, les paquets de position encore en vol
+    // depuis l'ancien endroit sont ignores jusqu'a la confirmation (vanilla).
+    let mut arriving: Option<(f64, f64, f64, u32)> = None;
     let mut portal_charge: i32 = 0;
     let mut credits_pending: bool = false;
     let mut last_y: f64 = py;
@@ -23290,6 +24027,7 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                     } {
                         // refuse par manque de droits op
                     } else if cmd == "/tp" {
+                        arriving = None;
                         px = arg(1).parse::<f64>().unwrap_or(px).clamp(-30000000.0, 30000000.0);
                         py = arg(2).parse::<f64>().unwrap_or(py).clamp(0.0, 255.0);
                         pz = arg(3).parse::<f64>().unwrap_or(pz).clamp(-30000000.0, 30000000.0);
@@ -23453,7 +24191,9 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                         }
                         pcx = chunk_coord(px);
                         pcz = chunk_coord(pz);
-                        portal_cool = 4;
+                        portal_cool = V20_PORTAL_COOL;
+                        portal_stay = Some((px, py, pz));
+                        arriving = Some((px, py, pz, 20));
                         send_dimension(&tx, &world, eid, pdim, px, py, pz, pyaw, ppitch, gamemode, &mut sent_chunks);
                     } else if cmd == "/summon" {
                         // v13: table w19 32 kinds + variantes nommees,
@@ -24166,6 +24906,16 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                 }
                 let on_ground_pkt = read_u8(&body, &mut pos).unwrap_or(1) != 0;
                 if pos_updated {
+                    if let Some((ax, ay, az, left)) = arriving {
+                        if (req_x - ax).abs() < 6.0 && (req_y - ay).abs() < 6.0 && (req_z - az).abs() < 6.0 || left == 0 {
+                            arriving = None;
+                        } else {
+                            arriving = Some((ax, ay, az, left - 1));
+                            pos_updated = false;
+                        }
+                    }
+                }
+                if pos_updated {
                     // Sync anti-cheat baseline if server teleported the player (e.g. /tp, respawn, dimension switch)
                     if (px - ac_state.last_x).abs() > 0.01 || (py - ac_state.last_y).abs() > 0.01 || (pz - ac_state.last_z).abs() > 0.01 {
                         ac_state.last_x = px;
@@ -24312,11 +25062,17 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                     let feet = block_at_dim(&world, pdim, bx, by, bz);
                     let feet2 = block_at_dim(&world, pdim, bx, by + 1, bz);
                     let in_portal = if feet >> 4 == 90 { Some(feet & 15) } else if feet2 >> 4 == 90 { Some(feet2 & 15) } else { None };
+                    if let Some((ax, ay, az)) = portal_stay {
+                        // Sorti du portail, ou deja loin de celui d'arrivee.
+                        if in_portal.is_none() || (px - ax).abs() > 6.0 || (py - ay).abs() > 6.0 || (pz - az).abs() > 6.0 {
+                            portal_stay = None;
+                        }
+                    }
                     if let Some(src_meta) = in_portal {
                         // server.properties allow-nether=false : le
                         // portail du Nether est inerte (aucun voyage).
                         let allow_nether = { let g = world.lock(); g.allow_nether };
-                        if pdim != 1 && portal_cool == 0 && allow_nether {
+                        if pdim != 1 && portal_cool == 0 && portal_stay.is_none() && allow_nether {
                             portal_charge += 1;
                             let need = if gamemode == 1 { 1 } else { V20_PORTAL_CHARGE };
                             if portal_charge >= need {
@@ -24325,6 +25081,8 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                                 pdim = target; px = nx; py = ny; pz = nz;
                                 pcx = chunk_coord(px); pcz = chunk_coord(pz);
                                 portal_cool = V20_PORTAL_COOL;
+                                portal_stay = Some((px, py, pz));
+                                arriving = Some((px, py, pz, 20));
                                 send_dimension(&tx, &world, eid, pdim, px, py, pz, pyaw, ppitch, gamemode, &mut sent_chunks);
                             }
                         }
@@ -24669,7 +25427,24 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                                 if pl.eid == eid { pl.blocking = true; }
                             }
                         } else if item == 333 {
-                            spawn_vehicle(&world, 1, px + 1.0, py, pz + 1.0, pdim);
+                            // Le client vise l'eau lui-meme : on suit son regard.
+                            let (yr, pr) = ((pyaw as f64).to_radians(), (ppitch as f64).to_radians());
+                            let dir = (-yr.sin() * pr.cos(), -pr.sin(), yr.cos() * pr.cos());
+                            for step in 1..=50 {
+                                let t = step as f64 * 0.1;
+                                let (hx, hy, hz) = (px + dir.0 * t, py + 1.62 + dir.1 * t, pz + dir.2 * t);
+                                let id = block_at_dim(&world, pdim, block_coord(hx), hy.floor() as i32, block_coord(hz)) >> 4;
+                                if id == 8 || id == 9 || is_solid_id(id) {
+                                    let lift = if id == 8 || id == 9 { 0.9 } else { 1.0 };
+                                    spawn_vehicle(&world, 1, block_coord(hx) as f64 + 0.5, hy.floor() + lift,
+                                                  block_coord(hz) as f64 + 0.5, pdim);
+                                    if gamemode == 0 {
+                                        if let Some(slot) = inventory.get_mut(36 + held) { *slot = (-1, 0, 0, 0); }
+                                        let _ = send_packet(&tx, true, 0x30, &window_items_payload_nbt(&inventory, &inv_nbt));
+                                    }
+                                    break;
+                                }
+                            }
                         } else if item == 328 {
                             spawn_vehicle(&world, 10, px + 1.0, py, pz + 1.0, pdim);
                         } else if item == 368 {
@@ -24992,6 +25767,17 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                         let _ = send_packet(&tx, true, 0x06, &health_payload(h, f));
                     } else if v19_is_door(target_id) || use_id == 96 {
                         v19_toggle_door(&world, pdim, x, y, z, true);
+                    } else if face <= 5 && item == 381 && target_id == 120 && target_state & 4 == 0 {
+                        set_block_dim(&world, pdim, x, y, z, target_state | 4);
+                        broadcast_dim(&world, pdim, -1, 0x29, &sound_payload("mob.endermen.portal", x as f64, y as f64, z as f64, 1.0, 63));
+                        if gamemode != 1 {
+                            if let Some(slot) = inventory.get_mut(36 + held) {
+                                slot.1 = slot.1.saturating_sub(1);
+                                if slot.1 == 0 { *slot = (-1, 0, 0, 0); }
+                            }
+                            let _ = send_packet(&tx, true, 0x30, &window_items_payload_nbt(&inventory, &inv_nbt));
+                        }
+                        try_open_end_portal(&world, pdim, x, y, z);
                     } else if face <= 5 {
                         let mut plugin_cancelled = gamemode == 2 || gamemode == 3;
                         if item > 0 && item < 256 {
@@ -25086,9 +25872,9 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                                 if pl.eid == eid { pl.blocking = true; }
                             }
                         } else if item == 333 {
-                            spawn_vehicle(&world, 1, bx as f64, by as f64, bz as f64, pdim);
+                            spawn_vehicle(&world, 1, bx as f64 + 0.5, by as f64, bz as f64 + 0.5, pdim);
                         } else if item == 328 {
-                            spawn_vehicle(&world, 10, bx as f64, by as f64, bz as f64, pdim);
+                            spawn_vehicle(&world, 10, bx as f64 + 0.5, by as f64 + 0.0625, bz as f64 + 0.5, pdim);
                         } else if !plugin_cancelled && (item == 290 || item == 291 || item == 292 || item == 293 || item == 294)
                             && (target_id == 2 || target_id == 3 || target_id == 110) && face == 1 {
                             // v18 houe: labourage terre/herbe/mycellium.
@@ -25242,14 +26028,16 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                 let expected_window: u8 = match open_kind {
                     1 => 1, 2 => 2, 3 => 3, 4 => 4, 5 => 5,
                     7 => 6, 8 => 8, 9 => 9, 10 => 10,
-                    11 => 11, 12 => 12, 13 => 13, _ => 0,
+                    11 => 11, 12 => 12, 13 => 13, 14 => 14, _ => 0,
                 };
                 let mut accepted = window == expected_window && mode <= 6;
                 // Construire la vue unifiee de la fenetre.
                 let container_len: usize = match open_kind {
                     1 => 27, 2 => 3, 3 => 10, 4 => 2, 5 => 4,
                     7 => 3, 8 => 3, 9 => 1, 10 => 27,
-                    11 => 54, 12 => 9, 13 => 5, _ => 0,
+                    11 => 54, 12 => 9, 13 => 5,
+                    14 => world.lock().cart_inv.get(&open_pos.0).map(|v| v.len()).unwrap_or(2),
+                    _ => 0,
                 };
                 let mut slots: Vec<(i16, u8, i16, i32)> = Vec::new();
                 let mut nbts: Vec<Vec<u8>> = Vec::new();
@@ -25329,6 +26117,7 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                                 if entry.len() < 5 { entry.resize(5, (-1, 0, 0, 0)); }
                                 entry.iter().take(5).cloned().collect()
                             }
+                            14 => world.lock().cart_inv.get(&open_pos.0).cloned().unwrap_or_default(),
                             _ => Vec::new(),
                         };
                     for i in 0..container_len {
@@ -26075,6 +26864,7 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                             }
                             g.dirty = true; g.dirty_seq = g.dirty_seq.wrapping_add(1);
                         }
+                        14 => horse_window_store(&world, open_pos.0, container_now),
                         2 => {
                             let key = (open_pos.0, open_pos.1,
                                        open_pos.2, pdim);
@@ -26195,6 +26985,17 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                     let action_type = read_varint(&body, &mut pos).unwrap_or(0);
                     let target_eid = target as i32;
                     let held_slot_bv = match inventory.get(36 + held) { Some(v) => *v, None => (-1, 0, 0, 0) };
+                    // Accroupi, un clic sur un cheval apprivoise ouvre sa fenetre.
+                    let chest = if action_type != 1 && world.lock().players.iter().any(|p| p.eid == eid && p.sneaking) {
+                        horse_window(&world, target_eid)
+                    } else { None };
+                    if let Some((open, items)) = chest {
+                        open_kind = 14;
+                        open_pos = (target_eid, -999, 0);
+                        let _ = send_packet(&tx, true, 0x2D, &open);
+                        let _ = send_packet(&tx, true, 0x30, &items);
+                        continue;
+                    }
                     let bv = boss_vehicle_use_entity(&world, eid, target_eid, action_type, held_slot_bv.0, held_slot_bv.2, pdim);
                     if bv == 2 && gamemode == 0 {
                         if let Some(slot) = inventory.get_mut(36 + held) {
@@ -26232,7 +27033,12 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                             }
                             let _ = send_packet(&tx, true, 0x30, &window_items_payload_nbt(&inventory, &inv_nbt));
                         }
-                    } else if vehicle && action_type != 1 {
+                    } else if vehicle && action_type == 1 {
+                        let blade = match inventory.get(36 + held).map(|v| v.0).unwrap_or(-1) {
+                            268 | 283 => 5.0, 272 => 6.0, 267 => 7.0, 276 => 8.0, _ => 1.0,
+                        };
+                        vehicle_hit(&world, target_eid, gamemode, blade);
+                    } else if vehicle {
                         let cart_item = {
                             let g = world.lock();
                             g.cart_variants.get(&target_eid).copied().unwrap_or(0)
@@ -26263,6 +27069,16 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                                 let mut g = world.lock();
                                 let f = g.cart_fuel.entry(target_eid).or_insert(0);
                                 *f = (*f).saturating_add(3600);
+                                let at = g.vehicles.iter().find(|v| v.0 == target_eid).map(|v| (v.2, v.4));
+                                if let Some((cx, cz)) = at {
+                                    let (dx, dz) = (cx - px, cz - pz);
+                                    for c in g.carts.iter_mut() {
+                                        if c.eid == target_eid {
+                                            if dx.abs() >= dz.abs() { c.vx = 0.02 * dx.signum(); c.vz = 0.0; }
+                                            else { c.vz = 0.02 * dz.signum(); c.vx = 0.0; }
+                                        }
+                                    }
+                                }
                             }
                             if gamemode == 0 {
                                 if let Some(slot) = inventory.get_mut(36 + held) {
@@ -26278,11 +27094,7 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                                     if v.0 == target_eid { v.6 = eid; }
                                 }
                             }
-                            let mut payload = Vec::new();
-                            write_varint(&mut payload, eid as u32);
-                            write_varint(&mut payload, target_eid as u32);
-                            payload.push(0);
-                            broadcast_dim(&world, pdim, -1, 0x1B, &payload);
+                            broadcast_dim(&world, pdim, -1, 0x1B, &attach_payload(eid, target_eid));
                         }
                     } else {
                         let feet_wet = {
@@ -26350,6 +27162,11 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                             if action_type == 1 && !boss_invul {
                                 let whole = survival::mob_whole_damage(&mut g, target_eid, dmg);
                                 ent_events = ent_damage_locked(&mut g, target_eid, whole, 0, looting);
+                                let villager = g.mobs.iter().find(|m| m.eid == target_eid && m.kind == 120).map(|m| m.hp);
+                                if let Some(left) = villager {
+                                    let rep = g.village_rep_by.entry(name.clone()).or_insert(0);
+                                    *rep = (*rep - if left <= 0 { 3 } else { 1 }).clamp(-30, 10);
+                                }
                             } else if action_type == 0 && g.leashes.contains_key(&target_eid) {
                                 // Un second clic detache la bete et rend la laisse.
                                 g.leashes.remove(&target_eid);
@@ -26381,16 +27198,20 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                                 let sout = bridge::gameplay::shears_interaction(97, true, false, 0, &mut rng);
                                 if sout.valid { interact = (true, 3, -1, true, false); }
                             } else if action_type == 0 {
-                                if target_kind == 54 && held_slot.0 == 322 && held_slot.2 == 0 {
-                                    let mut crng = bridge::entities::java_lcg_new((target_eid as i64) ^ 0xC02E);
-                                    let cs = bridge::entities::zombie_villager_start_cure(&mut crng);
-                                    g.zombie_cures.insert(target_eid, cs);
+                                if target_kind == 54 && held_slot.0 == 322 && held_slot.2 == 0
+                                    && zombie_cure_start(&mut g, target_eid) {
+                                    // Il tremble et les particules montrent la cure.
+                                    let mut status = target_eid.to_be_bytes().to_vec();
+                                    status.push(16);
+                                    extra_pkt = Some((0x1A, status));
+                                    interact = (true, 1, -1, false, false);
+                                } else {
+                                    let (handled, act, repl, mut evs, meta, trade) =
+                                        ent_interact_locked(&mut g, eid, &name,
+                                            target_eid, held_slot.0, held_slot.2);
+                                    ent_events.append(&mut evs);
+                                    interact = (handled, act, repl, meta, trade);
                                 }
-                                let (handled, act, repl, mut evs, meta, trade) =
-                                    ent_interact_locked(&mut g, eid, &name,
-                                        target_eid, held_slot.0, held_slot.2);
-                                ent_events.append(&mut evs);
-                                interact = (handled, act, repl, meta, trade);
                             }
                             for m in g.mobs.iter() {
                                 if m.eid == target_eid {
@@ -26497,25 +27318,8 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                     dismount_player(&world, eid, pdim);
                 } else if horse_steer_input(&world, eid, sideways, forward, steer_flags & 1 != 0, pyaw) || cart_steer_input(&world, eid, forward) {
                     // deplacement par boss_vehicle_tick
-                } else {
-                let moved = {
-                    let mut g = world.lock();
-                    let mut out: Option<(i32, f64, f64, f64)> = None;
-                    for v in g.vehicles.iter_mut() {
-                        if v.6 == eid {
-                            v.2 += forward as f64 * 0.4 + sideways as f64 * 0.2;
-                            v.4 += forward as f64 * 0.2;
-                            out = Some((v.0, v.2, v.3, v.4));
-                        }
-                    }
-                    out
-                };
-                if let Some((veid, vx, vy, vz)) = moved {
-                    broadcast_dim(&world, pdim, -1, 0x18, &teleport_payload(veid, vx, vy, vz, pyaw, 0.0));
-                    px = vx;
-                    py = vy + 1.0;
-                    pz = vz;
-                }
+                } else if let Some((vx, vy, vz)) = boat_steer_input(&world, eid, forward) {
+                    px = vx; py = vy + 1.0; pz = vz;
                 }
             }
             0x0B => {
@@ -26525,6 +27329,17 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                 let _t = read_varint(&body, &mut pos);
                 let action = read_varint(&body, &mut pos).unwrap_or(99);
                 if action == 0 { dismount_player(&world, eid, pdim); }
+                if action == 6 {
+                    let mine = world.lock().mounts.iter().filter(|m| m.rider == eid).map(|m| m.horse_eid).next();
+                    if let Some(horse) = mine {
+                        if let Some((open, items)) = horse_window(&world, horse) {
+                            open_kind = 14;
+                            open_pos = (horse, -999, 0);
+                            let _ = send_packet(&tx, true, 0x2D, &open);
+                            let _ = send_packet(&tx, true, 0x30, &items);
+                        }
+                    }
+                }
                 {
                     let mut g = world.lock();
                     for pl in g.players.iter_mut() {
@@ -27370,6 +28185,7 @@ fn main() {
         chunk_cache_misses: 0,
         biome_chunk_cache: HashMap::new(),
         base_chunk_cache: HashMap::new(),
+        gen_spawners: HashMap::new(),
         motd: "RattleCraft v26 (Rattle Foundation)".to_string(),
         max_players: 20, favicon_b64: String::new(),
         ender_chests: HashMap::new(), resource_pack_url: String::new(),
@@ -27380,7 +28196,7 @@ fn main() {
         debug_started_tick: -1, published_port: -1,
         block_data: HashMap::new(), entity_data: HashMap::new(),
         banned_ips: Vec::new(), ban_ip_reasons: HashMap::new(),
-        mob_fire: HashMap::new(), shots: HashMap::new(), stuck_arrows: Vec::new(), leashes: HashMap::new(), primed_tnt: Vec::new(), sensors: HashMap::new(), day_sensors: HashSet::new(), day_scanned: false, bobbers: Vec::new(), eyes: Vec::new(),
+        mob_fire: HashMap::new(), shots: HashMap::new(), stuck_arrows: Vec::new(), leashes: HashMap::new(), carried: HashMap::new(), primed_tnt: Vec::new(), sensors: HashMap::new(), day_sensors: HashSet::new(), day_scanned: false, bobbers: Vec::new(), eyes: Vec::new(),
         orbs: Vec::new(), mob_frac: HashMap::new(),
         view_distance: 2,
         // v27 server.properties : defauts vanilla 1.8.9 des cles cablees
@@ -27408,6 +28224,9 @@ fn main() {
         cart_fuse: HashMap::new(),
         cart_inv: HashMap::new(),
         village_rep: 0,
+        village_rep_by: HashMap::new(), weak_mobs: HashMap::new(),
+        villager_doors: Vec::new(), siege_rolled: false,
+        boats: Vec::new(), guided: HashMap::new(), vehicle_damage: HashMap::new(),
         plugin_mtimes: Vec::new(),
     }));
     let props_port = load_server_properties(&world);
@@ -27457,7 +28276,7 @@ fn main() {
         };
         for (meid, kind, mx, my, mz, mdim) in specials.iter() {
             if *kind == 100 {
-                horse_register(&world, *meid);
+                horse_register(&world, *meid, 0);
             } else {
                 boss_register(&world, *meid, *kind, *mdim, false);
             }
@@ -29712,7 +30531,7 @@ fn v19_pickup_near(world: &World, dim: i32, px: f64, py: f64, pz: f64,
         let g = world.lock();
         let mut v: Vec<ItemEnt> = Vec::new();
         for d in g.drops.iter() {
-            if d.dim == dim && d.pickup_delay <= 0
+            if d.dim == dim
                 && (d.x - px).abs() < 1.5 && (d.z - pz).abs() < 1.5
                 && d.y > py - 1.0 && d.y < py + 2.5 {
                 v.push(v19_item_copy(d));
@@ -30365,6 +31184,172 @@ fn v19_village_feed_from_drops(world: &World, dim: i32) -> Vec<i32> {
     eaten
 }
 
+// Deplace un mob vers (tx, tz) d'au plus `step`, sans traverser les murs.
+fn mob_walk(world: &World, dim: i32, eid: i32, tx: f64, tz: f64, step: f64) {
+    let moved = {
+        let mut g = world.lock();
+        let at = g.mobs.iter().find(|m| m.eid == eid && m.dim == dim).map(|m| (m.x, m.y, m.z));
+        let Some((x, y, z)) = at else { return };
+        let d = ((tx - x).powi(2) + (tz - z).powi(2)).sqrt();
+        if d < 0.01 { return; }
+        let (nx, nz) = (x + (tx - x) / d * step.min(d), z + (tz - z) / d * step.min(d));
+        if mob_blocked(edits_ref(&g, dim), dim, nx, y, nz) && !mob_blocked(edits_ref(&g, dim), dim, x, y, z) { return; }
+        let ny = mob_ground(edits_ref(&g, dim), dim, nx, y, nz);
+        for m in g.mobs.iter_mut() {
+            if m.eid == eid && m.dim == dim { m.x = nx; m.y = ny; m.z = nz; }
+        }
+        let store = ent_store_mut(&mut g, dim);
+        let i = store.index_of(eid);
+        if i >= 0 {
+            ent_set_f32(&mut store.x, i as usize, nx as f32);
+            ent_set_f32(&mut store.y, i as usize, ny as f32);
+            ent_set_f32(&mut store.z, i as usize, nz as f32);
+        }
+        (nx, ny, nz)
+    };
+    broadcast_dim(world, dim, -1, 0x18, &teleport_payload(eid, moved.0, moved.1, moved.2, 0.0, 0.0));
+}
+
+// Potion de faiblesse puis pomme doree sur un zombie villageois.
+fn zombie_cure_start(g: &mut Shared, eid: i32) -> bool {
+    let tick = g.tick;
+    if g.zombie_cures.contains_key(&eid) || g.weak_mobs.get(&eid).map(|t| *t <= tick).unwrap_or(true) { return false; }
+    let dim = match g.mobs.iter().find(|m| m.eid == eid && m.kind == 54) { Some(m) => m.dim, None => return false };
+    let store = ent_store_mut(g, dim);
+    let i = store.index_of(eid);
+    if i < 0 || ent_get_i32(&store.variant, i as usize) & 1 == 0 { return false; }
+    let mut rng = bridge::entities::java_lcg_new((eid as i64) ^ 0xC02E);
+    g.zombie_cures.insert(eid, bridge::entities::zombie_villager_start_cure(&mut rng));
+    true
+}
+
+// Siege vanilla : une chance sur dix par nuit, village d'au moins 20
+// villageois et 10 portes, 20 zombies.
+fn village_siege_tick(world: &World, counter: u64, time: i64, difficulty: i32, pop: i32,
+                      at: (f64, f64, f64), dim: i32) {
+    if counter % 20 != 3 { return; }
+    let day_time = time.rem_euclid(24000);
+    {
+        let mut g = world.lock();
+        if day_time < 12000 { g.siege_rolled = false; return; }
+        if !(17500..18500).contains(&day_time) || g.siege_rolled || difficulty == 0 || pop < 20 { return; }
+        g.siege_rolled = true;
+        let mut rng = g.world_rng;
+        let roll = bridge::world::v25_rng_int(&mut rng, 10);
+        g.world_rng = rng;
+        if roll != 0 { return; }
+    }
+    let (doors, center, _) = v19_valid_doors_near(world, dim, block_coord(at.0), block_coord(at.1), block_coord(at.2), 64);
+    if doors.len() < 10 { return; }
+    let edits_ground = |x: f64, z: f64| -> f64 {
+        let g = world.lock();
+        mob_ground(edits_ref(&g, dim), dim, x, center.1 as f64 + 2.0, z)
+    };
+    for i in 0..20i32 {
+        let angle = i as f64 * 0.314;
+        let (x, z) = (center.0 as f64 + 0.5 + angle.cos() * 14.0, center.2 as f64 + 0.5 + angle.sin() * 14.0);
+        let y = edits_ground(x, z);
+        spawn_mob(world, 54, x, y, z, dim);
+    }
+    broadcast(world, -1, 0x02, &chat_payload("Siege zombie sur le village !"));
+}
+
+// Zombies contre villageois, et golem contre le joueur mal vu.
+fn village_fight_tick(world: &World, counter: u64, difficulty: i32) {
+    if counter % 2 != 0 { return; }
+    let (mobs, players, grudge): (Vec<(i32, i32, f64, f64, f64, i32)>, Vec<(i32, f64, f64, f64, i32)>, Vec<i32>) = {
+        let g = world.lock();
+        (g.mobs.iter().filter(|m| m.hp > 0 && matches!(m.kind, 54 | 99 | 120))
+            .map(|m| (m.eid, m.kind, m.x, m.y, m.z, m.dim)).collect(),
+         g.players.iter().filter(|p| p.gamemode == 0 && p.health > 0.0)
+            .map(|p| (p.eid, p.x, p.y, p.z, p.dim)).collect(),
+         g.players.iter().filter(|p| g.village_rep_by.get(&p.name).map(|r| *r <= -15).unwrap_or(false))
+            .map(|p| p.eid).collect())
+    };
+    let near = |a: (f64, f64), b: (f64, f64)| ((a.0 - b.0).powi(2) + (a.1 - b.1).powi(2)).sqrt();
+    for z in mobs.iter().filter(|m| m.1 == 54) {
+        if players.iter().any(|p| p.4 == z.5 && near((p.1, p.3), (z.2, z.4)) < 16.0) { continue; }
+        let prey = mobs.iter().filter(|m| m.1 == 120 && m.5 == z.5 && (m.3 - z.3).abs() < 3.0)
+            .map(|m| (near((m.2, m.4), (z.2, z.4)), *m)).filter(|m| m.0 < 16.0)
+            .min_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+        let Some((d, v)) = prey else { continue };
+        if d > 1.2 { mob_walk(world, z.5, z.0, v.2, v.4, 0.2); continue; }
+        if counter % 20 != 0 { continue; }
+        let (dead, turns, evs) = {
+            let mut g = world.lock();
+            let evs = ent_damage_locked(&mut g, v.0, if difficulty >= 3 { 5 } else { 3 }, 2, 0);
+            let dead = g.mobs.iter().any(|m| m.eid == v.0 && m.hp <= 0);
+            let mut rng = g.world_rng;
+            let turns = difficulty >= 3 || (difficulty == 2 && bridge::world::v25_rng_int(&mut rng, 2) == 0);
+            g.world_rng = rng;
+            (dead, turns, evs)
+        };
+        ent_apply_events(world, evs);
+        if dead && turns { spawn_mob_variant(world, 54, 1, v.2, v.3, v.4, v.5); }
+    }
+    for golem in mobs.iter().filter(|m| m.1 == 99) {
+        let foe = players.iter().filter(|p| p.4 == golem.5 && grudge.contains(&p.0))
+            .map(|p| (near((p.1, p.3), (golem.2, golem.4)), *p)).filter(|p| p.0 < 16.0)
+            .min_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+        let Some((d, p)) = foe else { continue };
+        if d > 2.0 { mob_walk(world, golem.5, golem.0, p.1, p.3, 0.45); continue; }
+        if counter % 20 != 0 { continue; }
+        let hit = {
+            let mut g = world.lock();
+            let tick = g.tick;
+            let mut rng = g.world_rng;
+            let raw = 7 + bridge::world::v25_rng_int(&mut rng, 15);
+            g.world_rng = rng;
+            let mut out = None;
+            for pl in g.players.iter_mut().filter(|pl| pl.eid == p.0) {
+                if survival::player_hurt(pl, raw as f32, survival::HURT_MELEE, false, tick) {
+                    out = Some((Arc::clone(&pl.tx), pl.health, pl.food));
+                }
+            }
+            out
+        };
+        if let Some((tx, health, food)) = hit {
+            let _ = send_packet(&tx, true, 0x06, &health_payload(health, food));
+            let _ = send_packet(&tx, true, 0x12, &velocity_payload(p.0, 0.0, 0.5, 0.0));
+        }
+    }
+}
+
+// Les villageois ouvrent la porte devant eux et la referment derriere.
+fn village_door_tick(world: &World, counter: u64) {
+    if counter % 2 != 0 { return; }
+    let (villagers, open, tick) = {
+        let g = world.lock();
+        let v: Vec<(f64, f64, f64, i32)> = g.mobs.iter().filter(|m| m.kind == 120 && m.hp > 0)
+            .map(|m| (m.x, m.y, m.z, m.dim)).collect();
+        (v, g.villager_doors.clone(), g.tick)
+    };
+    let beside = |v: &(f64, f64, f64, i32), x: i32, z: i32, reach: f64| {
+        (v.0 - x as f64 - 0.5).abs() < reach && (v.2 - z as f64 - 0.5).abs() < reach
+    };
+    for v in villagers.iter() {
+        let (bx, by, bz) = (block_coord(v.0), (v.1 + 0.01).floor() as i32, block_coord(v.2));
+        for (dx, dz) in [(1, 0), (-1, 0), (0, 1), (0, -1), (0, 0)] {
+            let (x, z) = (bx + dx, bz + dz);
+            if !beside(v, x, z, 1.2) { continue; }
+            let state = block_at_dim(world, v.3, x, by, z);
+            if !v19_is_wood_door(state >> 4) || state & 8 != 0 || state & 4 != 0 { continue; }
+            set_block_dim(world, v.3, x, by, z, state | 4);
+            broadcast_dim(world, v.3, -1, 0x29, &sound_payload("random.door_open", x as f64 + 0.5, by as f64, z as f64 + 0.5, 1.0, 63));
+            world.lock().villager_doors.push((v.3, x, by, z, tick + 40));
+        }
+    }
+    for d in open.iter() {
+        if tick < d.4 || villagers.iter().any(|v| v.3 == d.0 && beside(v, d.1, d.3, 1.3)) { continue; }
+        let state = block_at_dim(world, d.0, d.1, d.2, d.3);
+        if v19_is_wood_door(state >> 4) && state & 4 != 0 {
+            set_block_dim(world, d.0, d.1, d.2, d.3, state & !4);
+            broadcast_dim(world, d.0, -1, 0x29, &sound_payload("random.door_close", d.1 as f64 + 0.5, d.2 as f64, d.3 as f64 + 0.5, 1.0, 63));
+        }
+        world.lock().villager_doors.retain(|o| (o.0, o.1, o.2, o.3) != (d.0, d.1, d.2, d.3));
+    }
+}
+
 fn v19_village_tick(world: &World, counter: u64) {
     // Golem : tirage chaque tick (1/7000), le reste scanne a 200 ticks.
     let (villagers, golems, time, difficulty) = {
@@ -30387,6 +31372,9 @@ fn v19_village_tick(world: &World, counter: u64) {
     let pop = local.len() as i32;
     let adults: Vec<i32> = local.iter()
         .filter(|m| m.5 >= 0).map(|m| m.0).collect();
+    village_siege_tick(world, counter, time, difficulty, pop, (vx, vy, vz), vdim);
+    village_fight_tick(world, counter, difficulty);
+    village_door_tick(world, counter);
 
     if counter % 20 == 0 {
         for deid in v19_village_feed_from_drops(world, vdim).iter() {
@@ -30421,23 +31409,6 @@ fn v19_village_tick(world: &World, counter: u64) {
                     center.2 as f64 + 0.5, vdim);
             }
         }
-        let (rep_cur, siege_roll) = {
-            let g = world.lock();
-            (g.village_rep, (hash2i(counter as i32, center.0, 0x51E6) % 10) as i32)
-        };
-        let rs = bridge::entities::villager_rep_and_siege(
-            rep_cur, 0, pop, ndoors, time, siege_roll,
-        );
-        if difficulty >= 2 && rs.siege_triggered && counter % 1200 == 0 {
-            for i in 0..3i32 {
-                spawn_mob(world, 54,
-                    center.0 as f64 + 12.0 + i as f64,
-                    center.1 as f64, center.2 as f64 + 8.0, vdim);
-            }
-            broadcast(world, -1, 0x02,
-                &chat_payload("Siege zombie sur le village !"));
-        }
-        let _ = (rs.golem_hostile, rs.golem_cap);
     }
 
     // Golem vanilla : >=10 villageois, >=21 portes, cap pop/10,

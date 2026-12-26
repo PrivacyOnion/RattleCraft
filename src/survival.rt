@@ -399,7 +399,17 @@ pub fn projectile_tick(world: &World) {
                     && (b.invul > 0 || (b.kind == 64 && b.last_hp <= 150 && kind == 60)));
                 let target_kind = g.mobs.iter().filter(|m| m.eid == target).map(|m| m.kind).next().unwrap_or(0);
                 if kind == 61 && target_kind == 61 { dmg = 3.0; }
-                if kind == 60 && target_kind == 58 { continue; }
+                // Un enderman esquive les fleches en se teleportant.
+                if kind == 60 && target_kind == 58 {
+                    let to = crate::enderman_blink(&mut g, dim, target);
+                    drop(g);
+                    if let Some((nx, ny, nz)) = to {
+                        broadcast_dim(world, dim, -1, 0x18, &teleport_payload(target, nx, ny, nz, 0.0, 0.0));
+                        broadcast_dim(world, dim, -1, 0x29, &sound_payload("mob.endermen.portal", at.0, at.1, at.2, 1.0, 63));
+                    }
+                    gone.push((eid, dim));
+                    continue;
+                }
                 if !blocked && dmg > 0.0 {
                     let source = if kind == 60 && !owner_is_player { 1 } else if kind == 60 { 0 } else { 2 };
                     let whole = mob_whole_damage(&mut g, target, dmg);
@@ -621,6 +631,9 @@ pub fn effect_at(world: &World, dim: i32, effect: i32, at: (f64, f64, f64), data
 }
 
 fn pearl_land(world: &World, owner: i32, at: (f64, f64, f64), dim: i32) {
+    // 5 % des perles font naitre un endermite la ou l'on arrive.
+    let mite = { let g = world.lock(); (g.tick.wrapping_mul(0x9E37_79B9).wrapping_add(owner as u64) >> 7) % 20 == 0 };
+    if mite { let _ = crate::spawn_mob(world, 67, at.0, at.1, at.2, dim); }
     let tx = {
         let mut g = world.lock();
         let tick = g.tick;
@@ -674,6 +687,11 @@ pub fn splash(world: &World, at: (f64, f64, f64), dim: i32, damage: i16) {
     }
     for (eid, kind, dist) in mobs.iter() {
         let f = 1.0 - dist / 4.0;
+        if pm.effect_id == 18 {
+            let mut g = world.lock();
+            let until = g.tick + (f * pm.duration_ticks as f64 * 0.75) as u64;
+            g.weak_mobs.insert(*eid, until);
+        }
         if !instant { continue; }
         let undead = matches!(*kind, 51 | 54 | 57 | 64);
         let hurts = (pm.effect_id == 7) != undead;

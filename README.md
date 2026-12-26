@@ -11,7 +11,7 @@ No Java. No dependencies. One 3.5 MB binary.
 
 [![Minecraft 1.8.9](https://img.shields.io/badge/Minecraft-1.8.9-0E3B43?style=flat-square&labelColor=FFB81C)](#what-works)
 [![Protocol 47](https://img.shields.io/badge/protocol-47-0E3B43?style=flat-square&labelColor=FFB81C)](#what-works)
-[![Scoreboard](https://img.shields.io/badge/scoreboard-264%20%2F%20329-0E3B43?style=flat-square&labelColor=FFB81C)](FEATURES.md)
+[![Scoreboard](https://img.shields.io/badge/scoreboard-289%20%2F%20329-0E3B43?style=flat-square&labelColor=FFB81C)](FEATURES.md)
 [![Dependencies](https://img.shields.io/badge/dependencies-0-0E3B43?style=flat-square&labelColor=FFB81C)](#how-it-is-built)
 [![License](https://img.shields.io/badge/license-Apache--2.0-0E3B43?style=flat-square&labelColor=FFB81C)](LICENSE)
 [![Status](https://img.shields.io/badge/status-experimental-FF4F64?style=flat-square&labelColor=0E3B43)](#before-you-host-it)
@@ -34,7 +34,7 @@ The target is simple to state and hard to reach: **behave exactly like vanilla 1
 
 | Measure | Value |
 |:--|:--|
-| **Vanilla scoreboard** | 264 of 329 features proven by a live test, 58 still need a real proof |
+| **Vanilla scoreboard** | 289 of 329 features proven by a live test, 33 still need a real proof |
 | **Memory at boot** | about 2 MB |
 | **Status ping, median** | 0.024 ms on loopback |
 | **Login with 25 chunks** | 9.4 ms warm, 1.6 s cold |

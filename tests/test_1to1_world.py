@@ -371,6 +371,9 @@ def run_suite():
         c.pump(0.4)
         c.chat(f"/setblock {bx} {by} {bz} 0")
         c.pump(0.4)
+        # A villager may stand there, and vanilla refuses to build inside one.
+        c.chat("/kill @e[type=!Player]")
+        c.pump(0.6)
         # Ensure stone is in hotbar slot 0 (creative inventory action 0x10)
         slot_stone = struct.pack(">hBh", 1, 64, 0) + b"\x00"
         c.send(0x10, struct.pack(">h", 36) + slot_stone)

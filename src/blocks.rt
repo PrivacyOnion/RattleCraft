@@ -541,6 +541,11 @@ pub fn break_block(world: &World, dim: i32, x: i32, y: i32, z: i32, eid: i32,
     // Pour une moitie haute, c'est le bas qui decide du butin.
     let source = if (matches!(id, 64 | 71 | 193..=197) || id == 175) && state & 8 != 0 && other.is_some() { other_state } else { state };
     let mut lost: Vec<(i16, i16, i32)> = if harvest { drops(source, item, fortune, silk, &mut rng) } else { Vec::new() };
+    // Un bloc infeste libere son poisson d'argent et ne lache rien.
+    if id == 97 && survival && !silk {
+        lost.clear();
+        let _ = crate::spawn_mob(world, 60, x as f64 + 0.5, y as f64, z as f64 + 0.5, dim);
+    }
     let tag = dress(world, (x, y, z, dim), id, &mut lost);
     let worth = if harvest && !silk { xp(id, &mut rng) } else { 0 };
     spill_tile(world, dim, x, y, z, state);

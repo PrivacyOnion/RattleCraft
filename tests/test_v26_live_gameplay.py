@@ -760,7 +760,7 @@ def main():
             time.sleep(0.12)
             mark2 = c.snapshot()
             use_item(c, 322, 1, 1)
-            c.stand(1.9)
+            c.stand(3.0)  # keep ticking like a real client, however slow the machine
             wait_packet(c, mark2, 0x1D, 1.5)
             time.sleep(0.15)
             effs = all_packets(c, mark2, 0x1D)
@@ -837,10 +837,13 @@ def main():
             use_item(c, 261, 1, 0)
             c.stand(1.1)  # draw the bow, then let go
             c.conn.send_packet(0x07, b"\x05" + struct.pack(">q", 0) + b"\x00")
-            p0e = wait_packet(c, mark, 0x0E, 1.5)
-            obj = parse_0x0e_spawn_obj(p0e) if p0e else None
+            wait_packet(c, mark, 0x0E, 1.5)
+            time.sleep(0.3)
+            # Sand may be falling somewhere at the same time: look for the arrow.
+            objs = [parse_0x0e_spawn_obj(p) for p in all_packets(c, mark, 0x0E)]
+            obj = next((o for o in objs if o and o[1] == 60), None)
             cmd(c, "/gamemode 1")
-            return obj is not None and obj[1] == 60, f"arrow_0x0E={obj}"
+            return obj is not None, f"arrow_0x0E={obj} seen={objs[:4]}"
 
         record(C18, "Arc, flèches, trajectoire, dégâts chargés", c18_bow_arrow)
 

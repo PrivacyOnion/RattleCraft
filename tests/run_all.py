@@ -362,6 +362,24 @@ SUITES: Tuple[SuiteSpec, ...] = (
         notes="proofs for monsters and golems (excluded by --fast)",
     ),
     SuiteSpec(
+        name="test_proof_bosses.py",
+        file="test_proof_bosses.py",
+        kind="self_managed",
+        notes="proofs for the Ender Dragon, the Wither and the elder guardian (excluded by --fast)",
+    ),
+    SuiteSpec(
+        name="test_proof_villagers.py",
+        file="test_proof_villagers.py",
+        kind="self_managed",
+        notes="proofs for villagers, siege and curing; the cure takes minutes (excluded by --fast)",
+    ),
+    SuiteSpec(
+        name="test_proof_vehicles.py",
+        file="test_proof_vehicles.py",
+        kind="self_managed",
+        notes="proofs for boats, minecarts and ridden mobs (excluded by --fast)",
+    ),
+    SuiteSpec(
         name="test_v26_live_world.py",
         file="test_v26_live_world.py",
         kind="self_managed",
