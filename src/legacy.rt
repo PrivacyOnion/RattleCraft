@@ -47,6 +47,8 @@ pub fn block(state: u16) -> u16 {
 pub fn item(id: i16, damage: i16) -> (i16, i16) {
     if let Some(block) = crate::newer::item_block(id) {
         let state = crate::newer::old_state(block << 4);
+        // Une porte se tient en main sous son propre numero d'objet.
+        if matches!(state >> 4, 193..=197) { return (427 + (state >> 4) as i16 - 193, 0); }
         return ((state >> 4) as i16, (state & 15) as i16);
     }
     match id {

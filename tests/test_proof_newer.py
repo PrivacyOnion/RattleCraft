@@ -98,5 +98,81 @@ def old_player():
     return "a crimson stem makes four crimson planks; deepslate diamond ore gives a diamond"
 
 
+def hand(m, slot):
+    m.send(0x2F, struct.pack(">h", slot))
+    time.sleep(0.2)
+
+
+@proof("blocs 1.13+ : portes, portillons, trappes, barrières et murets")
+def openings():
+    with Arena(size=24) as w:
+        a = w.a
+        m = bob(w)
+        hand(m, 0)
+        held(m, 720)                              # crimson door
+        m.place(12, Y - 1, 10)
+        check(m.wait(lambda: (m.block(12, Y, 10), m.block(12, Y + 1, 10)) == (19175, 19167)),
+              f"door: {(m.block(12, Y, 10), m.block(12, Y + 1, 10))}")
+        check(a.wait_block((12, Y, 10), 197), f"1.8.9 sees {a.block(12, Y, 10)}")
+        hand(m, 8)                                # empty hand: a click opens
+        m.place(12, Y, 10, face=2)
+        check(m.wait(lambda: (m.block(12, Y, 10), m.block(12, Y + 1, 10)) == (19173, 19165)),
+              f"open door: {(m.block(12, Y, 10), m.block(12, Y + 1, 10))}")
+        hand(m, 0)
+        held(m, 760)                              # warped fence gate
+        m.place(12, Y - 1, 12)
+        check(m.wait(lambda: m.block(12, Y, 12) == 18923), f"gate: {m.block(12, Y, 12)}")
+        hand(m, 8)
+        m.place(12, Y, 12, face=2)
+        check(m.wait(lambda: m.block(12, Y, 12) == 18921), f"open gate: {m.block(12, Y, 12)}")
+        # a redstone block beside a cherry trapdoor opens it
+        hand(m, 0)
+        held(m, 736)
+        m.place(8, Y - 1, 12)
+        check(m.wait(lambda: m.block(8, Y, 12) in (6296, 6312, 6328, 6344)), f"trapdoor: {m.block(8, Y, 12)}")
+        closed = m.block(8, Y, 12)
+        a.setblock(7, Y, 12, 152)
+        check(m.wait(lambda: m.block(8, Y, 12) == closed - 4), f"powered trapdoor: {m.block(8, Y, 12)}")
+        # fences and walls link to their neighbours
+        held(m, 316)                              # cherry fence
+        m.place(6, Y - 1, 10)
+        m.place(7, Y - 1, 10)
+        check(m.wait(lambda: (m.block(6, Y, 10), m.block(7, Y, 10)) == (11709, 11724)),
+              f"fences: {(m.block(6, Y, 10), m.block(7, Y, 10))}")
+        held(m, 417)                              # deepslate brick wall
+        m.place(6, Y - 1, 14)
+        check(m.wait(lambda: m.block(6, Y, 14) == 26230), f"wall: {m.block(6, Y, 14)}")
+        a.setblock(7, Y, 14, 1)
+        check(m.wait(lambda: m.block(6, Y, 14) == 26338), f"wall by stone: {m.block(6, Y, 14)}")
+        m.close()
+    return "crimson door, warped gate, cherry trapdoor and fence, deepslate wall behave as such"
+
+
+@proof("portes et portillons : un joueur 1.8.9 les tient, les pose et les ouvre")
+def old_doors():
+    with Arena(size=24) as w:
+        a = w.a
+        a.cmd("/gamemode 0 Anna", 0.3)
+        a.tp(8.5, Y, 8.5)
+        a.cmd("/give Anna cherry_door 1", 0.3)
+        # held as the look-alike item, a birch door
+        check(a.wait_until(lambda c: slot_of(c, 428, 0) is not None, 8), f"{[s[:3] for s in a.inv if s[0] >= 0]}")
+        i = slot_of(a, 428, 0)
+        stack = a.inv[i]
+        a.cmd("/gamemode 1 Anna", 0.3)
+        a.put(i, None)
+        a.put(36, stack)
+        a.hold(0)
+        a.use_on((8, Y - 1, 10), face=1)
+        check(a.wait_block((8, Y, 10), 194) and a.wait_block((8, Y + 1, 10), 194),
+              f"door: {a.block(8, Y, 10)} {a.block(8, Y + 1, 10)}")
+        # the oak fence gate of 1.8 opens by hand too
+        a.setblock(9, Y, 11, 107)
+        a.hold(1)
+        a.use_on((9, Y, 11), face=2)
+        check(a.wait_block((9, Y, 11), 107, meta=4), f"oak gate: {a.block(9, Y, 11)}")
+    return "a cherry door placed by 1.8.9 is a door on the server; fence gates open"
+
+
 if __name__ == "__main__":
     main()

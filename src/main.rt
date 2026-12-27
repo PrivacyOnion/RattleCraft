@@ -19881,7 +19881,7 @@ fn mech_piston_breaks(id: u16) -> bool { // destroyed (dropped) when pushed into
 // comparateur alimente le fil de sortie a travers l'appareil
 // (delai/soustraction court-circuites, vu au test faux client v13).
 fn mech_conducts_strong(id: u16) -> bool {
-    match id {
+    match newer::like(id) {
         0 | 8 | 9 | 10 | 11 | 50 | 51 | 55 | 59 | 64 | 65 | 66 | 69 | 70
         | 71 | 72 | 75 | 76 | 77 | 78 | 83 | 90 | 93 | 94 | 96 | 106
         | 131 | 143 | 147 | 148 | 149 | 150 | 151 | 157 | 167 | 171
@@ -20059,7 +20059,7 @@ impl MechSim {
         for y in 0..self.h { for z in 0..self.d { for x in 0..self.w {
             let bid = self.mech_id(x, y, z);
             if bid == MECH_LAMP_OFF || bid == MECH_LAMP_ON { actions.push((1, x, y, z)); }
-            if bid == MECH_DOOR_WOOD || bid == MECH_DOOR_IRON || bid == MECH_TRAPDOOR || bid == MECH_IRON_TRAPDOOR {
+            if v19_is_door(bid) || newer::like(bid) == MECH_TRAPDOOR || bid == MECH_IRON_TRAPDOOR || newer::is_gate(bid) {
                 actions.push((2, x, y, z));
             }
             if bid == MECH_PISTON || bid == MECH_PISTON_STICKY { actions.push((3, x, y, z)); }
@@ -20141,7 +20141,7 @@ impl MechSim {
                 }
             } else if kind == 2 {
                 let on = self.mech_powered_at(x, y, z) > 0
-                    || ((id == MECH_DOOR_WOOD || id == MECH_DOOR_IRON) && self.mech_powered_at(x, y + 1, z) > 0);
+                    || (v19_is_door(id) && self.mech_powered_at(x, y + 1, z) > 0);
                 let meta = self.mech_meta(x, y, z);
                 if on != (meta & 4 != 0) {
                     self.mech_set_raw(x, y, z, (id << 4) | ((meta ^ 4) as u16));
@@ -23936,7 +23936,7 @@ fn v23_replaceable(id: u16) -> bool {
         | 51 | 78 | 106 | 175)
 }
 fn v23_solid(id: u16) -> bool {
-    !matches!(id, 0 | 6 | 8 | 9 | 10 | 11 | 27 | 28 | 30 | 31 | 32
+    !matches!(newer::like(id), 0 | 6 | 8 | 9 | 10 | 11 | 27 | 28 | 30 | 31 | 32
         | 37 | 38 | 39 | 40 | 50 | 51 | 55 | 59 | 63 | 65 | 66 | 68
         | 69 | 70 | 72 | 75 | 76 | 77 | 78 | 83 | 90 | 92 | 93 | 94
         | 96 | 104 | 105 | 106 | 115 | 119 | 127 | 131 | 132 | 141
@@ -23962,6 +23962,9 @@ fn v23_is_fuel(item: i16) -> bool {
     matches!(item, 263 | 173 | 5 | 17 | 162 | 280 | 327 | 369
         | 58 | 54 | 47 | 85 | 107 | 183 | 184 | 185 | 186 | 187)
         || (item >= 268 && item <= 271)
+        // Les bois recents brulent, sauf ceux du Nether.
+        || newer::item_block(item).and_then(newer::get)
+            .is_some_and(|b| b.material == b'w' && !b.name.contains("crimson") && !b.name.contains("warped"))
 }
 fn v23_can_place(open_kind: i32, idx: usize, container_len: usize,
                  item: i16, meta: i16) -> bool {
@@ -26731,7 +26734,7 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                             out
                         };
                         let _ = send_packet(&tx, true, 0x06, &health_payload(h, f));
-                    } else if v19_is_door(target_id) || use_id == 96 {
+                    } else if v19_is_door(target_id) || newer::like(use_id) == 96 || newer::is_gate(use_id) {
                         v19_toggle_door(&world, pdim, x, y, z, true);
                     } else if face <= 5 && item == 381 && target_id == 120 && target_state & 4 == 0 {
                         set_block_dim(&world, pdim, x, y, z, target_state | 4);
@@ -32017,6 +32020,7 @@ fn v19_effective_light_at(world: &World, dim: i32, x: i32, y: i32, z: i32,
 
 // ---------- 3. Portes : identification / meta ----------
 fn v19_is_wood_door(id: u16) -> bool {
+    let id = newer::like(id);
     id == 64 || (id >= 193 && id <= 197)
 }
 fn v19_is_door(id: u16) -> bool {
@@ -32087,7 +32091,7 @@ fn v19_toggle_door(world: &World, dim: i32, x: i32, y: i32, z: i32,
                    by_hand: bool) -> bool {
     let st = block_at_dim(world, dim, x, y, z);
     let id = st >> 4;
-    if id == 96 && by_hand {
+    if (newer::like(id) == 96 || newer::is_gate(id)) && by_hand {
         set_block_dim(world, dim, x, y, z, st ^ 4);
         let snd = if st & 4 == 0 { "random.door_open" } else { "random.door_close" };
         broadcast_dim(world, dim, -1, 0x29,

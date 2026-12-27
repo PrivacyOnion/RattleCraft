@@ -12,6 +12,7 @@ One block per line, fields separated by spaces:
     <id> <name> <kind> <hardness> <resistance> <material> <level> <sound>
     <light> <1.8 state shown to 1.8.9> <drop id:meta:min:max or ->
     <1.21.1 item id> <meta=1.21.1 state,...>
+    [fences and walls: the 16 linked states]
 """
 import bisect
 import json
@@ -62,6 +63,10 @@ GLASS = ("_grate", "tinted_glass", "cherry_leaves", "mangrove_leaves", "azalea_l
 def kind_of(block):
     name = block["name"]
     props = [p["name"] for p in block["states"]]
+    for suffix, kind in (("_fence_gate", "gate"), ("_fence", "fence"), ("_wall", "wall"),
+                         ("_trapdoor", "trapdoor"), ("_door", "door")):
+        if name.endswith(suffix):
+            return kind
     if name.endswith("_stairs"):
         return "stairs"
     if name.endswith("_slab"):
@@ -115,8 +120,44 @@ def states(block, kind):
                 for meta, name in ((0, "bottom"), (8, "top"), (1, "double"))]
     if kind == "pillar":
         return [(meta, state_of(block, {"axis": axis})) for meta, axis in ((0, "y"), (4, "x"), (8, "z"))]
+    sides = ["north", "south", "west", "east"]
+    if kind == "gate":
+        # 1.8 gate meta: facing south, west, north, east; bit 4 open.
+        return [(meta, state_of(block, {"facing": ["south", "west", "north", "east"][meta & 3],
+                                        "open": "true" if meta & 4 else "false",
+                                        "in_wall": "false", "powered": "false"}))
+                for meta in range(8)]
+    if kind == "trapdoor":
+        return [(meta, state_of(block, {"facing": sides[meta & 3], "half": "top" if meta & 8 else "bottom",
+                                        "open": "true" if meta & 4 else "false",
+                                        "powered": "false", "waterlogged": "false"}))
+                for meta in range(16)]
+    if kind == "door":
+        # Lower half: facing east, south, west, north, bit 4 open. Upper (8):
+        # bit 1 hinge, bit 2 powered. The server joins both halves.
+        low = [(meta, state_of(block, {"facing": ["east", "south", "west", "north"][meta & 3], "half": "lower",
+                                       "open": "true" if meta & 4 else "false", "hinge": "right",
+                                       "powered": "false"}))
+               for meta in range(8)]
+        return low + [(meta, state_of(block, {"half": "upper", "facing": "east", "open": "false",
+                                              "hinge": "right" if meta & 1 else "left",
+                                              "powered": "true" if meta & 2 else "false"}))
+                      for meta in range(8, 12)]
+    if kind in ("fence", "wall"):
+        return [(0, joined(block, kind, 0))]
     wanted = {"waterlogged": "false", "persistent": "true"}
     return [(0, state_of(block, {k: v for k, v in wanted.items() if k in [p["name"] for p in block["states"]]}))]
+
+
+def joined(block, kind, mask):
+    """A fence or wall linked on these sides: 1 north, 2 south, 4 west, 8 east."""
+    wanted = {"waterlogged": "false"}
+    for bit, side in enumerate(("north", "south", "west", "east")):
+        linked = bool(mask >> bit & 1)
+        wanted[side] = ("low" if linked else "none") if kind == "wall" else ("true" if linked else "false")
+    if kind == "wall":
+        wanted["up"] = "false" if mask in (3, 12) else "true"
+    return state_of(block, wanted)
 
 
 # ------------------------------------------------------------ tools and sound
@@ -170,9 +211,20 @@ def looks_like(name, kind):
             "crimson": (164, 5, 162, 1), "warped": (134, 1, 17, 1), "oak": (53, 0, 17, 0),
             "spruce": (134, 1, 17, 1), "birch": (135, 2, 17, 2), "jungle": (136, 3, 17, 3),
             "acacia": (163, 4, 162, 0), "dark_oak": (164, 5, 162, 1)}
-    bare = name.replace("stripped_", "")
+    bare = name.replace("stripped_", "").replace("waxed_", "")
     family = next((wood[w] for w in sorted(wood, key=len, reverse=True) if bare.startswith(w + "_")), None)
     woody = family and not any(x in name for x in ("nylium", "wart", "leaves"))
+    if kind in ("fence", "gate", "door", "trapdoor"):
+        shade = family[1] if family else 4          # copper looks like acacia
+        if kind == "fence":
+            return old([188, 188, 189, 190, 192, 191][shade] if family else 192)
+        if kind == "gate":
+            return old([183, 183, 184, 185, 187, 186][shade] if family else 187)
+        if kind == "door":
+            return old([193, 193, 194, 195, 196, 197][shade] if family else 196)
+        return old(96)
+    if kind == "wall":
+        return old(139, 1 if "mossy" in name else 0)
     if kind == "stairs":
         if woody:
             return old(family[0])
@@ -265,6 +317,8 @@ def main():
             number, name, kind, hardness, block["resistance"], material, level, sound(name),
             block["emitLight"], looks_like(name, kind), drop_of(name), ITEM_IDS[name],
             ",".join(f"{meta}={state}" for meta, state in states(block, kind))))
+        if kind in ("fence", "wall"):
+            lines[number] += " " + ",".join(str(joined(block, kind, mask)) for mask in range(16))
     gone = [name for name, number in ids.items() if number not in lines]
     assert not gone, f"these ids would be lost: {gone}"
     table.write_text("".join(lines[n] + "\n" for n in sorted(lines)))

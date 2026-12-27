@@ -10,6 +10,11 @@ pub const PILLAR: u8 = 1;
 pub const STAIRS: u8 = 2;
 pub const SLAB: u8 = 3;
 pub const GLASS: u8 = 4;
+pub const FENCE: u8 = 5;
+pub const GATE: u8 = 6;
+pub const WALL: u8 = 7;
+pub const DOOR: u8 = 8;
+pub const TRAPDOOR: u8 = 9;
 
 #[derive(Drop)]
 pub struct Block {
@@ -25,6 +30,7 @@ pub struct Block {
     pub drop: Option<(i16, i16, i32, i32)>, // objet, meta, au moins, au plus
     pub modern_item: u32,
     pub states: Vec<(u8, u32)>,          // meta -> etat 1.21.1
+    pub joined: Vec<u32>,                // barriere ou muret : etat selon les cotes relies
 }
 
 static TABLE: OnceLock<Vec<Block>> = OnceLock::new();
@@ -36,7 +42,10 @@ pub fn table() -> &'static Vec<Block> {
             let f: Vec<&'static str> = line.split(' ').collect();
             let word = |i: usize| f.get(i).copied().unwrap_or("");
             if f.len() < 13 { continue; }
-            let kind = match word(2) { "pillar" => PILLAR, "stairs" => STAIRS, "slab" => SLAB, "glass" => GLASS, _ => CUBE };
+            let kind = match word(2) {
+                "pillar" => PILLAR, "stairs" => STAIRS, "slab" => SLAB, "glass" => GLASS, "fence" => FENCE,
+                "gate" => GATE, "wall" => WALL, "door" => DOOR, "trapdoor" => TRAPDOOR, _ => CUBE,
+            };
             let drop = {
                 let mut p = word(10).split(':').map(|v| v.parse::<i32>().unwrap_or(0));
                 match (p.next(), p.next(), p.next(), p.next()) {
@@ -60,6 +69,7 @@ pub fn table() -> &'static Vec<Block> {
                 drop,
                 modern_item: word(11).parse::<u32>().unwrap_or(1),
                 states,
+                joined: word(13).split(',').filter_map(|s| s.parse::<u32>().ok()).collect(),
             });
         }
         all
@@ -86,11 +96,28 @@ pub fn kind(id: u16) -> Option<u8> { get(id).map(|b| b.kind) }
 pub fn is_stairs(id: u16) -> bool { kind(id) == Some(STAIRS) }
 pub fn is_slab(id: u16) -> bool { kind(id) == Some(SLAB) }
 
+/// Le bloc d'origine qui se comporte comme celui-ci (porte, trappe,
+/// barriere, portillon, muret, escalier, dalle), sinon lui-meme.
+pub fn like(id: u16) -> u16 {
+    match get(id) {
+        Some(b) => match b.kind {
+            STAIRS => if b.material == b'w' { 53 } else { 67 },
+            SLAB => if b.material == b'w' { 126 } else { 44 },
+            FENCE => 188, GATE => 183, WALL => 139, DOOR => 193, TRAPDOOR => 96,
+            _ => id,
+        },
+        None => id,
+    }
+}
+pub fn is_gate(id: u16) -> bool { id == 107 || matches!(like(id), 183..=187) }
+/// Un cube entier : on s'y accroche, les barrieres s'y relient.
+pub fn is_full(id: u16) -> bool { matches!(kind(id), Some(CUBE | PILLAR | GLASS)) }
+
 /// Lumiere arretee par le bloc.
 pub fn opacity(id: u16) -> u8 {
     match get(id) {
-        Some(b) if b.kind == STAIRS || b.kind == SLAB => 0,
-        Some(b) if b.kind == GLASS && b.name != "tinted_glass" => 0,
+        Some(b) if b.name == "tinted_glass" => 15,
+        Some(b) if b.kind != CUBE && b.kind != PILLAR => 0,
         _ => 15,
     }
 }
@@ -102,6 +129,7 @@ pub fn old_state(state: u16) -> u16 {
     let b = match get(id) { Some(b) => b, None => return 16 };
     match b.kind {
         STAIRS => b.old | (meta & 7),
+        GATE | DOOR | TRAPDOOR => b.old | meta,
         SLAB => {
             // Une dalle double 1.8 est un autre bloc.
             if meta == 1 {

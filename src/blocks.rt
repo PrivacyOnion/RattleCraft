@@ -312,7 +312,7 @@ pub fn full_cube(id: u16) -> bool {
         | 63..=72 | 75..=78 | 81 | 83 | 85 | 88 | 90 | 92..=94 | 96 | 101 | 102 | 104..=109 | 111 | 113..=120 | 122 | 126..=128
         | 130..=132 | 134..=136 | 139..=151 | 154 | 156 | 157 | 160 | 161 | 163 | 164 | 167 | 171 | 175..=178 | 180 | 182..=197
         | 198..=200 | 203 | 205 | 207..=209 | 217 | 219..=234)
-        && !matches!(crate::newer::kind(id), Some(crate::newer::STAIRS | crate::newer::SLAB))
+        && !(id >= crate::newer::FIRST && !crate::newer::is_full(id))
 }
 // Dessus solide : bloc plein, dalle haute, escalier a l'envers, entonnoir.
 pub fn top_support(state: u16) -> bool {
@@ -340,9 +340,10 @@ pub fn can_stay(world: &World, dim: i32, x: i32, y: i32, z: i32, state: u16) -> 
     let top = top_support(below);
     let wall = |dx: i32, dz: i32| -> bool { side_support(at(dx, 0, dz)) };
     let by_face = |f: u16| -> bool { match f { 2 => wall(0, 1), 3 => wall(0, -1), 4 => wall(1, 0), 5 => wall(-1, 0), _ => true } };
-    match id {
+    let under_like = crate::newer::like(under);
+    match crate::newer::like(id) {
         50 | 75 | 76 => match meta { 1 => wall(-1, 0), 2 => wall(1, 0), 3 => wall(0, -1), 4 => wall(0, 1),
-                                     _ => top || under == 85 || under == 113 || under == 139 || (188..=192).contains(&under) },
+                                     _ => top || under == 85 || under == 113 || under_like == 139 || (188..=192).contains(&under_like) },
         77 | 143 => match meta & 7 { 1 => wall(-1, 0), 2 => wall(1, 0), 3 => wall(0, -1), 4 => wall(0, 1),
                                      5 => top, _ => side_support(at(0, 1, 0)) },
         69 => match meta & 7 { 1 => wall(-1, 0), 2 => wall(1, 0), 3 => wall(0, -1), 4 => wall(0, 1),
@@ -392,7 +393,7 @@ pub fn settle(world: &World, dim: i32, x: i32, y: i32, z: i32) {
         if state == 0 || can_stay(world, dim, nx, ny, nz, state) { continue; }
         let id = state >> 4;
         // La moitie haute d'une porte ou d'une plante ne laisse rien : le bas le fait.
-        let quiet = (matches!(id, 64 | 71 | 193..=197) || id == 175) && state & 8 != 0;
+        let quiet = (matches!(crate::newer::like(id), 64 | 71 | 193..=197) || id == 175) && state & 8 != 0;
         let survival = gamerule_bool(world, "doTileDrops", true);
         let mut rng = hash2i(nx, nz, (ny as u64) ^ { let g = world.lock(); g.tick });
         let mut lost = drops(state, -1, 0, false, &mut rng);
@@ -480,7 +481,7 @@ pub fn placed_state(item: i16, meta: i16, face: u8, cursor_y: f32, at: (i32, i32
     let dmg = (meta & 15) as u16;
     let upper = face == 0 || (face != 1 && cursor_y > 0.5);
     let toward = match q { 0 => 2u16, 1 => 5, 2 => 3, _ => 4 };
-    let m: u16 = match id {
+    let m: u16 = match crate::newer::like(id) {
         53 | 67 | 108 | 109 | 114 | 128 | 134 | 135 | 136 | 156 | 163 | 164 | 180 | 203 =>
             (match q { 0 => 2u16, 1 => 1, 2 => 3, _ => 0 }) | if upper { 4 } else { 0 },
         44 | 126 | 182 => (dmg & 7) | if upper { 8 } else { 0 },
@@ -577,7 +578,7 @@ pub fn mining_ticks(world: &World, eid: i32, item: i16, id: u16, efficiency: i32
 // L'autre moitie d'une porte, d'un lit ou d'une grande plante.
 fn other_half(world: &World, dim: i32, x: i32, y: i32, z: i32, state: u16) -> Option<(i32, i32, i32)> {
     let id = state >> 4;
-    let pos = if matches!(id, 64 | 71 | 193..=197) || id == 175 {
+    let pos = if matches!(crate::newer::like(id), 64 | 71 | 193..=197) || id == 175 {
         (x, if state & 8 != 0 { y - 1 } else { y + 1 }, z)
     } else if id == 26 {
         let (dx, dz) = step(state & 3);
@@ -597,7 +598,7 @@ pub fn break_block(world: &World, dim: i32, x: i32, y: i32, z: i32, eid: i32,
     let mut rng = hash2i(x, z, (y as u64) ^ { let g = world.lock(); g.tick.wrapping_mul(31) } ^ (eid as u64) << 32);
     let harvest = survival && can_harvest(item, id) && gamerule_bool(world, "doTileDrops", true);
     // Pour une moitie haute, c'est le bas qui decide du butin.
-    let source = if (matches!(id, 64 | 71 | 193..=197) || id == 175) && state & 8 != 0 && other.is_some() { other_state } else { state };
+    let source = if (matches!(crate::newer::like(id), 64 | 71 | 193..=197) || id == 175) && state & 8 != 0 && other.is_some() { other_state } else { state };
     let mut lost: Vec<(i16, i16, i32)> = if harvest { drops(source, item, fortune, silk, &mut rng) } else { Vec::new() };
     // Un bloc infeste libere son poisson d'argent et ne lache rien.
     if id == 97 && survival && !silk {
@@ -646,8 +647,8 @@ fn replaceable(state: u16) -> bool {
 fn occupied(world: &World, dim: i32, at: (i32, i32, i32), state: u16) -> bool {
     let id = state >> 4;
     if !v23_solid(id) || matches!(id, 26 | 55 | 92 | 132 | 144 | 171 | 63 | 68 | 176 | 177) { return false; }
-    let height = if matches!(id, 44 | 126 | 182 | 205) && state & 8 == 0 { 0.5 } else { 1.0 };
-    let low = if matches!(id, 44 | 126 | 182 | 205) && state & 8 != 0 { 0.5 } else { 0.0 };
+    let height = if matches!(crate::newer::like(id), 44 | 126 | 182 | 205) && state & 8 == 0 { 0.5 } else { 1.0 };
+    let low = if matches!(crate::newer::like(id), 44 | 126 | 182 | 205) && state & 8 != 0 { 0.5 } else { 0.0 };
     let (bx, by, bz) = (at.0 as f64, at.1 as f64, at.2 as f64);
     let hit = |x: f64, y: f64, z: f64, half: f64, tall: f64| -> bool {
         x + half > bx && x - half < bx + 1.0 && z + half > bz && z - half < bz + 1.0
@@ -706,10 +707,10 @@ pub fn place(world: &World, dim: i32, clicked: (i32, i32, i32), face: u8, cursor
     if matches!(id, 18 | 161) { state |= 4; }
     if matches!(id, 66 | 27 | 28 | 157) { state = (id << 4) | rail_place_meta(world, dim, at.0, at.1, at.2, item, yaw); }
     // Une canne ou une torche posee sans appui est refusee.
-    if !(matches!(id, 64 | 71 | 193..=197 | 175)) && !can_stay(world, dim, at.0, at.1, at.2, state) { return None; }
+    if !(matches!(crate::newer::like(id), 64 | 71 | 193..=197 | 175)) && !can_stay(world, dim, at.0, at.1, at.2, state) { return None; }
     if occupied(world, dim, at, state) { return None; }
     let above = (at.0, at.1 + 1, at.2);
-    if matches!(id, 64 | 71 | 193..=197) {
+    if matches!(crate::newer::like(id), 64 | 71 | 193..=197) {
         if at.1 >= 255 || !top_support(block_at_dim(world, dim, at.0, at.1 - 1, at.2))
             || !replaceable(block_at_dim(world, dim, above.0, above.1, above.2)) || occupied(world, dim, above, state) { return None; }
         // Porte double : la seconde s'ouvre en miroir.

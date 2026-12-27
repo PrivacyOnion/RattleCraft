@@ -93,6 +93,13 @@ fn tables() -> &'static Tables {
             let item = (id as i32 + crate::newer::ITEM_OFFSET as i32, 0);
             t.items.insert(item, b.modern_item);
             t.items_back.insert(b.modern_item, (item.0 as i16, 0));
+            // Barrieres et murets : une famille de liaison, un groupe par bloc.
+            let family = if b.kind == crate::newer::WALL { 4u8 } else { 1u8 };
+            let group = 100000 + id as u32;
+            for (mask, state) in b.joined.iter().enumerate() {
+                t.joins.insert(*state, (group, family));
+                t.joined.insert((group, mask as u8), *state);
+            }
         }
         t
     })
@@ -742,7 +749,8 @@ fn put(chunks: &mut Columns, x: i32, y: i32, z: i32, old: u16) {
 }
 
 fn joins_with(family: u8, old: u16) -> bool {
-    let id = old >> 4;
+    let id = crate::newer::like(old >> 4);
+    if crate::newer::is_full(id) { return true; }
     let other = match id {
         85 | 188 | 189 | 190 | 191 | 192 => 1,
         113 => 2,
@@ -758,7 +766,7 @@ fn joins_with(family: u8, old: u16) -> bool {
         | 174 | 179 | 181)
 }
 
-fn is_door(id: u16) -> bool { matches!(id, 64 | 71 | 193 | 194 | 195 | 196 | 197) }
+fn is_door(id: u16) -> bool { matches!(crate::newer::like(id), 64 | 71 | 193..=197) }
 
 // Sens d'un coffre (meta 1.8) en (avant, droite) pour les coffres doubles.
 fn chest_sides(meta: u16) -> (u32, (i32, i32)) {
@@ -776,7 +784,7 @@ fn wired(id: u16) -> bool {
 }
 
 fn is_stairs(id: u16) -> bool {
-    matches!(id, 53 | 67 | 108 | 109 | 114 | 128 | 134 | 135 | 136 | 156 | 163 | 164 | 180 | 203)
+    crate::newer::is_stairs(id) || matches!(id, 53 | 67 | 108 | 109 | 114 | 128 | 134 | 135 | 136 | 156 | 163 | 164 | 180 | 203)
 }
 
 // Forme d'un escalier comme vanilla : 0 droit, 1/2 angle rentrant gauche/droite,
@@ -874,7 +882,7 @@ fn shaped(chunks: &Columns, x: i32, y: i32, z: i32, old: u16) -> Option<u32> {
 
 // Les blocs dont `shaped` a quelque chose a dire.
 fn depends(id: u16) -> bool {
-    matches!(id, 2 | 54 | 55 | 85 | 101 | 102 | 113 | 139 | 146 | 160 | 175 | 188 | 189 | 190 | 191 | 192) || is_door(id) || is_stairs(id)
+    matches!(crate::newer::like(id), 2 | 54 | 55 | 85 | 101 | 102 | 113 | 139 | 146 | 160 | 175 | 188 | 189 | 190 | 191 | 192) || is_door(id) || is_stairs(id)
 }
 
 fn state_at(chunks: &Columns, x: i32, y: i32, z: i32, old: u16) -> u32 {
