@@ -1146,7 +1146,7 @@ pub fn throw_item(world: &World, eid: i32, item: i16, meta: i16, at: (f64, f64, 
 }
 
 pub fn attack_wear(item: i16) -> i32 {
-    match item { 268 | 272 | 267 | 283 | 276 => 1, 256..=258 | 269..=271 | 273..=275 | 277..=279 | 284..=286 => 2, _ => 0 }
+    match crate::newer::like_item(item) { 268 | 272 | 267 | 283 | 276 => 1, 256..=258 | 269..=271 | 273..=275 | 277..=279 | 284..=286 => 2, _ => 0 }
 }
 
 // EntityPlayer.attackTargetEntityWithCurrentItem : coup critique permis ?

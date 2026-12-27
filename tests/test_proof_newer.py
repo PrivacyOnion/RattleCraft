@@ -8,7 +8,7 @@ import struct
 import time
 
 import prooflib
-from test_proof_modern import Modern, show
+from test_proof_modern import Modern, show, varint
 from test_proof_craft import craft_here
 prooflib.PROOFS.clear()  # that module's proofs are run by its own suite
 from prooflib import *
@@ -172,6 +172,96 @@ def old_doors():
         a.use_on((9, Y, 11), face=2)
         check(a.wait_block((9, Y, 11), 107, meta=4), f"oak gate: {a.block(9, Y, 11)}")
     return "a cherry door placed by 1.8.9 is a door on the server; fence gates open"
+
+
+def real_item(stack):
+    """The item behind a look-alike, from the tag the server gave it."""
+    at = stack[3].find(b"RCid")
+    return struct.unpack(">h", stack[3][at + 4:at + 6])[0] if at >= 0 else stack[0]
+
+
+def holding(a, real):
+    return next((i for i, s in enumerate(a.inv) if s[0] >= 0 and real_item(s) == real), None)
+
+
+# 1.8.9 ids of the new items (src/newer_items.txt)
+RAW_IRON, NETHERITE_INGOT, NETHERITE_SCRAP = 1518, 1522, 1523
+DEEPSLATE_IRON_ORE = 261
+
+
+@proof("objets 1.13+ : le fer brut cuit, la netherite se fabrique, avec un client 1.8.9")
+def metals():
+    with Arena(size=24) as w:
+        a = w.a
+        a.cmd("/gamemode 0 Anna", 0.3)
+        a.tp(8.5, Y, 8.5)
+        # deepslate iron ore gives raw iron to a stone pickaxe
+        a.setblock(8, Y, 10, DEEPSLATE_IRON_ORE)
+        a.cmd("/gamemode 1 Anna", 0.3)
+        a.give(36, 274)
+        a.cmd("/gamemode 0 Anna", 0.3)
+        a.hold(0)
+        a.mine((8, Y, 10), 3.0)
+        a.wait_block((8, Y, 10), 0)
+        a.walk(8.5, 10.5)
+        check(a.wait_until(lambda c: holding(c, RAW_IRON) is not None, 8),
+              f"no raw iron: {[s[:3] for s in a.inv if s[0] >= 0]}")
+        raw = a.inv[holding(a, RAW_IRON)]
+        check(raw[0] == 265 and b"Raw Iron" in raw[3], f"seen as {raw}")
+        # a furnace turns it into a real iron ingot
+        a.cmd("/clear Anna", 0.3)
+        a.setblock(8, Y, 11, 61)
+        a.cmd("/give Anna raw_iron 1", 0.3)
+        a.cmd("/give Anna coal 1", 0.3)
+        check(a.wait_until(lambda c: holding(c, RAW_IRON) is not None and c.count(263) == 1, 8), "not given")
+        # the furnace window has 3 slots of its own, then the inventory from slot 9
+        raw_at, coal_at = holding(a, RAW_IRON) - 6, next(i for i, s in enumerate(a.inv) if s[0] == 263) - 6
+        a.open((8, Y, 11), "furnace")
+        for source, target in ((raw_at, 0), (coal_at, 1)):
+            a.click(source)
+            a.click(target)
+        a.settle()
+        check(a.wait_until(lambda c: c.win[2][2][0] == 265 and b"RCid" not in c.win[2][2][3], 15),
+              f"furnace holds {[s[:3] for s in a.win[2][:3]]}")
+        a.close_window()
+        # four netherite scraps and four gold ingots make a netherite ingot
+        a.cmd("/clear Anna", 0.3)
+        a.cmd("/give Anna netherite_scrap 4", 0.3)
+        check(a.wait_until(lambda c: holding(c, NETHERITE_SCRAP) is not None, 8), "no scrap")
+        scrap = a.inv[holding(a, NETHERITE_SCRAP)]
+        a.cmd("/clear Anna", 0.3)
+        a.cmd("/gamemode 1 Anna", 0.3)
+        a.setblock(8, Y, 12, 58)
+        a.open((8, Y, 12), "crafting_table")
+        s, g = (scrap[0], scrap[2], scrap[3]), (266, 0)
+        got, _ = craft_here(a, [s, s, s, s, g, g, g, g, None])
+        check(real_item(got) == NETHERITE_INGOT, f"expected a netherite ingot, got {got}")
+        a.close_window()
+    return "raw iron from deepslate ore, smelted; a netherite ingot crafted"
+
+
+@proof("objets 1.13+ : l'épée en netherite d'un joueur 1.21.1 frappe à 8")
+def netherite_sword():
+    with Arena(size=16, difficulty="normal") as w:
+        a = w.a
+        m = bob(w)
+        a.tp(10.5, Y, 10.5)
+        held(m, 843)
+        m.send(0x2F, struct.pack(">h", 0))
+        for name in ("Anna", "Bob"):
+            a.cmd(f"/gamemode 0 {name}", 0.3)
+        a.cmd("/gamerule naturalRegeneration false", 0.2)
+        a.cmd("/effect Anna instant_health 1 9", 0.3)
+        check(a.wait_until(lambda c: c.health == 20.0), "not healed")
+        check(m.wait(lambda: a.eid in m.ents) if hasattr(m, "ents") else True, "Anna unseen")
+        time.sleep(1.2)                                   # the swing recharges
+        m.send(0x16, varint(a.eid) + varint(1) + b"\0")
+        m.send(0x36, varint(0))
+        check(a.wait_until(lambda c: c.health < 20.0, 3), "no damage")
+        time.sleep(0.3)
+        check(abs(a.health - 12.0) < 0.06, f"Anna has {a.health}, expected 12")
+        m.close()
+    return "a full swing of a netherite sword takes 8 from an unarmoured player"
 
 
 if __name__ == "__main__":

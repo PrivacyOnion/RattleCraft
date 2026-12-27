@@ -51,6 +51,12 @@ pub fn item(id: i16, damage: i16) -> (i16, i16) {
         if matches!(state >> 4, 193..=197) { return (427 + (state >> 4) as i16 - 193, 0); }
         return ((state >> 4) as i16, (state & 15) as i16);
     }
+    if let Some(new) = crate::newer::item(id) {
+        // L'usure a l'echelle de l'objet montre.
+        let shown = crate::rules::gameplay::item_max_durability_1to1(new.old.0) as i32;
+        let worn = if new.durability > 0 { (damage as i32 * shown / new.durability) as i16 } else { new.old.1 };
+        return (new.old.0, worn);
+    }
     match id {
         198..=255 => {
             let state = block(((id as u16) << 4) | (damage as u16 & 15));
@@ -117,7 +123,17 @@ pub fn item_id(name: &str) -> Option<i16> {
     })
 }
 
-fn is_new_item(id: i16) -> bool { matches!(id, 198..=255 | 426 | 432..=453) || crate::newer::item_block(id).is_some() }
+fn is_new_item(id: i16) -> bool { matches!(id, 198..=255 | 426 | 432..=453) || crate::newer::is_item(id) }
+
+// Le nom affiche a un client 1.8.9 pour ce qu'il ne connait pas.
+fn name_tag(id: i16) -> Option<Vec<u8>> {
+    let name = format!("\u{a7}r{}", crate::newer::title(id)?);
+    let mut tag = b"\x0a\x00\x07display\x08\x00\x04Name".to_vec();
+    tag.extend_from_slice(&(name.len() as u16).to_be_bytes());
+    tag.extend_from_slice(name.as_bytes());
+    tag.push(0);
+    Some(tag)
+}
 
 // ------------------------------------------------------------- lecture
 #[derive(Drop)]
@@ -180,7 +196,10 @@ fn slot(r: &mut R, out: &mut Vec<u8>, changed: &mut bool) {
         *changed = true;
         (shown, shown_damage) = item(id, damage);
         if nbt.is_empty() { nbt = vec![10, 0, 0, 0]; }
+        // Sans autres donnees, l'objet porte son vrai nom.
+        let plain = nbt.len() == 4;
         nbt.pop();
+        if plain { if let Some(tag) = name_tag(id) { nbt.extend_from_slice(&tag); } }
         nbt.extend_from_slice(TAG_ID);
         nbt.extend_from_slice(&id.to_be_bytes());
         nbt.extend_from_slice(TAG_DAMAGE);
@@ -211,6 +230,9 @@ pub fn restore(id: i16, damage: i16, nbt: Vec<u8>) -> (i16, i16, Vec<u8>) {
     let mut rest: Vec<u8> = Vec::new();
     for (i, v) in nbt.iter().enumerate() {
         if !(i >= a && i < a + size) && !(i >= b && i < b + size) { rest.push(*v); }
+    }
+    if let Some(tag) = name_tag(real) {
+        if let Some(at) = rest.windows(tag.len()).position(|w| w == tag.as_slice()) { rest.drain(at..at + tag.len()); }
     }
     if rest.len() <= 4 { rest.clear(); }
     (real, real_damage, rest)

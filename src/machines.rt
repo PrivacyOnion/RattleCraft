@@ -13,7 +13,7 @@ fn touch(g: &mut Shared) { g.dirty = true; g.dirty_seq = g.dirty_seq.wrapping_ad
 
 // XP d'un objet sorti du four (FurnaceRecipes.getSmeltingExperience).
 pub fn smelt_xp_of(out: Slot) -> f32 {
-    for id in 1..454i16 {
+    for id in (1..454i16).chain((crate::newer::FIRST as i16 + crate::newer::ITEM_OFFSET)..1800) {
         for meta in 0..16i16 {
             if let Some(r) = rules::gameplay::furnace_recipe_1to1(id, meta) {
                 if r.out_id == out.0 && r.out_meta == out.2 { return r.xp; }

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Builds src/newer.txt and src/newer_recipes.txt: the blocks of 1.13 to 1.21.
+"""Builds src/newer.txt, newer_items.txt and newer_recipes.txt: 1.13 to 1.21.
 
 Their ids start at 256, past the last 1.12 block, and each block's item is its
 id + 744. An id never changes once written: worlds and inventories keep it.
@@ -22,6 +22,7 @@ from pathlib import Path
 DATA = Path(sys.argv[1]) / "pc" / "1.21.1"
 SRC = Path(__file__).resolve().parent.parent / "src"
 FIRST, ITEM_OFFSET = 256, 744
+FIRST_ITEM = 1500  # items that are not blocks
 
 
 def load(name):
@@ -283,7 +284,12 @@ def looks_like(name, kind):
     return old(1)
 
 
-def drop_of(name):
+def drop_of(name, items):
+    raw = {"deepslate_iron_ore": "raw_iron:1:1", "deepslate_gold_ore": "raw_gold:1:1",
+           "copper_ore": "raw_copper:2:5", "deepslate_copper_ore": "raw_copper:2:5"}
+    if name in raw:
+        item, low, high = raw[name].split(":")
+        return f"{items[item]}:0:{low}:{high}"
     for word, what in (("deepslate_coal_ore", "263:0:1:1"), ("deepslate_diamond_ore", "264:0:1:1"),
                        ("deepslate_emerald_ore", "388:0:1:1"), ("deepslate_lapis_ore", "351:4:4:9"),
                        ("deepslate_redstone_ore", "331:0:4:5"), ("nether_gold_ore", "371:0:2:6"),
@@ -291,6 +297,55 @@ def drop_of(name):
         if word in name:
             return what
     return "-"
+
+
+# ---------------------------------------------------------- the other items
+def old_item(name):
+    """The 1.8.9 item a 1.8.9 client holds in place of this one."""
+    if name.startswith("netherite_"):
+        piece = {"sword": 276, "shovel": 277, "pickaxe": 278, "axe": 279, "hoe": 293, "helmet": 310,
+                 "chestplate": 311, "leggings": 312, "boots": 313}.get(name.split("_", 1)[1])
+        if piece:
+            return piece, 0
+    for word, item, meta in (
+            ("sweet_berries", 260, 0), ("glow_berries", 260, 0), ("dried_kelp", 297, 0), ("honey_bottle", 297, 0),
+            ("spawn_egg", 383, 90), ("music_disc", 2256, 0), ("_boat", 333, 0), ("sherd", 336, 0),
+            ("smithing_template", 339, 0), ("banner_pattern", 339, 0), ("netherite_ingot", 405, 0),
+            ("netherite_scrap", 405, 0), ("copper_ingot", 265, 0), ("raw_gold", 371, 0), ("raw_", 265, 0),
+            ("shard", 406, 0), ("crystal", 406, 0), ("dye", 351, 0), ("potion", 373, 0), ("arrow", 262, 0),
+            ("bucket", 325, 0), ("sign", 323, 0), ("nugget", 371, 0), ("seeds", 295, 0), ("pod", 295, 0),
+            ("bow", 261, 0), ("spear", 267, 0), ("trident", 267, 0), ("mace", 258, 0), ("brush", 280, 0),
+            ("spyglass", 280, 0), ("rod", 369, 0), ("charge", 385, 0), ("minecart", 328, 0)):
+        if word in name:
+            return item, meta
+    return 339, 0
+
+
+def items():
+    """Every item that is neither a block nor already there; ids never change."""
+    table = SRC / "newer_items.txt"
+    ids = {}
+    if table.exists():
+        for line in table.read_text().split("\n"):
+            if line:
+                ids[line.split()[1]] = int(line.split()[0])
+    block_names = {b["name"] for b in BLOCKS}
+    lines = {}
+    for item in ITEMS:
+        name = item["name"]
+        if item["id"] in OLD_ITEMS or name in block_names or name == "splash_potion":
+            continue
+        number = ids.get(name)
+        if number is None:
+            number = max(list(ids.values()) + [FIRST_ITEM - 1]) + 1
+            ids[name] = number
+        shown, meta = old_item(name)
+        lines[number] = (f"{number} {name} {item['stackSize']} {item.get('maxDurability', 0)} {item['id']} "
+                         f"{shown}:{meta}")
+    gone = [name for name, number in ids.items() if number not in lines]
+    assert not gone, f"these ids would be lost: {gone}"
+    table.write_text("".join(lines[n] + "\n" for n in sorted(lines)))
+    return {name: number for name, number in ids.items()}
 
 
 # ------------------------------------------------------------------- write
@@ -301,6 +356,7 @@ def main():
         for line in table.read_text().split("\n"):
             if line:
                 ids[line.split()[1]] = int(line.split()[0])
+    others = items()
     lines = {}
     for block in BLOCKS:
         name = block["name"]
@@ -315,19 +371,21 @@ def main():
         hardness = block["hardness"] if block["hardness"] is not None else -1
         lines[number] = " ".join(str(v) for v in (
             number, name, kind, hardness, block["resistance"], material, level, sound(name),
-            block["emitLight"], looks_like(name, kind), drop_of(name), ITEM_IDS[name],
+            block["emitLight"], looks_like(name, kind), drop_of(name, others), ITEM_IDS[name],
             ",".join(f"{meta}={state}" for meta, state in states(block, kind))))
         if kind in ("fence", "wall"):
             lines[number] += " " + ",".join(str(joined(block, kind, mask)) for mask in range(16))
     gone = [name for name, number in ids.items() if number not in lines]
     assert not gone, f"these ids would be lost: {gone}"
     table.write_text("".join(lines[n] + "\n" for n in sorted(lines)))
-    recipes({ITEM_IDS[line.split()[1]]: int(line.split()[0]) + ITEM_OFFSET for line in lines.values()})
-    print(len(lines), "blocks, up to id", max(lines))
+    new = {ITEM_IDS[line.split()[1]]: int(line.split()[0]) + ITEM_OFFSET for line in lines.values()}
+    new.update({ITEM_IDS[name]: number for name, number in others.items()})
+    recipes(new)
+    print(len(lines), "blocks, up to id", max(lines), "and", len(others), "items")
 
 
 def recipes(new):
-    """Every crafting recipe that makes or takes one of the new blocks."""
+    """Every crafting recipe that makes or takes one of the new blocks or items."""
     def legacy(modern):
         if modern in new:
             return new[modern], 0

@@ -101,6 +101,10 @@ fn tables() -> &'static Tables {
                 t.joined.insert((group, mask as u8), *state);
             }
         }
+        for i in crate::newer::items().iter() {
+            t.items.insert((i.id as i32, 0), i.modern);
+            t.items_back.insert(i.modern, (i.id, 0));
+        }
         t
     })
 }

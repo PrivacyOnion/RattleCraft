@@ -46,7 +46,7 @@ pub const SWORD: u8 = 5;
 pub const HOE: u8 = 6;
 
 pub fn tool_kind(item: i16) -> u8 {
-    match item {
+    match crate::newer::like_item(item) {
         270 | 274 | 257 | 278 | 285 => PICK,
         271 | 275 | 258 | 279 | 286 => AXE,
         269 | 273 | 256 | 277 | 284 => SHOVEL,
@@ -58,9 +58,10 @@ pub fn tool_kind(item: i16) -> u8 {
 }
 // Niveau de recolte : bois et or 0, pierre 1, fer 2, diamant 3.
 pub fn tool_level(item: i16) -> i32 {
-    match item { 272..=275 | 291 => 1, 256..=258 | 267 | 292 => 2, 276..=279 | 293 => 3, _ => 0 }
+    match crate::newer::like_item(item) { 272..=275 | 291 => 1, 256..=258 | 267 | 292 => 2, 276..=279 | 293 => 3, _ => 0 }
 }
 fn tier_speed(item: i16) -> f32 {
+    if crate::newer::is_netherite(item) { return 9.0; }
     match item {
         268..=271 => 2.0, 272..=275 => 4.0, 256..=258 | 267 => 6.0, 276..=279 => 8.0, 283..=286 => 12.0, _ => 1.0,
     }

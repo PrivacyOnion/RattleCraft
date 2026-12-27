@@ -2,8 +2,8 @@
 257 mangrove_planks cube 2.0 3.0 w 0 wood 0 84 - 43 0=22
 258 bamboo_planks cube 2.0 3.0 w 0 wood 0 82 - 44 0=23
 259 bamboo_mosaic cube 2.0 3.0 w 0 wood 0 82 - 47 0=24
-260 deepslate_gold_ore cube 4.5 3.0 r 2 stone 0 224 - 69 0=124
-261 deepslate_iron_ore cube 4.5 3.0 r 1 stone 0 240 - 65 0=126
+260 deepslate_gold_ore cube 4.5 3.0 r 2 stone 0 224 1521:0:1:1 69 0=124
+261 deepslate_iron_ore cube 4.5 3.0 r 1 stone 0 240 1518:0:1:1 65 0=126
 262 deepslate_coal_ore cube 4.5 3.0 r 0 stone 0 256 263:0:1:1 63 0=128
 263 nether_gold_ore cube 3.0 3.0 r 0 stone 0 2448 371:0:2:6 78 0=129
 264 cherry_log pillar 2.0 2.0 w 0 wood 0 274 - 137 0=146,4=145,8=147
@@ -163,8 +163,8 @@
 418 exposed_copper cube 3.0 6.0 r 1 stone 0 2552 - 93 0=22939
 419 weathered_copper cube 3.0 6.0 r 1 stone 0 2557 - 94 0=22940
 420 oxidized_copper cube 3.0 6.0 r 1 stone 0 2553 - 95 0=22941
-421 copper_ore cube 3.0 3.0 r 1 stone 0 17 - 66 0=22942
-422 deepslate_copper_ore cube 4.5 3.0 r 1 stone 0 17 - 67 0=22943
+421 copper_ore cube 3.0 3.0 r 1 stone 0 17 1519:0:2:5 66 0=22942
+422 deepslate_copper_ore cube 4.5 3.0 r 1 stone 0 17 1519:0:2:5 67 0=22943
 423 oxidized_cut_copper cube 3.0 6.0 r 1 stone 0 2553 - 103 0=22944
 424 weathered_cut_copper cube 3.0 6.0 r 1 stone 0 2557 - 102 0=22945
 425 exposed_cut_copper cube 3.0 6.0 r 1 stone 0 2552 - 101 0=22946

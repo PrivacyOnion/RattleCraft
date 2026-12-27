@@ -26381,7 +26381,7 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                                 }
                                 let _ = send_packet(&tx, true, 0x30, &window_items_payload_nbt(&inventory, &inv_nbt));
                             }
-                        } else if matches!(item, 268 | 272 | 267 | 283 | 276) && !modern_client {
+                        } else if matches!(newer::like_item(item), 268 | 272 | 267 | 283 | 276) && !modern_client {
                             // Blocage a l'epee 1.8.9 (-50% degats melee/fleches)
                             let mut g = world.lock();
                             for pl in g.players.iter_mut() {
@@ -26840,13 +26840,13 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                                 survival::trade_held(&world, &mut inventory, &mut inv_nbt, held, 325, (px, py, pz), pdim);
                                 let _ = send_packet(&tx, true, 0x30, &window_items_payload_nbt(&inventory, &inv_nbt));
                             }
-                        } else if matches!(item, 268 | 272 | 267 | 283 | 276) && !modern_client {
+                        } else if matches!(newer::like_item(item), 268 | 272 | 267 | 283 | 276) && !modern_client {
                             // Blocage a l'epee 1.8.9 (-50% degats melee/fleches)
                             let mut g = world.lock();
                             for pl in g.players.iter_mut() {
                                 if pl.eid == eid { pl.blocking = true; }
                             }
-                        } else if !plugin_cancelled && matches!(item, 256 | 269 | 273 | 277 | 284) && target_id == 2 && face != 0
+                        } else if !plugin_cancelled && matches!(newer::like_item(item), 256 | 269 | 273 | 277 | 284) && target_id == 2 && face != 0
                             && block_at_dim(&world, pdim, x, y + 1, z) == 0 {
                             // Chemin de terre a la pelle (1.9).
                             set_block_dim(&world, pdim, x, y, z, 208 << 4);
@@ -26862,7 +26862,7 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                             spawn_vehicle(&world, 1, bx as f64 + 0.5, by as f64, bz as f64 + 0.5, pdim);
                         } else if item == 328 {
                             spawn_vehicle(&world, 10, bx as f64 + 0.5, by as f64 + 0.0625, bz as f64 + 0.5, pdim);
-                        } else if !plugin_cancelled && (item == 290 || item == 291 || item == 292 || item == 293 || item == 294)
+                        } else if !plugin_cancelled && matches!(newer::like_item(item), 290..=294)
                             && (target_id == 2 || target_id == 3 || target_id == 110) && face == 1 {
                             // v18 houe: labourage terre/herbe/mycellium.
                             set_block_dim(&world, pdim, x, y, z, 60 << 4);
@@ -30632,23 +30632,23 @@ fn ench_interval(id: i16, lvl: i32) -> (i32, i32) {
     }
 }
 fn ench_is_helmet(item: i16) -> bool {
-    matches!(item, 298 | 302 | 306 | 310 | 314)
+    matches!(newer::like_item(item), 298 | 302 | 306 | 310 | 314)
 }
 fn ench_is_chest(item: i16) -> bool {
-    matches!(item, 299 | 303 | 307 | 311 | 315)
+    matches!(newer::like_item(item), 299 | 303 | 307 | 311 | 315)
 }
 fn ench_is_legs(item: i16) -> bool {
-    matches!(item, 300 | 304 | 308 | 312 | 316)
+    matches!(newer::like_item(item), 300 | 304 | 308 | 312 | 316)
 }
 fn ench_is_boots(item: i16) -> bool {
-    matches!(item, 301 | 305 | 309 | 313 | 317)
+    matches!(newer::like_item(item), 301 | 305 | 309 | 313 | 317)
 }
 fn ench_is_armor(item: i16) -> bool {
     ench_is_helmet(item) || ench_is_chest(item)
         || ench_is_legs(item) || ench_is_boots(item)
 }
 fn ench_is_sword(item: i16) -> bool {
-    matches!(item, 267 | 268 | 272 | 276 | 283)
+    matches!(newer::like_item(item), 267 | 268 | 272 | 276 | 283)
 }
 fn ench_is_tool(item: i16) -> bool {
     // pioche/pelle/hache/houe
@@ -30676,6 +30676,7 @@ fn ench_table_enchantable(item: i16) -> bool {
         || ench_is_tool(item) || matches!(item, 261 | 346)
 }
 fn ench_enchantability(item: i16) -> i32 {
+    if newer::is_netherite(item) { return 15; }
     match item {
         268 | 269 | 270 | 271 | 290 => 15,          // bois
         272 | 273 | 274 | 275 | 291 => 5,           // pierre
@@ -30855,6 +30856,7 @@ fn ench_item_name(nbt: &[u8]) -> String {
     String::new()
 }
 fn ench_repair_material(item: i16) -> i16 {
+    if newer::is_netherite(item) { return newer::item_id("netherite_ingot").unwrap_or(-1); }
     match item {
         268 | 269 | 270 | 271 | 290 => 5,       // planches
         298 | 299 | 300 | 301 => 334,            // cuir

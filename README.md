@@ -50,14 +50,14 @@ The target is simple to state and hard to reach: **behave exactly like vanilla 1
 
 ## Size
 
-**90,056 lines** of code and documentation.
+**90,363 lines** of code and documentation.
 
 | Part | Files | Lines |
 |:--|--:|--:|
-| The server, in Rattle | 19 | 58,025 |
-| Tests, tools and benchmark, in Python | 68 | 27,788 |
-| Documentation | 13 | 4,243 |
-| **Total** | **100** | **90,056** |
+| The server, in Rattle | 19 | 58,178 |
+| Tests, tools and benchmark, in Python | 68 | 27,936 |
+| Documentation | 13 | 4,249 |
+| **Total** | **100** | **90,363** |
 
 <sub>Every line of the tracked <code>.rt</code>, <code>.py</code> and <code>.md</code> files, blank lines and comments included. Generated tables, images and saves are not counted.</sub>
 
@@ -122,7 +122,7 @@ A 1.21.1 client plays in the same world as 1.8.9 players. The server translates 
 | Inventory, crafting, chests, furnaces | The −64 to 319 world height |
 | Enchanting, anvil, beacon, brewing potions | Command suggestions and the recipe book |
 | Blocks of 1.9 to 1.12: purpur, end stone bricks, concrete, terracotta, magma, beetroot, paths, shulker box storage, observers… | Dyeing shulker boxes |
-| 304 blocks of 1.13 to 1.21: stone and wood sets, stairs, slabs, doors, fences, walls, recipes | Signs, buttons and plates of the new woods |
+| 304 blocks and 210 items of 1.13 to 1.21: stone and wood sets, doors, walls, raw metals, netherite | Signs and buttons of the new woods, the smithing table, what most new items do |
 | 1.9 combat for 1.21.1 players: cooldown, sweep, shields, totems, off hand, elytra | Eating from the off hand |
 | Villager trading, books, maps | Some mob details |
 | Signs, scoreboards, titles, boss bars | A play-through with the official client |

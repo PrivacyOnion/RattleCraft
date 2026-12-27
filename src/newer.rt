@@ -76,6 +76,110 @@ pub fn table() -> &'static Vec<Block> {
     })
 }
 
+// ------------------------------------------------- les objets qui ne sont pas des blocs
+#[derive(Drop)]
+pub struct Item {
+    pub id: i16,
+    pub name: &'static str,
+    pub stack: u8,
+    pub durability: i32,
+    pub modern: u32,
+    pub old: (i16, i16),        // ce qu'un client 1.8.9 tient a la place
+    pub like: i16,              // l'outil ou l'armure qui se comporte pareil, sinon lui-meme
+}
+
+pub const FIRST_ITEM: i16 = 1500;
+static ITEMS: OnceLock<Vec<Item>> = OnceLock::new();
+
+pub fn items() -> &'static Vec<Item> {
+    ITEMS.get_or_init(|| {
+        let mut all = Vec::new();
+        for line in include_str!("newer_items.txt").lines() {
+            let f: Vec<&'static str> = line.split(' ').collect();
+            let word = |i: usize| f.get(i).copied().unwrap_or("");
+            if f.len() < 6 { continue; }
+            let id = word(0).parse::<i16>().unwrap_or(0);
+            let mut old = word(5).split(':').map(|v| v.parse::<i16>().unwrap_or(0));
+            let like = match word(1) {
+                "netherite_sword" => 276, "netherite_shovel" => 277, "netherite_pickaxe" => 278,
+                "netherite_axe" => 279, "netherite_hoe" => 293, "netherite_helmet" => 310,
+                "netherite_chestplate" => 311, "netherite_leggings" => 312, "netherite_boots" => 313,
+                _ => id,
+            };
+            all.push(Item {
+                id, name: word(1),
+                stack: word(2).parse::<u8>().unwrap_or(64),
+                durability: word(3).parse::<i32>().unwrap_or(0),
+                modern: word(4).parse::<u32>().unwrap_or(1),
+                old: (old.next().unwrap_or(339), old.next().unwrap_or(0)),
+                like,
+            });
+        }
+        all
+    })
+}
+
+pub fn item(id: i16) -> Option<&'static Item> {
+    if id < FIRST_ITEM { return None; }
+    items().get((id - FIRST_ITEM) as usize)
+}
+pub fn like_item(id: i16) -> i16 { item(id).map(|i| i.like).unwrap_or(id) }
+pub fn is_netherite(id: i16) -> bool { like_item(id) != id }
+/// Un bloc ou un objet que cette table ajoute.
+pub fn is_item(id: i16) -> bool { item_block(id).is_some() || item(id).is_some() }
+/// "netherite_ingot" devient "Netherite Ingot".
+pub fn title(id: i16) -> Option<String> {
+    let name = match (item(id), item_block(id).and_then(get)) {
+        (Some(i), _) => i.name,
+        (None, Some(b)) => b.name,
+        _ => return None,
+    };
+    Some(name.split('_').map(|w| {
+        let mut c = w.chars();
+        match c.next() { Some(first) => first.to_uppercase().collect::<String>() + c.as_str(), None => String::new() }
+    }).collect::<Vec<String>>().join(" "))
+}
+fn named(name: &str) -> i16 { item_id(name).unwrap_or(-1) }
+
+/// Faim et saturation des nouveaux aliments.
+pub fn food(id: i16) -> Option<(i32, f32)> {
+    Some(match item(id)?.name {
+        "sweet_berries" | "glow_berries" => (2, 0.1),
+        "dried_kelp" => (1, 0.3),
+        "honey_bottle" => (6, 0.1),
+        _ => return None,
+    })
+}
+
+/// Ce que le four tire d'un nouvel objet : (objet, meta, experience).
+pub fn smelt(id: i16) -> Option<(i16, i16, f32)> {
+    let name = match (item(id), item_block(id).and_then(get)) {
+        (Some(i), _) => i.name,
+        (None, Some(b)) => b.name,
+        _ => return None,
+    };
+    let ingot = named("copper_ingot");
+    Some(match name {
+        "raw_iron" | "deepslate_iron_ore" => (265, 0, 0.7),
+        "raw_gold" | "deepslate_gold_ore" | "nether_gold_ore" => (266, 0, 1.0),
+        "raw_copper" | "copper_ore" | "deepslate_copper_ore" => (ingot, 0, 0.7),
+        "ancient_debris" => (named("netherite_scrap"), 0, 2.0),
+        "deepslate_coal_ore" => (263, 0, 0.1),
+        "deepslate_diamond_ore" => (264, 0, 1.0),
+        "deepslate_emerald_ore" => (388, 0, 1.0),
+        "deepslate_lapis_ore" => (351, 4, 0.2),
+        "deepslate_redstone_ore" => (331, 0, 0.7),
+        "cobbled_deepslate" => (named("deepslate"), 0, 0.1),
+        "deepslate_bricks" => (named("cracked_deepslate_bricks"), 0, 0.1),
+        "deepslate_tiles" => (named("cracked_deepslate_tiles"), 0, 0.1),
+        "polished_blackstone_bricks" => (named("cracked_polished_blackstone_bricks"), 0, 0.1),
+        // Les troncs qui brulent donnent du charbon de bois.
+        n if (n.starts_with("cherry_") || n.starts_with("mangrove_") || n.starts_with("stripped_cherry_")
+              || n.starts_with("stripped_mangrove_")) && (n.ends_with("_log") || n.ends_with("_wood")) => (263, 1, 0.15),
+        _ => return None,
+    })
+}
+
 pub fn get(id: u16) -> Option<&'static Block> {
     if id < FIRST { return None; }
     table().get((id - FIRST) as usize)
@@ -90,6 +194,7 @@ pub fn item_block(item: i16) -> Option<u16> {
 
 pub fn item_id(name: &str) -> Option<i16> {
     table().iter().position(|b| b.name == name).map(|i| FIRST as i16 + i as i16 + ITEM_OFFSET)
+        .or_else(|| items().iter().find(|i| i.name == name).map(|i| i.id))
 }
 
 pub fn kind(id: u16) -> Option<u8> { get(id).map(|b| b.kind) }

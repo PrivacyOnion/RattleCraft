@@ -172,6 +172,9 @@ pub fn food_info_1to1(item_id: i16, meta: i16) -> FoodInfo {
             effect_id: eid, effect_duration: edur, effect_amp: eamp, effect_chance: ech,
         }
     };
+    if let Some((hunger, saturation)) = crate::newer::food(item_id) {
+        return mk(hunger, saturation, -1, false, false, 0, 0, 0, 0);
+    }
     match item_id {
         260 => mk(4, 0.3, -1, false, false, 0, 0, 0, 0),            // apple
         282 => mk(6, 0.6, 281, false, false, 0, 0, 0, 0),           // mushroom stew
@@ -253,6 +256,7 @@ pub fn food_extra_effects_1to1(item_id: i16, meta: i16) -> Vec<(u8, i32, u8)> {
 }
 
 pub fn item_max_durability_1to1(id: i16) -> i32 {
+    if let Some(new) = crate::newer::item(id) { return new.durability; }
     match id {
         268 | 269 | 270 | 271 | 290 => 59,   // wood tools
         298 => 55, 299 => 80, 300 => 75, 301 => 65, // leather armor
@@ -277,6 +281,7 @@ pub fn item_max_durability_1to1(id: i16) -> i32 {
 pub fn max_stack_size_1to1(id: i16) -> u8 {
     if id <= 0 { return 0; }
     if item_max_durability_1to1(id) > 0 { return 1; }
+    if let Some(new) = crate::newer::item(id) { return new.stack; }
     if is_record(id) { return 1; }
     match id {
         // 16-stack items
@@ -2171,6 +2176,7 @@ pub fn furnace_recipe_1to1(id: i16, meta: i16) -> Option<SmeltResult> {
     let r = |out_id: i16, out_meta: i16, xp: f32| -> Option<SmeltResult> {
         Some(SmeltResult { out_id, out_meta, xp })
     };
+    if let Some((out, out_meta, xp)) = crate::newer::smelt(id) { return r(out, out_meta, xp); }
     match id {
         15 => r(265, 0, 0.7),   // iron ore -> iron ingot
         14 => r(266, 0, 1.0),   // gold ore -> gold ingot
@@ -2203,6 +2209,10 @@ pub fn furnace_recipe_1to1(id: i16, meta: i16) -> Option<SmeltResult> {
 }
 
 pub fn furnace_fuel_ticks_1to1(id: i16) -> i32 {
+    // Les bois recents brulent comme les anciens, sauf ceux du Nether.
+    if let Some(b) = crate::newer::item_block(id).and_then(crate::newer::get) {
+        if b.material == b'w' && !b.name.contains("crimson") && !b.name.contains("warped") { return 300; }
+    }
     match id {
         280 | 6 => 100, // stick, sapling
         126 => 150,     // wooden slab
@@ -3212,6 +3222,8 @@ pub fn beacon_effect_params(tier: i32, primary: i32, secondary: i32) -> BeaconAu
 // ============================================================================
 
 pub fn weapon_base_dmg_1to1(item_id: i16) -> f32 {
+    let like = crate::newer::like_item(item_id);
+    if like != item_id { return weapon_base_dmg_1to1(like) + 1.0; }
     match item_id {
         268 => 5.0, // wood sword (1 base + 4)
         272 => 6.0, // stone sword (1 + 5)
@@ -3231,7 +3243,7 @@ pub fn weapon_base_dmg_1to1(item_id: i16) -> f32 {
 }
 
 pub fn armor_points_1to1(item_id: i16) -> i32 {
-    match item_id {
+    match crate::newer::like_item(item_id) {
         298 => 1, 299 => 3, 300 => 2, 301 => 1, // leather
         302 => 2, 303 => 5, 304 => 4, 305 => 1, // chain
         314 => 2, 315 => 5, 316 => 3, 317 => 1, // gold
