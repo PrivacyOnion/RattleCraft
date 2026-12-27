@@ -445,6 +445,8 @@ pub fn effect_2001(x: i32, y: i32, z: i32, state: u16) -> Vec<u8> {
 pub fn spill_tile(world: &World, dim: i32, x: i32, y: i32, z: i32, state: u16) -> bool {
     let id = state >> 4;
     let key = (x, y, z, dim);
+    // Pas pendant qu'un clic lit puis reecrit ce conteneur.
+    let _tiles = crate::containers().lock();
     // Une boite de shulker ne repand rien : elle tombe avec son contenu.
     if matches!(id, 219..=234) {
         let tag = { let mut g = world.lock(); g.chests.remove(&key).map(|v| tags::pack_box(&v)).unwrap_or(0) };

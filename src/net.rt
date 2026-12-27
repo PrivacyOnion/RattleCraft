@@ -102,12 +102,22 @@ pub fn pace(link: &Arc<Link>) {
     }
 }
 
-/// Ferme apres avoir envoye ce qui est deja depose.
+/// Ferme apres avoir envoye ce qui est deja depose. La lecture s'arrete
+/// tout de suite : un client qui ne lit plus bloque l'envoi 30 s et
+/// restait en jeu, a agir, pendant ce temps.
 #[unconfined]
 pub fn close(link: &Arc<Link>) {
     let mut q = link.queue.lock();
     q.closed = true;
     link.changed.notify_all();
+    let _ = link.socket.shutdown(Shutdown::Read);
+}
+
+/// Vrai des que la connexion est fermee (expulsion comprise) : les paquets
+/// deja recus ne sont plus a traiter.
+#[unconfined]
+pub fn closed(link: &Arc<Link>) -> bool {
+    link.queue.lock().closed
 }
 
 /// Attend (au plus 2 s) que tout soit parti, avant d'arreter le serveur.

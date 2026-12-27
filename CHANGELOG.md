@@ -10,6 +10,13 @@ called AURA-Rattle, are in [docs/history](docs/history/CHANGELOG-aura-v2-v26.md)
 - **Positions sent before a portal or a teleport are no longer taken.** On a lagging server they could move
   the player back to where they came from, in the new world after a portal, until the client answered.
   As in vanilla, the server now ignores them, and sends the destination again if the answer does not come.
+- **Item duplications, each played out by `tests/test_proof_dupes.py`.**
+  A double-click on a crafting, anvil or smithing result gave it without using the ingredients.
+  A middle-button drag in survival copied the held stack. Two players clicking the same chest at once could
+  each take the whole stack. A connection that stopped reading stayed in the world after being replaced, and
+  two logins at the same instant both entered, each with a copy of the inventory.
+- **A normal drag over several slots** threw part of the stack on the ground instead of spreading it.
+- **Closing a window** puts the stack held by the mouse back in the inventory, as in vanilla.
 
 ### Changed
 

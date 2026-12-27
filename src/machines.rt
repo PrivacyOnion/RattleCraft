@@ -46,6 +46,7 @@ pub fn furnace_tick(world: &World) {
         }).collect()
     };
     {
+        let _tiles = crate::containers().lock();
         let mut guard = world.lock();
         let g = &mut *guard;
         let mut changed = false;
@@ -109,6 +110,7 @@ pub fn brewing_tick(world: &World) {
     let mut done: Vec<Key> = Vec::new();
     let mut shapes: Vec<(Key, u16)> = Vec::new();
     {
+        let _tiles = crate::containers().lock();
         let mut guard = world.lock();
         let g = &mut *guard;
         let mut changed = false;
@@ -196,6 +198,7 @@ pub fn eject(world: &World, dim: i32, at: (i32, i32, i32), slot: usize, face: u8
     let id = block_at_dim(world, dim, at.0, at.1, at.2) >> 4;
     let to_id = block_at_dim(world, dim, to.0, to.1, to.2) >> 4;
     let item = {
+        let _tiles = crate::containers().lock();
         let mut g = world.lock();
         let key = (at.0, at.1, at.2, dim);
         let item = match g.chests.get(&key) { Some(s) => get(s, slot), None => EMPTY };
@@ -249,6 +252,7 @@ pub fn hopper_tick(world: &World) {
         let up_id = block_at_dim(world, *dim, up.0, up.1, up.2) >> 4;
         let outs = halves(world, *dim, to, to_id);
         let ins = halves(world, *dim, up, up_id);
+        let _tiles = crate::containers().lock();
         let mut g = world.lock();
         let me = (*x, *y, *z, *dim);
         let mut moved = false;

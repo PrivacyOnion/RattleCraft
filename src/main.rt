@@ -2102,6 +2102,15 @@ const BASE_CHUNK_CACHE_MAX: usize = 4096;
 
 // Terrain genere d'un chunk pour y < 128, index (y*16 + lz)*16 + lx. L'eclairage
 // d'un chunk lit aussi ses 8 voisins : sans cache, chacun est genere 9 fois.
+// Qui lit un conteneur pour le reecrire (clic, entonnoir, four, alambic,
+// redstone, casse) tient ce verrou : sans lui un objet parti entre les deux
+// revient, en double. A prendre avant le verrou du monde, jamais apres.
+static CONTAINERS: std::sync::OnceLock<Mutex<()>> = std::sync::OnceLock::new();
+fn containers() -> &'static Mutex<()> { CONTAINERS.get_or_init(|| Mutex::new(())) }
+
+static JOINING: std::sync::OnceLock<Mutex<()>> = std::sync::OnceLock::new();
+fn joining() -> &'static Mutex<()> { JOINING.get_or_init(|| Mutex::new(())) }
+
 fn base_chunk(world: &World, dim: i32, cx: i32, cz: i32) -> Arc<Vec<u16>> {
     let key = (dim, cx, cz);
     {
@@ -5348,6 +5357,9 @@ fn mech_bridge(world: &World, dim: i32, cx: i32, cy: i32, cz: i32, mode: i32, ki
                 if let (Some(slot), Some(b)) = (sim.blocks.get_mut(to), base.get(from)) { *slot = *b; }
             }}}
         }
+        // Tenu de la photo des conteneurs jusqu'a leur reecriture : la
+        // simulation entre les deux ne le reprend pas.
+        let tiles = containers().lock();
         // --- snapshot sous verrou Shared (court) ---
         let mut daylight_changes: Vec<(i32, i32, i32, u16)> = Vec::new();
         let mut snap_containers: Vec<(i32, (i32, i32, i32, i32), Vec<(u16, u8)>)> = Vec::new();
@@ -5594,6 +5606,7 @@ fn mech_bridge(world: &World, dim: i32, cx: i32, cy: i32, cz: i32, mode: i32, ki
             }
             g.dirty = true; g.dirty_seq = g.dirty_seq.wrapping_add(1);
         }
+        drop(tiles);
         for a in final_apply.iter() { observe(world, dim, a.0, a.1, a.2); }
         // L'eau qui coule fait aussi durcir la poudre de beton.
         for a in final_apply.iter() {
@@ -24247,8 +24260,8 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
         let _ = admin_kick_player(&world, &name,
             "Vous vous etes connecte depuis un autre endroit");
         // Laisser cleanup() de l'ancienne session snapshoter avant
-        // la restauration, borne a ~1 s.
-        for _ in 0..50 {
+        // la restauration, borne a ~5 s (au-dela, refus plus bas).
+        for _ in 0..250 {
             let still = {
                 let g = world.lock();
                 g.players.iter().any(|p| admin_eq_ci(&p.name, &name))
@@ -24285,6 +24298,16 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
     let spawn_y = (overworld_height(8, 8) + 1) as f64;
     let eid: i32;
     let others: Vec<(i32, String, String, f64, f64, f64, f32, f32)>;
+    // Un pseudo n'entre qu'une fois. Sans ce verrou, deux connexions au
+    // meme instant, ou une ancienne session pas encore partie, chargeaient
+    // chacune le meme inventaire.
+    let entering = joining().lock();
+    if world.lock().players.iter().any(|p| admin_eq_ci(&p.name, &name)) {
+        let mut payload = Vec::new();
+        write_string(&mut payload, &admin_disconnect_json("Ce pseudo est deja en jeu, reessayez"));
+        let _ = send_packet(&tx, true, 0x40, &payload);
+        return;
+    }
     // v23: restauration complete (dimension/inventaire/XP/spawnpoint).
     let (join_state, join_known) = {
         let g = world.lock();
@@ -24402,6 +24425,7 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
         }
         g.dirty = true; g.dirty_seq = g.dirty_seq.wrapping_add(1);
     }
+    drop(entering);
     let _ = join_known;
 
     // Join Game 0x01
@@ -24632,6 +24656,7 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
     let mut anvil_name: String = String::new();
     loop {
         let (status, mut body) = read_packet(&mut stream, true);
+        if net::closed(&tx) { break; }
         if modern_client && status == 0 {
             let (old, replies) = modern::incoming(&tx, &body);
             for (i, p) in replies.iter() {
@@ -27103,6 +27128,8 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                     15 => anvil_slots.len(),
                     _ => 0,
                 };
+                // Coffres, four, alambic, entonnoir, wagonnets : partages.
+                let _tiles = if matches!(open_kind, 1 | 2 | 5 | 11 | 12 | 13 | 14) { Some(containers().lock()) } else { None };
                 let mut slots: Vec<(i16, u8, i16, i32)> = Vec::new();
                 let mut nbts: Vec<Vec<u8>> = Vec::new();
                 if open_kind == 0 {
@@ -27220,7 +27247,8 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                     && (slot_idx as usize) < slots.len();
                 let idx = if idx_ok { slot_idx as usize } else { 0 };
                 // --- Slot -999: clic hors fenetre = drop curseur ---
-                if slot_idx == -999 && accepted {
+                // Un glisser commence et finit aussi par -999 : il ne jette rien.
+                if slot_idx == -999 && (mode == 0 || mode == 1) && accepted {
                     if cursor.0 > 0 && gamemode != 1 {
                         let n = if button == 1 { 1 } else { cursor.1 };
                         let (vx, vz) = v19_look_xz(pyaw);
@@ -27236,8 +27264,8 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                         cursor = (-1, 0, 0, 0);
                         cursor_nbt = Vec::new();
                     }
-                } else if !idx_ok {
-                    if mode != 5 { accepted = false; }
+                } else if !idx_ok && mode != 5 {
+                    accepted = false;
                 } else if accepted {
                     let cur = match slots.get(idx) {
                         Some(v) => *v, None => (-1, 0, 0, 0),
@@ -27255,13 +27283,14 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                             drag_button = (button / 4) as i32;
                         } else if button == 1 || button == 5
                             || button == 9 {
-                            if !drag_slots.contains(&slot_idx)
+                            if idx_ok && !drag_slots.contains(&slot_idx)
                                 && drag_slots.len() < 64 {
                                 drag_slots.push(slot_idx);
                             }
                         } else if button == 2 || button == 6
                             || button == 10 {
-                            if cursor.0 > 0 && !drag_slots.is_empty() {
+                            if cursor.0 > 0 && !drag_slots.is_empty()
+                                && (drag_button != 2 || gamemode == 1) {
                                 let targets: Vec<usize> = drag_slots
                                     .iter()
                                     .map(|s| *s as usize)
@@ -27375,8 +27404,10 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                             }
                         }
                     } else if mode == 6 {
-                        // Double-clic: rassembler les piles identiques.
-                        if cur.0 > 0 && cursor.0 <= 0 {
+                        // Double-clic: rassembler les piles identiques. Une
+                        // case resultat n'est jamais prise ainsi : elle etait
+                        // donnee sans consommer les ingredients.
+                        if cur.0 > 0 && cursor.0 <= 0 && !is_output {
                             cursor = cur;
                             cursor_nbt = cur_nbt.clone();
                             if let Some(s) = slots.get_mut(idx) {
@@ -28619,6 +28650,17 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                         &mut inv_nbt, &items, &[],
                         px, py, pz, pdim);
                     craft_grid = vec![(-1, 0, 0, 0); 9];
+                }
+                // La pile tenue a la souris revient aussi (comme vanilla) :
+                // gardee a part, elle reapparaissait plus tard, invisible.
+                if cursor.0 > 0 && cursor.1 > 0 {
+                    v23_return_items(&world, &mut inventory, &mut inv_nbt, &[cursor], &[cursor_nbt.clone()], px, py, pz, pdim);
+                    cursor = (-1, 0, 0, 0);
+                    cursor_nbt = Vec::new();
+                    let mut cp = vec![255u8];
+                    cp.extend_from_slice(&(-1i16).to_be_bytes());
+                    slot_bytes(&mut cp, cursor);
+                    let _ = send_packet(&tx, true, 0x2F, &cp);
                 }
                 open_kind = 0;
                 drag_slots = Vec::new();
