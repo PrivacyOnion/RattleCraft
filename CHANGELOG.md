@@ -40,6 +40,7 @@ called AURA-Rattle, are in [docs/history](docs/history/CHANGELOG-aura-v2-v26.md)
   their biomes, drop their loot and are saved. **Spawn eggs** now hatch, old and new.
 - **Newer items work**: trident, crossbow (stays loaded), goat horn, wind charge, mace smash, brush on
   suspicious sand and gravel, fish buckets, honey bottle and suspicious stew.
+- 1.21.1 players can eat and drink from the off hand.
 
 ### Fixed
 

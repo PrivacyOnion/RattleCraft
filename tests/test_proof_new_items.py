@@ -3,11 +3,12 @@
 
 from __future__ import annotations
 
+import struct
 import time
 
 import prooflib
 from prooflib import FLOOR, Arena, EMPTY, check, main, proof
-from test_proof_modern import join
+from test_proof_modern import join, position, read_varint, stack, varint
 
 # only this file's proofs are run here, not the ones the import brought along
 prooflib.PROOFS.clear()
@@ -154,6 +155,40 @@ def mace():
         time.sleep(0.5)
         check(a.health >= health - 6, f"the fall still hurt: {health} -> {a.health}")
     return "a blow from ten blocks up fells a villager in one hit, and the landing does not hurt"
+
+
+GOLDEN_APPLE_1_21 = 884          # vanilla item id, by hand
+
+
+@proof("1.21.1 : manger avec la main secondaire")
+def off_hand():
+    with Arena(size=24, at=(8, 8)) as w:
+        a = w.a
+        a.tp(8.5, Y, 8.5)
+        m = join(w)
+        m.command("tp Bob 12 %d 12" % Y)
+        m.command("gamemode 1")
+        time.sleep(0.5)
+        m.creative(36, GOLDEN_APPLE_1_21, 2)
+        time.sleep(0.3)
+        m.command("gamemode 0")
+        time.sleep(0.5)
+        # F swaps the apple to the off hand, then a right click with that hand
+        m.send(0x24, varint(6) + position(0, 0, 0) + b"\x00" + varint(1))
+        time.sleep(0.5)
+
+        def off():
+            found = None
+            for body in m.got(0x15):
+                _, at = read_varint(body, 1)
+                if body[at:at + 2] == struct.pack(">h", 45):
+                    found = body[at + 2:]
+            return found
+
+        check(m.wait(lambda: off() == stack(GOLDEN_APPLE_1_21, 2), 4), f"the apples are not in the off hand: {off()}")
+        m.send(0x39, varint(1) + varint(2) + struct.pack(">ff", 0, 0))
+        check(m.wait(lambda: off() == stack(GOLDEN_APPLE_1_21, 1), 6), f"off hand after eating: {off()}")
+    return "a golden apple held in the off hand is eaten, one is left"
 
 
 if __name__ == "__main__":

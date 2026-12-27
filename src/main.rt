@@ -2667,6 +2667,11 @@ fn unload_payload(cx: i32, cz: i32) -> Vec<u8> {
 // Case fictive d'un objet en usage dans la main secondaire.
 const OFF_HAND: usize = 99;
 
+// Se mange ou se boit meme le ventre plein.
+fn always_usable(item: i16) -> bool {
+    item == 322 || item == 335 || item == 373 || items::is(item, "honey_bottle") || items::is(item, "suspicious_stew")
+}
+
 // ---------- Envoi / reception de paquets (compression apres login) ----------
 const COMPRESSION_THRESHOLD: usize = 256;
 
@@ -24924,7 +24929,11 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                     survival::consume(&world, eid, gamemode, uitem, umeta);
                     if gamemode != 1 {
                         let rest = survival::leftover(uitem, umeta);
-                        if let Some(slot) = inventory.get_mut(36 + uheld) {
+                        if uheld == OFF_HAND {
+                            if off.1 <= 1 { off = if rest > 0 { (rest, 1, 0, 0) } else { (-1, 0, 0, 0) }; off_nbt = Vec::new(); }
+                            else { off.1 = off.1.wrapping_sub(1); }
+                            send_offhand(&world, &tx, eid, pdim, off, &off_nbt);
+                        } else if let Some(slot) = inventory.get_mut(36 + uheld) {
                             if slot.1 <= 1 { *slot = if rest > 0 { (rest, 1, 0, 0) } else { (-1, 0, 0, 0) }; }
                             else { slot.1 = slot.1.wrapping_sub(1); }
                         }
@@ -26429,8 +26438,7 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                     } else if face == 255 && (survival::is_consumed(item, held_slot.2) || item == 261 || items::charges(item)) {
                         // Manger, boire et bander l'arc prennent du temps.
                         let hungry = { let g = world.lock(); g.players.iter().any(|p| p.eid == eid && p.food < 20) };
-                        let always = item == 322 || item == 335 || item == 373 || item == 261 || items::charges(item)
-                            || items::is(item, "honey_bottle") || items::is(item, "suspicious_stew");
+                        let always = always_usable(item) || item == 261 || items::charges(item);
                         let arrows = item != 261 && !items::is(item, "crossbow") || gamemode == 1 || inventory.iter().any(|v| v.0 == 262 && v.1 > 0)
                             || match inv_nbt.get(36 + held) { Some(n) => ench_level_of(held_slot, n, 51) > 0, None => false };
                         if arrows && (always || (hungry && gamemode != 1)) {
@@ -29140,6 +29148,17 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                                 off.1 = off.1.saturating_sub(1);
                                 if off.1 == 0 { off = (-1, 0, 0, 0); }
                                 send_offhand(&world, &tx, eid, pdim, off, &off_nbt);
+                            }
+                        }
+                        if off.1 > 0 && survival::is_consumed(off.0, off.2) {
+                            // Manger ou boire de la main secondaire.
+                            let hungry = { let g = world.lock(); g.players.iter().any(|p| p.eid == eid && p.food < 20) };
+                            if always_usable(off.0) || (hungry && gamemode != 1) {
+                                let now = { let g = world.lock(); g.tick };
+                                using = Some((off.0, off.2, OFF_HAND, now));
+                                survival::set_using(&world, eid, true, false);
+                                let snd = if food_value(off.0) > 0 { "random.eat" } else { "random.drink" };
+                                broadcast_dim(&world, pdim, eid, 0x29, &sound_payload(snd, px, py, pz, 0.5, 63));
                             }
                         }
                         if off.0 == 442 {
