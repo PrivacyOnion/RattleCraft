@@ -1960,7 +1960,21 @@ fn translate_out(conn: &mut Conn, id: u32, payload: &[u8]) -> Vec<(u32, Vec<u8>)
         }
         0x3F => {
             let channel = r.string();
-            if channel == "RC|Rocket" {
+            if channel == "RC|Raid" {
+                // La barre d'un raid : creer, retirer, vie, titre.
+                let action = r.u8();
+                let id = r.i32();
+                let health = r.f32();
+                let title = plain(&r.string());
+                let w = W::new().raw(&entity_uuid(id)).varint(action as u32);
+                let w = match action {
+                    0 => w.raw(&title).f32(health).varint(2).varint(0).u8(0),
+                    1 => w,
+                    2 => w.f32(health),
+                    _ => w.raw(&title),
+                };
+                out.push((0x0A, w.b));
+            } else if channel == "RC|Rocket" {
                 // La fusee accrochee a un joueur qui plane : le client en tire sa poussee.
                 let eid = r.i32();
                 let rider = r.i32();

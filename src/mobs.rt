@@ -48,7 +48,7 @@ pub static ALL: [Species; 43] = [
     s("vex", 112, 65, 65, 14, 9, 2, 3, &[], &[], 0),
     s("vindicator", 114, 54, 120, 24, 13, 2, 5, &[("388:0", 0, 1)], &[], 0),
     s("evoker", 35, 66, 66, 24, 0, 2, 10, &[("449:0", 1, 1), ("388:0", 0, 1)], &[], 0),
-    s("pillager", 80, 51, 51, 24, 0, 2, 5, &[("262:0", 0, 2)], &[], 0),
+    s("pillager", 80, 51, 51, 24, 0, 2, 5, &[("262:0", 0, 2), ("ominous_bottle", 0, 1)], &[], 0),
     s("ravager", 85, 54, 99, 100, 12, 2, 20, &[("421:0", 1, 1)], &[], 0),
     s("illusioner", 55, 51, 51, 32, 0, 2, 5, &[], &[], 0),
     s("piglin", 78, 57, 57, 16, 5, 1, 5, &[], &[], 0),
@@ -312,7 +312,7 @@ fn nearest(players: &[Seen], dim: i32, at: (f64, f64, f64), range: f64) -> Optio
 }
 
 /// Deplace un mob que son IA 1.8 ne sait pas mener.
-fn place(world: &World, eid: i32, dim: i32, to: (f64, f64, f64), yaw: f32) {
+pub fn place(world: &World, eid: i32, dim: i32, to: (f64, f64, f64), yaw: f32) {
     {
         let mut g = world.lock();
         for m in g.mobs.iter_mut() {

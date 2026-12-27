@@ -963,7 +963,7 @@ pub fn take_inbox(world: &World, eid: i32) -> Inbox {
 
 // Objets qu'on tient 32 ticks avant l'effet : nourriture, lait, potions a boire.
 pub fn is_consumed(item: i16, meta: i16) -> bool {
-    item == 335 || (item == 373 && meta & 16384 == 0) || food_value(item) > 0
+    item == 335 || (item == 373 && meta & 16384 == 0) || food_value(item) > 0 || items::is(item, "ominous_bottle")
 }
 
 // SIGTERM / Ctrl+C : previent les joueurs, sauvegarde, quitte.

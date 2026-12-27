@@ -25,6 +25,7 @@ mod newer;
 mod stations;
 mod mobs;
 mod items;
+mod raids;
 mod combat;
 mod modern;
 mod net;
@@ -2669,7 +2670,7 @@ const OFF_HAND: usize = 99;
 
 // Se mange ou se boit meme le ventre plein.
 fn always_usable(item: i16) -> bool {
-    item == 322 || item == 335 || item == 373 || items::is(item, "honey_bottle") || items::is(item, "suspicious_stew")
+    item == 322 || item == 335 || item == 373 || items::is(item, "ominous_bottle") || items::is(item, "honey_bottle") || items::is(item, "suspicious_stew")
 }
 
 // ---------- Envoi / reception de paquets (compression apres login) ----------
@@ -10297,6 +10298,8 @@ fn world_tick(world: World, queue: LogQueue) {
         if counter % 2 == 0 { enderman_stare(&world); }
         v26_elder_guardian_tick(&world, counter);
         if counter % 2 == 0 { mobs::tick(&world, counter); }
+        if counter % 4 == 0 { raids::march(&world); }
+        if counter % 20 == 0 { raids::tick(&world); }
         mob_voice_tick(&world, counter);
         let arrivals: Vec<(i32, i32, f64, f64, f64)> = { let mut g = world.lock(); g.arrivals.drain(..).collect() };
         for (kind, variant, x, y, z) in arrivals {
@@ -18822,7 +18825,8 @@ impl EntStore {
             if aggro {
                 ent_set_u8(&mut self.state, i, 1);
                 let (rdmg, rcd, proj) = ent_ranged_profile(kind, variant, difficulty);
-                if kind == 51 && variant == 0 {
+                // Stray, bogged, pillard : des archers comme le squelette.
+                if kind == 51 && (variant == 0 || mobs::species(variant).map(|s| s.shoots).unwrap_or(false)) {
                     // squelette : distance 15, strafe, tir cadence difficulte
                     if dist > 15.0 {
                         self.ent_move_toward(i, px, pz, self.step_speed(i, 1.0));
@@ -24927,6 +24931,7 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                 if !stop && survival::is_consumed(uitem, umeta) && now.wrapping_sub(since) >= 32 {
                     stop = true;
                     survival::consume(&world, eid, gamemode, uitem, umeta);
+                    if items::is(uitem, "ominous_bottle") { raids::omen(eid); }
                     if gamemode != 1 {
                         let rest = survival::leftover(uitem, umeta);
                         if uheld == OFF_HAND {

@@ -41,10 +41,14 @@ called AURA-Rattle, are in [docs/history](docs/history/CHANGELOG-aura-v2-v26.md)
 - **Newer items work**: trident, crossbow (stays loaded), goat horn, wind charge, mace smash, brush on
   suspicious sand and gravel, fish buckets, honey bottle and suspicious stew.
 - 1.21.1 players can eat and drink from the off hand.
+- **Raids**: drink an ominous bottle (pillagers drop it) near villagers. Waves of pillagers,
+  vindicators, ravagers, witches and evokers (3, 5 or 7 by difficulty), a boss bar on 1.21.1, gifts on
+  victory. A raid in progress is not saved.
 
 ### Fixed
 
 - A blow stronger than a mob's remaining health now kills it even when it drops nothing.
+- Strays, bogged and pillagers keep their distance and shoot instead of walking into the player.
 - **Blocks of 1.9 to 1.12**: purpur, end stone bricks, end rods, chorus, beetroots, dirt paths, magma, bone and
   nether wart blocks, red nether bricks, observers, shulker boxes, glazed terracotta, concrete and concrete
   powder, with their recipes and furnace recipes. Powder falls and hardens in water, magma burns, beetroot
