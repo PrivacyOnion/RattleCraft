@@ -439,6 +439,30 @@ SUITES: Tuple[SuiteSpec, ...] = (
         kind="self_managed",
         notes="self-managed server; receives RATTLESTONE_BIN (excluded by --fast)",
     ),
+    SuiteSpec(
+        name="test_proof_dupes.py",
+        file="test_proof_dupes.py",
+        kind="self_managed",
+        notes="item duplications that must stay closed (excluded by --fast)",
+    ),
+    SuiteSpec(
+        name="test_proof_stations.py",
+        file="test_proof_stations.py",
+        kind="self_managed",
+        notes="the function blocks of 1.14 to 1.21 and the recipes (excluded by --fast)",
+    ),
+    SuiteSpec(
+        name="test_proof_new_items.py",
+        file="test_proof_new_items.py",
+        kind="self_managed",
+        notes="the items added after 1.8 (excluded by --fast)",
+    ),
+    SuiteSpec(
+        name="test_proof_new_mobs.py",
+        file="test_proof_new_mobs.py",
+        kind="self_managed",
+        notes="the mobs added after 1.8 (excluded by --fast)",
+    ),
 )
 
 

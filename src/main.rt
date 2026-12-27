@@ -23,6 +23,8 @@ mod machines;
 mod legacy;
 mod newer;
 mod stations;
+mod mobs;
+mod items;
 mod combat;
 mod modern;
 mod net;
@@ -3014,6 +3016,8 @@ fn max_durability(item: i16) -> i32 {
     rules::gameplay::item_max_durability_1to1(item)
 }
 fn weapon_damage(item: i16) -> f32 {
+    if items::is(item, "mace") { return 6.0; }
+    if items::is(item, "trident") { return 9.0; }
     rules::gameplay::weapon_base_dmg_1to1(item)
 }
 fn armor_points(item: i16) -> i32 {
@@ -3378,7 +3382,7 @@ fn particle_payload(pid: i32, x: f64, y: f64, z: f64, count: i32) -> Vec<u8> {
 fn spawn_mob_payload(eid: i32, kind: i32, x: f64, y: f64, z: f64) -> Vec<u8> {
     let mut p = Vec::new();
     write_varint(&mut p, eid as u32);
-    p.push(kind as u8);
+    p.push(mobs::look(eid, kind) as u8);
     p.extend_from_slice(&((x * 32.0) as i32).to_be_bytes());
     p.extend_from_slice(&((y * 32.0) as i32).to_be_bytes());
     p.extend_from_slice(&((z * 32.0) as i32).to_be_bytes());
@@ -3802,6 +3806,7 @@ fn spawn_mob_variant(world: &World, kind: i32, variant: i32,
         if kind == 120 { ent_ensure_villager_locked(&mut g, eid, variant); }
         (eid, hp, flags, age)
     };
+    mobs::tag(eid, kind, variant);
     broadcast_dim(world, dim, -1, 0x0F, &spawn_mob_payload(eid, kind, x, y, z));
     if ent_managed(kind) {
         broadcast_dim(world, dim, -1, 0x1C,
@@ -3811,7 +3816,16 @@ fn spawn_mob_variant(world: &World, kind: i32, variant: i32,
     if kind == 100 { horse_register(world, eid, variant); horse_broadcast_metadata(world, eid); }
     // v18 equipement mobs: arme/armure deterministes (zombie/squelette/
     // pigman), paquets Entity Equipment 0x04 slots 0..4.
-    if kind == 54 || kind == 51 || kind == 57 {
+    if let Some(s) = mobs::species(variant) {
+        let held: i16 = match s.name {
+            "pillager" => newer::item_id("crossbow").unwrap_or(261),
+            "stray" | "bogged" | "illusioner" => 261,
+            "vindicator" => 258, "vex" => 267, "piglin" => 283, "piglin_brute" => 286,
+            "drowned" => if hash2i(eid, kind, 0xD0) % 12 == 0 { newer::item_id("trident").unwrap_or(-1) } else { -1 },
+            _ => -1,
+        };
+        if held > 0 { broadcast_dim(world, dim, -1, 0x04, &v18_equipment_payload(eid, 0, held)); }
+    } else if kind == 54 || kind == 51 || kind == 57 {
         let h = hash2i(eid, kind, 0xE9019);
         let weapon: i16 = if kind == 51 { 261 } else if kind == 57 { 283 }
             else if h % 5 == 0 { 267 } else if h % 5 == 1 { 272 } else { -1 };
@@ -3944,6 +3958,8 @@ fn ent_metadata_payload(eid: i32, kind: i32, variant: i32, hp: i32,
     write_varint(&mut p, eid as u32);
     meta_push_byte(&mut p, 0, 0);
     meta_push_float(&mut p, 6, hp.max(0) as f32);
+    if mobs::plain_look(eid) { p.push(127); return p; }
+    let variant = if mobs::species(variant).is_some() { 0 } else { variant };
     if (kind >= 90 && kind <= 101) || kind == 120 {
         meta_push_byte(&mut p, 12, (age.clamp(-1, 0) & 0xFF) as u8);
     }
@@ -4048,17 +4064,19 @@ fn ent_damage_locked(g: &mut Shared, eid: i32, dmg: i32, source: i32,
         let store = ent_store_mut(g, dim);
         let idx = store.index_of(eid);
         if idx < 0 {
-            (-1, Vec::new(), next_eid)
+            (None, Vec::new(), next_eid)
         } else {
             store.next_eid = next_eid;
             store.damage_at(idx as usize, dmg, source, looting);
-            let hp = ent_get_i32(&store.hp, idx as usize);
+            let hp = Some(ent_get_i32(&store.hp, idx as usize).max(0));
             let evs = store.take_events();
             (hp, evs, store.next_eid)
         }
     };
     g.next_eid = new_next;
-    if hp >= 0 || !evs.is_empty() {
+    // Un coup plus fort que la vie restante tue aussi : sans butin il laissait
+    // un mob mort a l'ecran.
+    if let Some(hp) = hp {
         for m in g.mobs.iter_mut() {
             if m.eid == eid { m.hp = hp; }
         }
@@ -4883,11 +4901,13 @@ fn ent_apply_events(world: &World, events: Vec<(i32, i32, i32, i32, i32)>) {
                     let dmg = if level == 1 { (normal / 2.0 + 1.0).min(normal) }
                         else if level >= 3 { normal * 1.5 } else { normal };
                     let _ = survival::mob_melee(world, eid, dim, (mx, my, mz), dmg,
-                                                if b > 0 { Some((effect_id, b)) } else { None });
+                                                mobs::melee_effect(eid)
+                                                    .or(if b > 0 { Some((effect_id, b)) } else { None }));
                 }
             }
             2 => {
                 // Tir : b projectile w19 -> kind objet main.
+                if mobs::species(variant).map(|s| !s.shoots).unwrap_or(false) { continue; }
                 if b == 6 {
                     // Beam gardien : degats directs joueur ref + particules.
                     {
@@ -4994,6 +5014,7 @@ fn ent_apply_events(world: &World, events: Vec<(i32, i32, i32, i32, i32)>) {
                     !exists
                 };
                 if created && kind > 0 {
+                    mobs::tag(eid, kind, variant);
                     broadcast_dim(world, dim, -1, 0x0F,
                                   &spawn_mob_payload(eid, kind, mx, my, mz));
                     broadcast_dim(world, dim, -1, 0x1C,
@@ -5121,6 +5142,7 @@ fn ent_apply_events(world: &World, events: Vec<(i32, i32, i32, i32, i32)>) {
                         if m.eid == eid { m.kind = a; }
                     }
                 }
+                mobs::tag(eid, a, variant);
                 broadcast_dim(world, dim, -1, 0x13, &destroy_payload(eid));
                 broadcast_dim(world, dim, -1, 0x0F,
                               &spawn_mob_payload(eid, a, mx, my, mz));
@@ -6347,6 +6369,7 @@ fn load_mob_locked(g: &mut Shared, kind: i32, variant: i32,
                    anger: i32, home_x: f32, home_z: f32) -> i32 {
     let eid = g.next_eid;
     g.next_eid = g.next_eid.wrapping_add(1);
+    mobs::tag(eid, kind, variant);
     let (store_hp, _, store_age) =
         ent_spawn_locked(g, eid, kind, variant, x, y, z, dim);
     let final_hp = if hp > 0 { hp } else { store_hp };
@@ -9683,6 +9706,10 @@ fn passive_spawn_tick(world: &World) {
         let mut counts: [i32; 3] = [0, 0, 0];
         for m in g.mobs.iter() {
             if m.dim != 0 { continue; }
+            if let Some(s) = mobs::of(m.eid) {
+                if s.category < 2 { counts[if s.ai == 94 { 1 } else { 0 }] += 1; }
+                continue;
+            }
             match m.kind { 90 | 91 | 92 | 93 | 95 | 96 | 98 | 100 | 101 => counts[0] += 1, 94 => counts[1] += 1, 65 => counts[2] += 1, _ => {} }
         }
         (chunks, players, counts, g.time.rem_euclid(24000) < 12000)
@@ -9690,7 +9717,7 @@ fn passive_spawn_tick(world: &World) {
     if chunks.is_empty() { return; }
     let mut counts = counts;
     let caps: [i32; 3] = [10, 5, 15];
-    let mut spawns: Vec<(i32, f64, f64, f64)> = Vec::new();
+    let mut spawns: Vec<(i32, f64, f64, f64, i32)> = Vec::new();
     {
         let mut g = world.lock();
         let mut rng = g.world_rng;
@@ -9714,6 +9741,17 @@ fn passive_spawn_tick(world: &World) {
                 8 | 9 => (94, top - bridge::world::v25_rng_int(&mut rng, 3), 1),
                 _ => (0, 0, 0),
             };
+            let surface = matches!(ground, 2 | 12 | 78 | 80 | 110);
+            let other = if ground == 8 || ground == 9 || (surface && day) {
+                mobs::passive(biome_at(x, z, top), ground, top, day, &mut rng)
+            } else { None };
+            let (kind, variant, y, group) = match other {
+                Some((k, v)) => {
+                    let wet = ground == 8 || ground == 9;
+                    (k, v, if wet { y.min(top) } else { top + 1 }, if wet { 1usize } else { 0 })
+                }
+                None => (kind, -1, y, group),
+            };
             if kind != 0 && counts[group] < caps[group] && far(x as f64, y as f64, z as f64)
                 && (group == 1 || (block(&g, x, y, z) == 0 && block(&g, x, y + 1, z) == 0)) {
                 let pack = 1 + bridge::world::v25_rng_int(&mut rng, 4);
@@ -9723,7 +9761,7 @@ fn passive_spawn_tick(world: &World) {
                         else { block(&g, px, y, pz) == 0 && block(&g, px, y - 1, pz) == ground };
                     if !open || counts[group] >= caps[group] { continue; }
                     counts[group] += 1;
-                    spawns.push((kind, px as f64 + 0.5, y as f64, pz as f64 + 0.5));
+                    spawns.push((kind, px as f64 + 0.5, y as f64, pz as f64 + 0.5, variant));
                 }
             }
             // Chauves-souris : une poche d'air sombre sous un plafond.
@@ -9735,7 +9773,7 @@ fn passive_spawn_tick(world: &World) {
                     let lit = [(1, 0), (-1, 0), (0, 1), (0, -1)].iter().any(|d| light_emission(block(&g, x + d.0, y, z + d.1)) > 7);
                     if roofed && !lit && far(x as f64, y as f64, z as f64) {
                         counts[2] += 1;
-                        spawns.push((65, x as f64 + 0.5, y as f64, z as f64 + 0.5));
+                        spawns.push((65, x as f64 + 0.5, y as f64, z as f64 + 0.5, -1));
                         break;
                     }
                 }
@@ -9743,7 +9781,10 @@ fn passive_spawn_tick(world: &World) {
         }
         g.world_rng = rng;
     }
-    for (kind, x, y, z) in spawns { spawn_mob(world, kind, x, y, z, 0); }
+    for (kind, x, y, z, variant) in spawns {
+        if variant < 0 { spawn_mob(world, kind, x, y, z, 0); }
+        else { spawn_mob_variant(world, kind, variant, x, y, z, 0); }
+    }
 }
 
 // Une citrouille posee sur deux blocs de neige, ou sur un T de fer, donne
@@ -10058,7 +10099,17 @@ fn rc24_hostile_spawn_tick(world: &World, _counter: u64) {
         spawns
     };
     for (kind, sx, sy, sz, dim) in to_spawn.iter() {
-        if *kind == 54 {
+        let (shaped, variant) = {
+            let biome = biome_at(block_coord(*sx), block_coord(*sz), *sy as i32);
+            let mut g = world.lock();
+            let mut rng = g.world_rng;
+            let found = mobs::hostile(*kind, *dim, biome, &mut rng);
+            g.world_rng = rng;
+            found
+        };
+        if variant >= 0 {
+            spawn_mob_variant(world, shaped, variant, *sx, *sy, *sz, *dim);
+        } else if *kind == 54 {
             let roll = { let mut g = world.lock(); bridge::world::v25_rng_int(&mut g.world_rng, 400) };
             let variant = (if roll % 20 == 0 { 2 } else { 0 }) + (if roll / 20 == 0 { 1 } else { 0 });
             spawn_mob_variant(world, *kind, variant, *sx, *sy, *sz, *dim);
@@ -10240,6 +10291,7 @@ fn world_tick(world: World, queue: LogQueue) {
         enderman_tick(&world);
         if counter % 2 == 0 { enderman_stare(&world); }
         v26_elder_guardian_tick(&world, counter);
+        if counter % 2 == 0 { mobs::tick(&world, counter); }
         mob_voice_tick(&world, counter);
         let arrivals: Vec<(i32, i32, f64, f64, f64)> = { let mut g = world.lock(); g.arrivals.drain(..).collect() };
         for (kind, variant, x, y, z) in arrivals {
@@ -14310,7 +14362,7 @@ fn admin_exec(world: &World, ctx: &CmdCtx,
                 if kind == 54 && tag.contains("IsVillager:1") { variant |= 1; }
                 if kind == 54 && tag.contains("IsBaby:1") { variant |= 2; }
                 if kind == 51 && tag.contains("SkeletonType:1") { variant = 1; }
-                if kind == 120 {
+                if kind == 120 && mobs::species(variant).is_none() {
                     variant = match (0..6).find(|n| tag.contains(&format!("Profession:{}", n))) {
                         Some(n) => n,
                         None => random_profession(world),
@@ -17567,6 +17619,7 @@ fn ent_is_mob_kind(kind: u8) -> bool {
 
 // Categorie : 0 passif 1 neutre 2 hostile 3 boss 4 utilitaire/golem 5 ambiant
 fn ent_mob_category(kind: u8, variant: i32) -> i32 {
+    if let Some(s) = mobs::species(variant) { return s.category; }
     if kind == 63 || kind == 64 { 3 }
     else if kind == 65 { 5 }
     else if kind == 97 || kind == 99 { 4 }
@@ -17583,6 +17636,10 @@ fn ent_mob_category(kind: u8, variant: i32) -> i32 {
 // (hp, largeur x100, hauteur x100, vitesse attribut x1000, follow range,
 //  armure points, xp de base si tue par joueur ; -1 = aleatoire 1..3 animaux)
 fn ent_mob_stats(kind: u8, variant: i32) -> (i32, i32, i32, i32, i32, i32, i32) {
+    if let Some(s) = mobs::species(variant) {
+        let b = ent_mob_stats(kind, 0);
+        return (s.hp, b.1, b.2, b.3, b.4, b.5, s.xp);
+    }
     if kind == 50 { (20, 60, 170, 250, 16, 0, 5) }        // creeper
     else if kind == 51 { (20, 60, 199, 250, 16, 0, 5) }   // squelette
     else if kind == 52 { (16, 140, 90, 300, 16, 0, 5) }   // araignee
@@ -17632,6 +17689,7 @@ fn ent_mob_stats(kind: u8, variant: i32) -> (i32, i32, i32, i32, i32, i32, i32) 
 
 // Attribut degats melee vanilla (avant scaling difficulte). 0 = pas de melee.
 fn ent_melee_attr(kind: u8, variant: i32) -> i32 {
+    if let Some(s) = mobs::species(variant) { return s.melee; }
     if kind == 52 || kind == 59 { 2 }
     else if kind == 53 { 50 }
     else if kind == 54 { 3 }
@@ -17669,6 +17727,10 @@ fn ent_melee_damage(kind: u8, variant: i32, difficulty: i32, rng: &mut u64) -> i
 // Degats a distance de reference (normal) + intervalle de tir en ticks.
 fn ent_ranged_profile(kind: u8, variant: i32, difficulty: i32) -> (i32, i32, i32) {
     // (degats, intervalle ticks, projectile)
+    if let Some(s) = mobs::species(variant) {
+        if !s.shoots { return (0, 0, 0); }
+        return (4, if difficulty <= 1 { 40 } else if difficulty == 2 { 30 } else { 20 }, 0);
+    }
     if kind == 51 && variant == 0 {
         // squelette arc : cadence selon difficulte 1.8 (40/30/20)
         let cd = if difficulty <= 1 { 40 } else if difficulty == 2 { 30 } else { 20 };
@@ -17684,13 +17746,16 @@ fn ent_ranged_profile(kind: u8, variant: i32, difficulty: i32) -> (i32, i32, i32
 }
 
 fn ent_fire_immune(kind: u8, variant: i32) -> bool {
+    if let Some(s) = mobs::species(variant) { return s.flags & mobs::FIRE_PROOF != 0; }
     kind == 56 || kind == 57 || kind == 61 || kind == 62 || kind == 63
         || kind == 64 || (kind == 51 && variant == 1)
 }
 fn ent_undead(kind: u8, variant: i32) -> bool {
+    if let Some(s) = mobs::species(variant) { return s.flags & mobs::UNDEAD != 0; }
     kind == 51 || kind == 54 || kind == 57 || kind == 53 || kind == 100 && variant >= 3
 }
 fn ent_burns_in_sun(kind: u8, variant: i32) -> bool {
+    if let Some(s) = mobs::species(variant) { return s.flags & mobs::BURNS != 0; }
     // zombie + squelette normal ; wither squelette et pigman immunises
     kind == 54 || (kind == 51 && variant == 0)
 }
@@ -17752,6 +17817,7 @@ fn ent_drop_roll(kind: u8, variant: i32, looting: i32, player_kill: bool,
     let loot = looting.clamp(0, 3);
     let bonus = if loot > 0 { ent_rng_range(rng, 0, loot) } else { 0 };
     let rare_pm = 25 + 10 * loot; // 2,5 % + 1 %/niveau, en pour-mille
+    if let Some(s) = mobs::species(variant) { return mobs::drops(s, loot, rng); }
     if kind == 50 {
         ent_push_drop(&mut v, 289, 0, ent_rng_range(rng, 0, 2) + bonus); // poudre
         // disque si tue par fleche squelette : gere par l'appelant (source)
@@ -18158,7 +18224,11 @@ impl EntStore {
     // Nourrir reproduction : amour 600 ticks adulte, croissance bebe +10 %.
     fn feed_breed(&mut self, i: usize, item: i32) -> bool {
         let kind = ent_get_u8(&self.kind, i);
-        if !ent_breed_food(kind, item) || ent_get_u8(&self.state, i) == 4 { return false; }
+        let eats = match mobs::species(ent_get_i32(&self.variant, i)) {
+            Some(s) => mobs::eats(s, item),
+            None => ent_breed_food(kind, item),
+        };
+        if !eats || ent_get_u8(&self.state, i) == 4 { return false; }
         if ent_get_i32(&self.age, i) < 0 {
             let age = ent_get_i32(&self.age, i);
             ent_set_i32(&mut self.age, i, age + (0 - age) / 10);
@@ -18934,6 +19004,8 @@ impl EntStore {
                 while j < n {
                     if ent_get_i32(&self.love, j) > 0
                         && ent_get_u8(&self.state, j) != 4
+                        && (ent_get_i32(&self.variant, i).max(ent_get_i32(&self.variant, j)) < mobs::SPECIES
+                            || ent_get_i32(&self.variant, i) == ent_get_i32(&self.variant, j))
                         && ent_breed_compatible(ent_get_u8(&self.kind, i),
                                             ent_get_u8(&self.kind, j)) {
                         let dx = ent_get_f32(&self.x, i) - ent_get_f32(&self.x, j);
@@ -18944,7 +19016,9 @@ impl EntStore {
                             let kb = ent_get_u8(&self.kind, j);
                             let baby_kind = if ka == kb { ka }
                                 else if ent_rng_chance_pm(&mut self.rng, 500) { ka } else { kb };
-                            let variant = if baby_kind == 91 {
+                            let variant = if ent_get_i32(&self.variant, i) >= mobs::SPECIES {
+                                ent_get_i32(&self.variant, i)
+                            } else if baby_kind == 91 {
                                 // couleur mouton : melange parents ou l'un des deux
                                 ent_get_i32(&self.variant, i)
                             } else if baby_kind == 95 || baby_kind == 98 { 1 }
@@ -19470,7 +19544,7 @@ fn ent_kind_from_lower_name(name: &str) -> (i32, i32) {
         "rabbit" => (101, 0),
         "killerrabbit" => (101, 99),
         "villager" => (120, 0),
-        _ => (0, 0),
+        other => mobs::resolve(other).unwrap_or((0, 0)),
     }
 }
 
@@ -26032,6 +26106,7 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                                 }
                                 jb
                             };
+                            let fall_dist = items::fall_after_wind(eid, py, fall_dist);
                             let (dmg, bounced) = rules::world::fall_damage_1to1(fall_dist as f32, jump_lvl, 0, landing_id);
                             if bounced {
                                 let bounce_vy = (fall_dist * 0.18).clamp(0.45, 1.35);
@@ -26058,7 +26133,7 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                     last_y = py;
                     // Ramassage drops proches (v19 physique items)
                     if v19_pickup_near(&world, pdim, px, py, pz, eid, gamemode, &mut inventory)
-                        | survival::pickup_arrows(&world, pdim, px, py, pz, eid, gamemode, &mut inventory) {
+                        | survival::pickup_arrows(&world, pdim, px, py, pz, eid, gamemode, &mut inventory, &mut inv_nbt) {
                         tags::unpack_all(&mut inventory, &mut inv_nbt);
                         let _ = send_packet(&tx, true, 0x30, &window_items_payload_nbt(&inventory, &inv_nbt));
                     }
@@ -26189,6 +26264,15 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                                             let _ = ench_wear(slot, &bow_nbt, 1, false, now);
                                         }
                                     }
+                                    let _ = send_packet(&tx, true, 0x30, &window_items_payload_nbt(&inventory, &inv_nbt));
+                                }
+                            }
+                        }
+                        if let Some((uitem, _, uheld, since)) = using {
+                            if items::charges(uitem) && uheld == held {
+                                let now = { let g = world.lock(); g.tick };
+                                if items::release(&world, eid, gamemode == 1, held, now.wrapping_sub(since) as i32,
+                                                  &mut inventory, &mut inv_nbt, (px, py, pz), pyaw, ppitch, pdim) {
                                     let _ = send_packet(&tx, true, 0x30, &window_items_payload_nbt(&inventory, &inv_nbt));
                                 }
                             }
@@ -26339,17 +26423,21 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                         let now = { let g = world.lock(); g.tick };
                         using = Some((item, held_slot.2, held, now));
                         survival::raise_shield(&world, eid);
-                    } else if face == 255 && (survival::is_consumed(item, held_slot.2) || item == 261) {
+                    } else if face == 255 && items::use_air(&world, eid, gamemode == 1, held, &mut inventory, &mut inv_nbt,
+                                                           (px, py, pz), pyaw, ppitch, pdim) {
+                        let _ = send_packet(&tx, true, 0x30, &window_items_payload_nbt(&inventory, &inv_nbt));
+                    } else if face == 255 && (survival::is_consumed(item, held_slot.2) || item == 261 || items::charges(item)) {
                         // Manger, boire et bander l'arc prennent du temps.
                         let hungry = { let g = world.lock(); g.players.iter().any(|p| p.eid == eid && p.food < 20) };
-                        let always = item == 322 || item == 335 || item == 373 || item == 261;
-                        let arrows = item != 261 || gamemode == 1 || inventory.iter().any(|v| v.0 == 262 && v.1 > 0)
+                        let always = item == 322 || item == 335 || item == 373 || item == 261 || items::charges(item)
+                            || items::is(item, "honey_bottle") || items::is(item, "suspicious_stew");
+                        let arrows = item != 261 && !items::is(item, "crossbow") || gamemode == 1 || inventory.iter().any(|v| v.0 == 262 && v.1 > 0)
                             || match inv_nbt.get(36 + held) { Some(n) => ench_level_of(held_slot, n, 51) > 0, None => false };
                         if arrows && (always || (hungry && gamemode != 1)) {
                             let now = { let g = world.lock(); g.tick };
                             using = Some((item, held_slot.2, held, now));
                             survival::set_using(&world, eid, true, false);
-                            if item != 261 {
+                            if item != 261 && !items::charges(item) {
                                 let snd = if food_value(item) > 0 { "random.eat" } else { "random.drink" };
                                 broadcast_dim(&world, pdim, eid, 0x29, &sound_payload(snd, px, py, pz, 0.5, 63));
                             }
@@ -26686,6 +26774,9 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                         for (prop, val) in rules::gameplay::furnace_window_props(fst.0, fst.2, fst.1).iter() {
                             send_window_property(&tx, 2, *prop, *val);
                         }
+                    } else if face != 255 && (sneaking || !matches!(target_id, 23 | 54 | 58 | 61 | 62 | 116 | 117 | 130 | 138 | 145 | 146 | 154 | 158))
+                        && items::use_on(&world, pdim, (x, y, z), face, held, &mut inventory, gamemode == 1) {
+                        let _ = send_packet(&tx, true, 0x30, &window_items_payload_nbt(&inventory, &inv_nbt));
                     } else if face != 255 && matches!(stations::use_on(&world, pdim, (x, y, z), sneaking,
                             &mut inventory, &mut inv_nbt, held, gamemode == 1), stations::Use::Done | stations::Use::Spawn) {
                         if pdim == -1 && block_at_dim(&world, pdim, x, y, z) >> 4 == newer::block_id("respawn_anchor") && item != 89 {
@@ -26810,6 +26901,7 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                         let ddz = pz - (z as f64 + 0.5);
                         let bout = bridge::gameplay::bed_sleep_live(wtime, is_thunder, pdim, monster_near, ddx*ddx+ddy*ddy+ddz*ddz, eid, x, y, z);
                         if bout.can_sleep {
+                            mobs::slept(&name, world.lock().tick);
                             spawn_dim = 0; spawn_x = x; spawn_y = y; spawn_z = z; spawn_forced = false; has_spawnpoint = true;
                             broadcast_dim(&world, pdim, -1, 0x0A, &bout.use_bed_0x0a_payload);
                             { let mut g = world.lock(); g.time = bout.morning_time; g.dirty = true; g.dirty_seq = g.dirty_seq.wrapping_add(1); }
@@ -28186,6 +28278,32 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                         let _ = send_packet(&tx, true, 0x30, &items);
                         continue;
                     }
+                    if action_type != 1 {
+                        // Donner un objet a un allay, ou prendre un poisson au seau.
+                        let at = world.lock().mobs.iter().find(|m| m.eid == target_eid).map(|m| (m.x, m.y, m.z));
+                        let hand = held_slot_bv;
+                        if hand.0 > 0 && hand.1 > 0 && at.map(|a| mobs::give(target_eid, a, eid, hand.0)).unwrap_or(false) {
+                            continue;
+                        }
+                        if hand.0 == 325 {
+                            if let Some(full) = items::scoop(target_eid) {
+                                {
+                                    let mut g = world.lock();
+                                    g.mobs.retain(|m| m.eid != target_eid);
+                                    ent_remove_locked(&mut g, target_eid);
+                                }
+                                broadcast_dim(&world, pdim, -1, 0x13, &destroy_payload(target_eid));
+                                if let Some(slot) = inventory.get_mut(36 + held) {
+                                    if slot.1 <= 1 { *slot = (full, 1, 0, 0); }
+                                    else if survival::store_item(&mut inventory, (full, 1, 0, 0)) {
+                                        if let Some(slot) = inventory.get_mut(36 + held) { slot.1 -= 1; }
+                                    }
+                                }
+                                let _ = send_packet(&tx, true, 0x30, &window_items_payload_nbt(&inventory, &inv_nbt));
+                                continue;
+                            }
+                        }
+                    }
                     let bv = boss_vehicle_use_entity(&world, eid, target_eid, action_type, held_slot_bv.0, held_slot_bv.2, pdim);
                     if bv == 2 && gamemode == 0 {
                         if let Some(slot) = inventory.get_mut(36 + held) {
@@ -28214,6 +28332,18 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                         let held_nbt = match inv_nbt.get(36 + held) { Some(v) => v.clone(), None => Vec::new() };
                         survival::player_attacks_player(&world, eid, target_eid, held_slot, &held_nbt,
                             fall_dist > 0.0 && !on_ground, pyaw, pdim, gamemode, &name, charge);
+                        let extra = if items::is(held_slot.0, "mace") && !on_ground { items::smash(fall_dist) } else { 0.0 };
+                        if extra > 0.0 {
+                            let mut g = world.lock();
+                            let tick = g.tick;
+                            for p in g.players.iter_mut() {
+                                if p.eid == target_eid {
+                                    let _ = survival::player_hurt(p, weapon_damage(held_slot.0) + extra, survival::HURT_MELEE, false, tick);
+                                }
+                            }
+                            fall_dist = 0.0;
+                            let _ = send_packet(&tx, true, 0x12, &velocity_payload(eid, 0.0, 0.6, 0.0));
+                        }
                         if gamemode != 1 && max_durability(held_slot.0) > 0 {
                             let cost = survival::attack_wear(held_slot.0);
                             if let Some(slot) = inventory.get_mut(36 + held) {
@@ -28361,8 +28491,14 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                             let mut interact = (false, 0, -1i16, false, false);
                             let mut extra_pkt: Option<(u32, Vec<u8>)> = None;
                             if action_type == 1 && !boss_invul {
-                                let whole = survival::mob_whole_damage(&mut g, target_eid, dmg);
+                                // La masse frappe d'autant plus fort que l'on tombe.
+                                let extra = if items::is(held_slot.0, "mace") && !on_ground { items::smash(fall_dist) } else { 0.0 };
+                                let whole = survival::mob_whole_damage(&mut g, target_eid, dmg + extra);
                                 ent_events = ent_damage_locked(&mut g, target_eid, whole, 0, looting);
+                                if extra > 0.0 {
+                                    fall_dist = 0.0;
+                                    let _ = send_packet(&tx, true, 0x12, &velocity_payload(eid, 0.0, 0.6, 0.0));
+                                }
                                 // Coup d'epee bien recharge, a l'arret : il balaie les voisins.
                                 let sweeps = charge.map(combat::strong).unwrap_or(false) && combat::is_sword(held_slot.0)
                                     && on_ground && !crit && !effects.map(|i| g.players[i].sprinting).unwrap_or(false);

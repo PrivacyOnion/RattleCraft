@@ -10,6 +10,8 @@ pub fn weapon(item: i16) -> (f32, f32) {
         let hoe = crate::newer::like_item(item) == 293 || matches!(crate::newer::like_item(item), 310..=313);
         return (if hoe { damage } else { damage + 1.0 }, speed);
     }
+    if crate::items::is(item, "mace") { return (6.0, 0.6); }
+    if crate::items::is(item, "trident") { return (9.0, 1.1); }
     match item {
         // epees : bois et or, pierre, fer, diamant
         268 | 283 => (4.0, 1.6), 272 => (5.0, 1.6), 267 => (6.0, 1.6), 276 => (7.0, 1.6),

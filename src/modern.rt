@@ -406,11 +406,12 @@ fn skip_nbt(r: &mut R, kind: u8, depth: u32) {
 // Ce que porte un objet en plus : enchantements (ids 1.8), nom donne et,
 // pour un livre, ses pages, son titre et son auteur.
 #[derive(Drop)]
-struct Extra { ench: Vec<(u32, u32)>, name: String, pages: Vec<String>, title: String, author: String }
+struct Extra { ench: Vec<(u32, u32)>, name: String, pages: Vec<String>, title: String, author: String, charged: bool }
 
 impl Extra {
     fn none() -> Extra {
-        Extra { ench: Vec::new(), name: String::new(), pages: Vec::new(), title: String::new(), author: String::new() }
+        Extra { ench: Vec::new(), name: String::new(), pages: Vec::new(), title: String::new(), author: String::new(),
+                charged: false }
     }
 }
 
@@ -450,6 +451,8 @@ fn read_tag(r: &mut R, extra: &mut Extra) {
                 if inner != 8 || r.done() { break; }
                 extra.pages.push(nbt_string(r));
             }
+        } else if kind == 1 && name == "Charged" {
+            extra.charged = r.u8() != 0;
         } else if kind == 8 && name == "title" {
             extra.title = nbt_string(r);
         } else if kind == 8 && name == "author" {
@@ -541,7 +544,7 @@ fn new_slot_with(w: W, item: (i16, u8, i16), extra: &Extra) -> W {
         .filter_map(|(old, level)| t.enchantments.get(old).map(|new| (*new, *level)))
         .collect();
     let added = (wear > 0) as u32 + (!ench.is_empty()) as u32 + (!extra.name.is_empty()) as u32
-        + potion.is_some() as u32 + map.is_some() as u32 + written as u32 + writable as u32;
+        + potion.is_some() as u32 + map.is_some() as u32 + written as u32 + writable as u32 + extra.charged as u32;
     let mut w = w.varint(count as u32).varint(new_id).varint(added).varint(0);
     if wear > 0 {
         w = w.varint(3).varint(wear as u32); // composant "damage"
@@ -557,6 +560,10 @@ fn new_slot_with(w: W, item: (i16, u8, i16), extra: &Extra) -> W {
     }
     if let Some(number) = map {
         w = w.varint(26).varint(number); // "map_id"
+    }
+    if extra.charged {
+        // "charged_projectiles" : une fleche, l'arbalete se montre chargee.
+        w = new_slot(w.varint(29).varint(1), (262, 1, 0));
     }
     if let Some(kind) = potion {
         // "potion_contents" : la potion, sans couleur ni effets a la carte.
@@ -1456,6 +1463,8 @@ fn fixed(r: &mut R) -> (f64, f64, f64) {
 
 // ------------------------------------------------------------------- sons
 fn sound_name(old: &str) -> Option<String> {
+    // Un son que la 1.8.9 n'a pas garde son nom moderne.
+    if let Some(name) = old.strip_prefix("new:") { return Some(name.to_string()); }
     let parts: Vec<&str> = old.split('.').collect();
     let word = |i: usize| parts.get(i).copied().unwrap_or("");
     let material = |m: &str| match m {
@@ -1711,7 +1720,8 @@ fn translate_out(conn: &mut Conn, id: u32, payload: &[u8]) -> Vec<(u32, Vec<u8>)
             if kind == 70 {
                 data = block_state((((data & 0xFFF) << 4) | ((data >> 12) & 15)) as u16);
             }
-            out.push((0x01, spawn(eid, &entity_uuid(eid), entity_type(&format!("o{}", kind)),
+            let own = crate::mobs::modern_of(eid);
+            out.push((0x01, spawn(eid, &entity_uuid(eid), own.unwrap_or_else(|| entity_type(&format!("o{}", kind))),
                                   at, yaw, pitch, data, velocity)));
         }
         0x0F => {
@@ -1720,9 +1730,12 @@ fn translate_out(conn: &mut Conn, id: u32, payload: &[u8]) -> Vec<(u32, Vec<u8>)
             let at = fixed(&mut r);
             let (yaw, pitch, _head) = (r.u8(), r.u8(), r.u8());
             let velocity = (r.i16(), r.i16(), r.i16());
-            conn.mobs.insert(eid, kind);
+            // Un mob d'apres la 1.8 n'a pas les memes cases : 255 ne garde que
+            // ce que tout etre vivant a.
+            let own = crate::mobs::modern_of(eid);
+            conn.mobs.insert(eid, if own.is_some() { 255 } else { kind });
             conn.players.remove(&eid);
-            out.push((0x01, spawn(eid, &entity_uuid(eid), entity_type(&format!("{}", kind)),
+            out.push((0x01, spawn(eid, &entity_uuid(eid), own.unwrap_or_else(|| entity_type(&format!("{}", kind))),
                                   at, yaw, pitch, 0, velocity)));
             boss_bar(conn, eid, kind, &mut out);
             if let Some(m) = metadata(conn, eid, &mut r) { out.push((0x58, m)); }

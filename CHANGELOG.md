@@ -35,6 +35,15 @@ called AURA-Rattle, are in [docs/history](docs/history/CHANGELOG-aura-v2-v26.md)
   respawn anchor, bell; an axe strips logs and scrapes copper, honeycomb waxes it.
 - **Recipes reach 1.21.1 clients** (crafting, stonecutting, netherite smithing): the recipe book opens filled
   and one click puts a recipe in the grid; the stonecutter and the smithing table are no longer empty.
+- **The mobs added after 1.8** (43 of them, from husk and drowned to piglins, phantom, warden, allay, frog,
+  camel, axolotl, goat): a 1.21.1 player sees the real mob, a 1.8.9 player a close stand-in. They spawn in
+  their biomes, drop their loot and are saved. **Spawn eggs** now hatch, old and new.
+- **Newer items work**: trident, crossbow (stays loaded), goat horn, wind charge, mace smash, brush on
+  suspicious sand and gravel, fish buckets, honey bottle and suspicious stew.
+
+### Fixed
+
+- A blow stronger than a mob's remaining health now kills it even when it drops nothing.
 - **Blocks of 1.9 to 1.12**: purpur, end stone bricks, end rods, chorus, beetroots, dirt paths, magma, bone and
   nether wart blocks, red nether bricks, observers, shulker boxes, glazed terracotta, concrete and concrete
   powder, with their recipes and furnace recipes. Powder falls and hardens in water, magma burns, beetroot

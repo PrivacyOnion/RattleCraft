@@ -202,6 +202,7 @@ pub fn food(id: i16) -> Option<(i32, f32)> {
         "sweet_berries" | "glow_berries" => (2, 0.1),
         "dried_kelp" => (1, 0.3),
         "honey_bottle" => (6, 0.1),
+        "suspicious_stew" => (6, 0.6),
         _ => return None,
     })
 }

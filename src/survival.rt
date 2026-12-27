@@ -385,6 +385,7 @@ pub fn projectile_tick(world: &World) {
                     d
                 }
                 63 => 6.0, 64 => 5.0, 66 | 166 => 8.0,
+                items::TRIDENT | items::WIND_CHARGE => shot.damage,
                 _ => 0.0,
             };
             if is_player {
@@ -407,6 +408,7 @@ pub fn projectile_tick(world: &World) {
                 }
                 drop(g);
                 if let Some((tx, p)) = push { let _ = send_packet(&tx, true, 0x12, &p); }
+                if kind == 60 { mobs::arrow_effect(world, owner, target); }
                 if kind == 60 && owner_is_player && dmg > 0.0 {
                     // Ding : l'archer entend le coup reussi.
                     let tx = { let g = world.lock(); g.players.iter().filter(|p| p.eid == owner).map(|p| Arc::clone(&p.tx)).next() };
@@ -457,7 +459,7 @@ pub fn projectile_tick(world: &World) {
         }
         if let Some((t, block)) = wall {
             let at = (x + vx * t, y + vy * t, z + vz * t);
-            if kind == 60 {
+            if kind == 60 || kind == items::TRIDENT {
                 broadcast_dim(world, dim, -1, 0x18, &teleport_payload(eid, at.0, at.1, at.2, 0.0, 0.0));
                 broadcast_dim(world, dim, -1, 0x29, &sound_payload("random.bowhit", at.0, at.1, at.2, 1.0, 70));
                 let mut g = world.lock();
@@ -477,7 +479,7 @@ pub fn projectile_tick(world: &World) {
         let (nx, ny, nz) = (x + vx, y + vy, z + vz);
         let fluid = block_at_dim(world, dim, block_coord(nx), block_coord(ny), block_coord(nz)) >> 4;
         let wet = fluid == 8 || fluid == 9;
-        let fireball = matches!(kind, 63 | 64 | 66 | 166);
+        let fireball = matches!(kind, 63 | 64 | 66 | 166 | items::WIND_CHARGE);
         let drag = if fireball { 1.0 } else if wet { if kind == 60 { 0.6 } else { 0.8 } } else { 0.99 };
         let grav = if fireball { 0.0 } else if kind == 60 || kind == 73 { 0.05 } else if kind == 75 { 0.07 } else { 0.03 };
         {
@@ -524,15 +526,16 @@ fn stuck_tick(world: &World) {
     for s in g.stuck_arrows.iter_mut() { s.age += 1; }
     for s in loose.iter() {
         // Le bloc support a disparu : la fleche retombe.
-        g.projectiles.push((s.eid, 60, s.x, s.y, s.z, 0.0, -0.05, 0.0, s.dim, 6, -1));
-        g.shots.insert(s.eid, Shot { damage: 2.0, crit: false, punch: 0, flame: false, pickup: s.pickup, potion: 0 });
+        let trident = items::is_trident(s.eid);
+        g.projectiles.push((s.eid, if trident { items::TRIDENT } else { 60 }, s.x, s.y, s.z, 0.0, -0.05, 0.0, s.dim, 6, -1));
+        g.shots.insert(s.eid, Shot { damage: if trident { 8.0 } else { 2.0 }, crit: false, punch: 0, flame: false, pickup: s.pickup, potion: 0 });
     }
     drop(g);
     for (eid, dim) in gone.iter() { broadcast_dim(world, *dim, -1, 0x13, &destroy_payload(*eid)); }
 }
 
 pub fn pickup_arrows(world: &World, dim: i32, px: f64, py: f64, pz: f64, eid: i32,
-                     gamemode: i32, inventory: &mut Vec<(i16, u8, i16, i32)>) -> bool {
+                     gamemode: i32, inventory: &mut Vec<(i16, u8, i16, i32)>, nbts: &mut Vec<Vec<u8>>) -> bool {
     if gamemode == 3 { return false; }
     let near: Vec<Stuck> = {
         let g = world.lock();
@@ -542,7 +545,18 @@ pub fn pickup_arrows(world: &World, dim: i32, px: f64, py: f64, pz: f64, eid: i3
     };
     let mut changed = false;
     for s in near.iter() {
-        if gamemode != 1 && !store_item(inventory, (262, 1, 0, 0)) { continue; }
+        match items::recovered(s.eid) {
+            // Le trident revient entier, avec son usure et son nom.
+            Some((item, meta, nbt)) => {
+                if gamemode != 1 {
+                    let Some(at) = (36..45usize).chain(9..36usize).find(|i| inventory.get(*i).map(|v| v.0 <= 0).unwrap_or(false)) else { continue };
+                    if let Some(slot) = inventory.get_mut(at) { *slot = (item, 1, meta, 0); }
+                    if let Some(tag) = nbts.get_mut(at) { *tag = nbt; }
+                }
+                items::forget(s.eid);
+            }
+            None => if gamemode != 1 && !store_item(inventory, (262, 1, 0, 0)) { continue; },
+        }
         { let mut g = world.lock(); g.stuck_arrows.retain(|o| o.eid != s.eid); }
         let mut p = Vec::new();
         write_varint(&mut p, s.eid as u32);
@@ -623,6 +637,14 @@ fn impact(world: &World, kind: i32, eid: i32, owner: i32, at: (f64, f64, f64), d
             }
         }
         65 => pearl_land(world, owner, at, dim),
+        items::WIND_CHARGE => items::gust(world, dim, at),
+        items::TRIDENT => {
+            // Apres avoir touche quelqu'un il tombe la, a ramasser.
+            if let Some((item, meta, _)) = items::recovered(eid) {
+                items::forget(eid);
+                if shot.pickup { spawn_drop_meta(world, item, meta, block_coord(at.0), block_coord(at.1), block_coord(at.2), dim); }
+            }
+        }
         62 => {
             // Oeuf : 1 chance sur 8 d'un poussin, 1 sur 32 de quatre.
             let mut rng = hash2i(eid, block_coord(x * 7.0), 0xE66);
@@ -971,7 +993,8 @@ pub fn set_using(world: &World, eid: i32, using: bool, blocking: bool) {
 
 // Ce qui reste en main apres avoir mange ou bu.
 pub fn leftover(item: i16, meta: i16) -> i16 {
-    if item == 335 { 325 } else if item == 373 { 374 }
+    if item == 335 { 325 } else if item == 373 || items::is(item, "honey_bottle") { 374 }
+    else if items::is(item, "suspicious_stew") { 281 }
     else { rules::gameplay::food_info_1to1(item, meta).returns_item }
 }
 
@@ -1001,6 +1024,27 @@ pub fn consume(world: &World, eid: i32, gamemode: i32, item: i16, meta: i16) {
         return;
     }
     if item == 432 { chorus_jump(world, eid); }
+    if items::is(item, "honey_bottle") {
+        // Le miel soigne le poison.
+        let cleared = {
+            let mut g = world.lock();
+            let mut had = false;
+            for pl in g.players.iter_mut() {
+                if pl.eid == eid && v19_effect_get(&pl.effects, 19) >= 0 {
+                    pl.effects.retain(|e| e.id != 19);
+                    had = true;
+                }
+            }
+            had
+        };
+        if cleared {
+            let dim = { let g = world.lock(); g.players.iter().filter(|p| p.eid == eid).map(|p| p.dim).next().unwrap_or(0) };
+            let mut p = Vec::new();
+            write_varint(&mut p, eid as u32);
+            p.push(19);
+            broadcast_dim(world, dim, -1, 0x1E, &p);
+        }
+    }
     let info = rules::gameplay::food_info_1to1(item, meta);
     let mut roll = { let mut g = world.lock(); let mut r = g.world_rng; let v = ench_rand_below(&mut r, 100); g.world_rng = r; v };
     {
@@ -1072,7 +1116,7 @@ pub fn raise_shield(world: &World, eid: i32) {
     }
 }
 
-fn aim(yaw: f32, pitch: f32, speed: f64) -> (f64, f64, f64) {
+pub fn aim(yaw: f32, pitch: f32, speed: f64) -> (f64, f64, f64) {
     let (y, p) = ((yaw as f64).to_radians(), (pitch as f64).to_radians());
     (-y.sin() * p.cos() * speed, -p.sin() * speed, y.cos() * p.cos() * speed)
 }
@@ -1097,6 +1141,13 @@ pub fn shoot_bow(world: &World, eid: i32, gamemode: i32, at: (f64, f64, f64), ya
 
 pub fn launch(world: &World, kind: i32, at: (f64, f64, f64), v: (f64, f64, f64), dim: i32,
               owner: i32, shot: Shot) -> i32 {
+    launch_as(world, kind, kind, 0, at, v, dim, owner, shot)
+}
+
+/// Un projectile `kind` qu'un 1.8.9 voit comme un `shown`, et un 1.21.1 comme
+/// l'entite `modern` (0 : la meme).
+pub fn launch_as(world: &World, kind: i32, shown: i32, modern: u32, at: (f64, f64, f64), v: (f64, f64, f64),
+                 dim: i32, owner: i32, shot: Shot) -> i32 {
     let eid = {
         let mut g = world.lock();
         let eid = g.next_eid;
@@ -1106,7 +1157,8 @@ pub fn launch(world: &World, kind: i32, at: (f64, f64, f64), v: (f64, f64, f64),
         eid
     };
     let data = if kind == 73 { shot.potion as i32 } else { owner.max(1) };
-    broadcast_dim(world, dim, -1, 0x0E, &spawn_moving_payload(eid, kind, at, v, data));
+    if modern > 0 { mobs::tag_entity(eid, modern, shown); }
+    broadcast_dim(world, dim, -1, 0x0E, &spawn_moving_payload(eid, shown, at, v, data));
     broadcast_dim(world, dim, -1, 0x12, &velocity_payload(eid, v.0.clamp(-3.9, 3.9), v.1.clamp(-3.9, 3.9), v.2.clamp(-3.9, 3.9)));
     if kind == 60 && (shot.crit || shot.flame) {
         let mut m = Vec::new();

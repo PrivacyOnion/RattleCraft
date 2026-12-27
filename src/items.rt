@@ -1,0 +1,301 @@
+//! Ce que font les objets d'apres la 1.8 quand on s'en sert.
+
+use super::*;
+use std::sync::OnceLock;
+
+type Slot = (i16, u8, i16, i32);
+
+/// Projectiles que le moteur distingue d'une fleche.
+pub const TRIDENT: i32 = 160;
+pub const WIND_CHARGE: i32 = 161;
+
+pub fn is(item: i16, name: &str) -> bool {
+    item > 0 && newer::item(item).map(|i| i.name) == Some(name)
+}
+
+/// Se bande avant de partir, comme un arc.
+pub fn charges(item: i16) -> bool {
+    is(item, "trident") || is(item, "crossbow")
+}
+
+// L'arbalete chargee garde {Charged:1b} dans son NBT.
+const CHARGED: [u8; 11] = [1, 0, 7, b'C', b'h', b'a', b'r', b'g', b'e', b'd', 1];
+
+pub fn charged(nbt: &[u8]) -> bool {
+    nbt.windows(CHARGED.len()).any(|w| w == &CHARGED[..])
+}
+
+fn set_charged(nbt: &mut Vec<u8>, on: bool) {
+    let mut next: Vec<u8> = Vec::new();
+    if on {
+        if charged(nbt) { return; }
+        if nbt.is_empty() { next.extend_from_slice(&[10, 0, 0]); }
+        else { next.extend_from_slice(nbt.get(..nbt.len() - 1).unwrap_or(&[])); }
+        next.extend_from_slice(&CHARGED);
+        next.push(0);
+    } else {
+        let Some(at) = nbt.windows(CHARGED.len()).position(|w| w == &CHARGED[..]) else { return };
+        next.extend_from_slice(nbt.get(..at).unwrap_or(&[]));
+        next.extend_from_slice(nbt.get(at + CHARGED.len()..).unwrap_or(&[]));
+        if next.len() == 4 { next.clear(); }
+    }
+    *nbt = next;
+}
+
+fn take_one(inventory: &mut Vec<Slot>, at: usize) {
+    if let Some(s) = inventory.get_mut(at) {
+        s.1 = s.1.saturating_sub(1);
+        if s.1 == 0 { *s = (-1, 0, 0, 0); }
+    }
+}
+
+fn arrow_at(inventory: &[Slot]) -> Option<usize> {
+    (36..45usize).chain(9..36usize).find(|i| inventory.get(*i).map(|s| s.0 == 262 && s.1 > 0).unwrap_or(false))
+}
+
+pub fn can_load(inventory: &[Slot], creative: bool) -> bool {
+    creative || arrow_at(inventory).is_some()
+}
+
+/// Le trident parti, tel qu'on le ramassera.
+fn flying() -> &'static Mutex<HashMap<i32, (i16, Vec<u8>)>> {
+    static FLYING: OnceLock<Mutex<HashMap<i32, (i16, Vec<u8>)>>> = OnceLock::new();
+    FLYING.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// Ce qu'on recupere d'un projectile plante : (objet, meta, nbt).
+pub fn recovered(eid: i32) -> Option<(i16, i16, Vec<u8>)> {
+    let kept = flying().lock().get(&eid).map(|k| (k.0, k.1.clone()))?;
+    Some((newer::item_id("trident").unwrap_or(-1), kept.0, kept.1))
+}
+
+pub fn forget(eid: i32) {
+    flying().lock().remove(&eid);
+}
+
+pub fn is_trident(eid: i32) -> bool {
+    flying().lock().contains_key(&eid)
+}
+
+/// Relacher apres avoir bande `ticks` ticks. Vrai si l'inventaire a change.
+pub fn release(world: &World, eid: i32, creative: bool, held: usize, ticks: i32, inventory: &mut Vec<Slot>,
+               nbts: &mut Vec<Vec<u8>>, at: (f64, f64, f64), yaw: f32, pitch: f32, dim: i32) -> bool {
+    let hand = 36 + held;
+    let item = inventory.get(hand).copied().unwrap_or((-1, 0, 0, 0));
+    if is(item.0, "trident") {
+        if ticks < 10 { return false; }
+        let nbt = nbts.get(hand).cloned().unwrap_or_default();
+        let shot = survival::Shot { damage: 8.0, crit: false, punch: 0, flame: false, pickup: !creative, potion: 0 };
+        let v = survival::aim(yaw, pitch, 2.5);
+        let thrown = survival::launch_as(world, TRIDENT, 60, 109, (at.0, at.1 + 1.52, at.2), v, dim, eid, shot);
+        flying().lock().insert(thrown, (item.2.saturating_add(1), nbt));
+        broadcast_dim(world, dim, -1, 0x29, &sound_payload("new:item.trident.throw", at.0, at.1, at.2, 1.0, 63));
+        if !creative {
+            if let Some(s) = inventory.get_mut(hand) { *s = (-1, 0, 0, 0); }
+            if let Some(n) = nbts.get_mut(hand) { *n = Vec::new(); }
+        }
+        return true;
+    }
+    if is(item.0, "crossbow") {
+        if ticks < 25 || nbts.get(hand).map(|n| charged(n)).unwrap_or(false) { return false; }
+        let arrow = arrow_at(inventory);
+        if arrow.is_none() && !creative { return false; }
+        if !creative {
+            if let Some(i) = arrow { take_one(inventory, i); }
+        }
+        if let Some(n) = nbts.get_mut(hand) { set_charged(n, true); }
+        broadcast_dim(world, dim, -1, 0x29, &sound_payload("new:item.crossbow.loading_end", at.0, at.1, at.2, 1.0, 63));
+        return true;
+    }
+    false
+}
+
+fn cooldowns() -> &'static Mutex<HashMap<(i32, i16), u64>> {
+    static COOLDOWNS: OnceLock<Mutex<HashMap<(i32, i16), u64>>> = OnceLock::new();
+    COOLDOWNS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn ready(world: &World, eid: i32, item: i16, wait: u64) -> bool {
+    let now = world.lock().tick;
+    let mut c = cooldowns().lock();
+    if c.get(&(eid, item)).map(|until| now < *until).unwrap_or(false) { return false; }
+    c.insert((eid, item), now + wait);
+    true
+}
+
+/// Clic droit dans le vide. Vrai si l'objet a agi.
+pub fn use_air(world: &World, eid: i32, creative: bool, held: usize, inventory: &mut Vec<Slot>,
+               nbts: &mut Vec<Vec<u8>>, at: (f64, f64, f64), yaw: f32, pitch: f32, dim: i32) -> bool {
+    let hand = 36 + held;
+    let item = inventory.get(hand).copied().unwrap_or((-1, 0, 0, 0));
+    if is(item.0, "goat_horn") {
+        if ready(world, eid, item.0, 140) {
+            broadcast_dim(world, dim, -1, 0x29, &sound_payload("new:item.goat_horn.sound.0", at.0, at.1, at.2, 16.0, 63));
+        }
+        return true;
+    }
+    if is(item.0, "wind_charge") {
+        if ready(world, eid, item.0, 10) {
+            let v = survival::aim(yaw, pitch, 1.5);
+            launch_wind(world, eid, dim, (at.0, at.1 + 1.52, at.2), v);
+            if !creative { take_one(inventory, hand); }
+        }
+        return true;
+    }
+    if is(item.0, "crossbow") && nbts.get(hand).map(|n| charged(n)).unwrap_or(false) {
+        let shot = survival::Shot { damage: 2.0, crit: true, punch: 0, flame: false, pickup: !creative, potion: 0 };
+        let v = survival::aim(yaw, pitch, 3.15);
+        survival::launch(world, 60, (at.0, at.1 + 1.52, at.2), v, dim, eid, shot);
+        broadcast_dim(world, dim, -1, 0x29, &sound_payload("random.bow", at.0, at.1, at.2, 1.0, 50));
+        if let Some(n) = nbts.get_mut(hand) { set_charged(n, false); }
+        if !creative {
+            let tag = nbts.get(hand).cloned().unwrap_or_default();
+            if let Some(slot) = inventory.get_mut(hand) {
+                if ench_wear(slot, &tag, 1, false, eid as u64) {
+                    if let Some(n) = nbts.get_mut(hand) { *n = Vec::new(); }
+                }
+            }
+        }
+        return true;
+    }
+    false
+}
+
+fn launch_wind(world: &World, owner: i32, dim: i32, from: (f64, f64, f64), v: (f64, f64, f64)) {
+    let shot = survival::Shot { damage: 1.0, crit: false, punch: 0, flame: false, pickup: false, potion: 0 };
+    let _ = survival::launch_as(world, WIND_CHARGE, 61, 117, from, v, dim, owner, shot);
+}
+
+/// La bourrasque d'un breeze, visee sur un point.
+pub fn wind_charge(world: &World, owner: i32, dim: i32, from: (f64, f64, f64), to: (f64, f64, f64)) {
+    let (dx, dy, dz) = (to.0 - from.0, to.1 - from.1, to.2 - from.2);
+    let d = (dx * dx + dy * dy + dz * dz).sqrt().max(0.001);
+    launch_wind(world, owner, dim, from, (dx / d * 0.9, dy / d * 0.9, dz / d * 0.9));
+}
+
+fn winded() -> &'static Mutex<HashMap<i32, f64>> {
+    static WINDED: OnceLock<Mutex<HashMap<i32, f64>>> = OnceLock::new();
+    WINDED.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// La chute qui compte apres avoir ete souleve par le vent : seulement ce qui
+/// depasse sous le point d'ou l'on est parti.
+pub fn fall_after_wind(eid: i32, y: f64, fall: f64) -> f64 {
+    match winded().lock().remove(&eid) {
+        Some(from) => fall.min((from - y).max(0.0)),
+        None => fall,
+    }
+}
+
+/// La charge de vent eclate : tout ce qui est pres est souffle, sans casser.
+pub fn gust(world: &World, dim: i32, at: (f64, f64, f64)) {
+    let mut moved: Vec<(Arc<net::Link>, Vec<u8>)> = Vec::new();
+    {
+        let mut g = world.lock();
+        for p in g.players.iter() {
+            if p.dim != dim || p.gamemode == 3 { continue; }
+            let (dx, dy, dz) = (p.x - at.0, p.y + 0.9 - at.1, p.z - at.2);
+            let d = (dx * dx + dy * dy + dz * dz).sqrt();
+            if d > 2.5 { continue; }
+            let d = d.max(0.3);
+            let power = 1.2 * (1.0 - d / 3.5);
+            winded().lock().insert(p.eid, p.y);
+            moved.push((Arc::clone(&p.tx), velocity_payload(p.eid, dx / d * power, (dy / d * power + 0.5).max(0.4), dz / d * power)));
+        }
+        for m in g.mobs.iter_mut() {
+            if m.dim != dim { continue; }
+            let (dx, dz) = (m.x - at.0, m.z - at.2);
+            let d = (dx * dx + dz * dz).sqrt();
+            if d < 2.5 && (m.y - at.1).abs() < 2.5 && d > 0.05 {
+                m.x += dx / d * 0.8;
+                m.z += dz / d * 0.8;
+            }
+        }
+    }
+    for (tx, p) in moved.iter() { let _ = send_packet(tx, true, 0x12, p); }
+    broadcast_dim(world, dim, -1, 0x2A, &particle_payload(1, at.0, at.1, at.2, 1));
+    broadcast_dim(world, dim, -1, 0x29, &sound_payload("new:entity.wind_charge.wind_burst", at.0, at.1, at.2, 1.0, 63));
+}
+
+/// Degats ajoutes par une masse qui tombe de `fall` blocs.
+pub fn smash(fall: f64) -> f32 {
+    let f = fall as f32;
+    if f <= 1.5 { 0.0 } else if f <= 3.0 { 4.0 * f } else if f <= 8.0 { 12.0 + 2.0 * (f - 3.0) } else { 22.0 + (f - 8.0) }
+}
+
+const BUCKETS: [(&str, &str); 6] = [
+    ("cod_bucket", "cod"), ("salmon_bucket", "salmon"), ("pufferfish_bucket", "pufferfish"),
+    ("tropical_fish_bucket", "tropical_fish"), ("axolotl_bucket", "axolotl"), ("tadpole_bucket", "tadpole"),
+];
+
+/// Seau vide sur un poisson : le seau qui le contient.
+pub fn scoop(mob: i32) -> Option<i16> {
+    let name = mobs::of(mob)?.name;
+    let (bucket, _) = BUCKETS.iter().find(|b| b.1 == name)?;
+    newer::item_id(bucket)
+}
+
+fn brushed() -> &'static Mutex<HashMap<(i32, i32, i32, i32), i32>> {
+    static BRUSHED: OnceLock<Mutex<HashMap<(i32, i32, i32, i32), i32>>> = OnceLock::new();
+    BRUSHED.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn beside(at: (i32, i32, i32), face: u8) -> (i32, i32, i32) {
+    let (x, y, z) = at;
+    match face { 0 => (x, y - 1, z), 1 => (x, y + 1, z), 2 => (x, y, z - 1), 3 => (x, y, z + 1), 4 => (x - 1, y, z), _ => (x + 1, y, z) }
+}
+
+/// Clic droit sur la face d'un bloc : oeufs, seaux pleins, brosse. Vrai si
+/// l'objet a agi.
+pub fn use_on(world: &World, dim: i32, at: (i32, i32, i32), face: u8, held: usize, inventory: &mut Vec<Slot>,
+              creative: bool) -> bool {
+    let hand = 36 + held;
+    let item = inventory.get(hand).copied().unwrap_or((-1, 0, 0, 0));
+    if item.0 <= 0 || item.1 == 0 { return false; }
+    let next = beside(at, face);
+    let spot = (next.0 as f64 + 0.5, next.1 as f64, next.2 as f64 + 0.5);
+    if let Some((kind, variant)) = mobs::egg(item.0, item.2) {
+        spawn_mob_variant(world, kind, variant, spot.0, spot.1, spot.2, dim);
+        if !creative { take_one(inventory, hand); }
+        return true;
+    }
+    if let Some((_, fish)) = BUCKETS.iter().find(|b| is(item.0, b.0)) {
+        // Dans l'air, ou dans de l'eau qui coule.
+        if !matches!(block_at_dim(world, dim, next.0, next.1, next.2) >> 4, 0 | 8 | 9) { return false; }
+        // L'eau s'evapore dans le Nether.
+        if dim != -1 { set_block_dim(world, dim, next.0, next.1, next.2, 9 << 4); }
+        if let Some((kind, variant)) = mobs::resolve(fish) { spawn_mob_variant(world, kind, variant, spot.0, spot.1, spot.2, dim); }
+        if !creative { if let Some(s) = inventory.get_mut(hand) { *s = (325, 1, 0, 0); } }
+        return true;
+    }
+    if is(item.0, "brush") {
+        let state = block_at_dim(world, dim, at.0, at.1, at.2);
+        let into = if state >> 4 == newer::block_id("suspicious_sand") { 12 }
+            else if state >> 4 == newer::block_id("suspicious_gravel") { 13 }
+            else { return false };
+        if !ready(world, -(held as i32) - 1, item.0, 0) { return true; }
+        let key = (dim, at.0, at.1, at.2);
+        let done = {
+            let mut b = brushed().lock();
+            let n = b.entry(key).or_insert(0);
+            *n += 1;
+            let done = *n >= 4;
+            if done { b.remove(&key); }
+            done
+        };
+        broadcast_dim(world, dim, -1, 0x29, &sound_payload("dig.sand", spot.0, spot.1, spot.2, 0.8, 80));
+        if done {
+            set_block_dim(world, dim, at.0, at.1, at.2, into << 4);
+            let sherd = newer::item_id("angler_pottery_sherd").unwrap_or(336);
+            let loot: [i16; 8] = [388, 266, 336, 352, 318, 337, 264, sherd];
+            let h = hash2i(at.0.wrapping_mul(31) ^ at.1, at.2, 0xB0B5) as usize;
+            let found = loot.get(h % loot.len()).copied().unwrap_or(318);
+            spawn_drop_meta(world, found, 0, next.0, next.1, next.2, dim);
+            if !creative {
+                if let Some(slot) = inventory.get_mut(hand) { let _ = ench_wear(slot, &Vec::new(), 1, false, h as u64); }
+            }
+        }
+        return true;
+    }
+    false
+}
