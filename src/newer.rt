@@ -1,0 +1,116 @@
+// Les blocs de 1.13 a 1.21 : numeros a partir de 256, l'objet d'un bloc vaut
+// son numero + 744. La table vient de tools/gen_newer.py.
+use std::sync::OnceLock;
+
+pub const FIRST: u16 = 256;
+pub const ITEM_OFFSET: i16 = 744;
+
+pub const CUBE: u8 = 0;
+pub const PILLAR: u8 = 1;
+pub const STAIRS: u8 = 2;
+pub const SLAB: u8 = 3;
+pub const GLASS: u8 = 4;
+
+#[derive(Drop)]
+pub struct Block {
+    pub name: &'static str,
+    pub kind: u8,
+    pub hardness: f32,
+    pub resistance: f32,
+    pub material: u8,
+    pub level: i32,
+    pub sound: &'static str,
+    pub light: u8,
+    pub old: u16,                        // l'etat montre a un client 1.8.9
+    pub drop: Option<(i16, i16, i32, i32)>, // objet, meta, au moins, au plus
+    pub modern_item: u32,
+    pub states: Vec<(u8, u32)>,          // meta -> etat 1.21.1
+}
+
+static TABLE: OnceLock<Vec<Block>> = OnceLock::new();
+
+pub fn table() -> &'static Vec<Block> {
+    TABLE.get_or_init(|| {
+        let mut all = Vec::new();
+        for line in include_str!("newer.txt").lines() {
+            let f: Vec<&'static str> = line.split(' ').collect();
+            let word = |i: usize| f.get(i).copied().unwrap_or("");
+            if f.len() < 13 { continue; }
+            let kind = match word(2) { "pillar" => PILLAR, "stairs" => STAIRS, "slab" => SLAB, "glass" => GLASS, _ => CUBE };
+            let drop = {
+                let mut p = word(10).split(':').map(|v| v.parse::<i32>().unwrap_or(0));
+                match (p.next(), p.next(), p.next(), p.next()) {
+                    (Some(a), Some(b), Some(c), Some(d)) => Some((a as i16, b as i16, c, d)),
+                    _ => None,
+                }
+            };
+            let states = word(12).split(',').filter_map(|s| {
+                let mut p = s.split('=');
+                Some((p.next()?.parse::<u8>().ok()?, p.next()?.parse::<u32>().ok()?))
+            }).collect();
+            all.push(Block {
+                name: word(1), kind,
+                hardness: word(3).parse::<f32>().unwrap_or(1.5),
+                resistance: word(4).parse::<f32>().unwrap_or(6.0),
+                material: word(5).bytes().next().unwrap_or(b'r'),
+                level: word(6).parse::<i32>().unwrap_or(0),
+                sound: word(7),
+                light: word(8).parse::<u8>().unwrap_or(0),
+                old: word(9).parse::<u16>().unwrap_or(16),
+                drop,
+                modern_item: word(11).parse::<u32>().unwrap_or(1),
+                states,
+            });
+        }
+        all
+    })
+}
+
+pub fn get(id: u16) -> Option<&'static Block> {
+    if id < FIRST { return None; }
+    table().get((id - FIRST) as usize)
+}
+
+/// Le bloc pose par cet objet, s'il est de ceux-ci.
+pub fn item_block(item: i16) -> Option<u16> {
+    if item < FIRST as i16 + ITEM_OFFSET { return None; }
+    let id = (item - ITEM_OFFSET) as u16;
+    get(id).map(|_| id)
+}
+
+pub fn item_id(name: &str) -> Option<i16> {
+    table().iter().position(|b| b.name == name).map(|i| FIRST as i16 + i as i16 + ITEM_OFFSET)
+}
+
+pub fn kind(id: u16) -> Option<u8> { get(id).map(|b| b.kind) }
+pub fn is_stairs(id: u16) -> bool { kind(id) == Some(STAIRS) }
+pub fn is_slab(id: u16) -> bool { kind(id) == Some(SLAB) }
+
+/// Lumiere arretee par le bloc.
+pub fn opacity(id: u16) -> u8 {
+    match get(id) {
+        Some(b) if b.kind == STAIRS || b.kind == SLAB => 0,
+        Some(b) if b.kind == GLASS && b.name != "tinted_glass" => 0,
+        _ => 15,
+    }
+}
+pub fn light(id: u16) -> u8 { get(id).map(|b| b.light).unwrap_or(0) }
+
+/// L'etat montre a un client 1.8.9.
+pub fn old_state(state: u16) -> u16 {
+    let (id, meta) = (state >> 4, state & 15);
+    let b = match get(id) { Some(b) => b, None => return 16 };
+    match b.kind {
+        STAIRS => b.old | (meta & 7),
+        SLAB => {
+            // Une dalle double 1.8 est un autre bloc.
+            if meta == 1 {
+                let full = match b.old >> 4 { 126 => 125u16, 182 => 181, _ => 43 };
+                (full << 4) | (b.old & 7)
+            } else { b.old | (meta & 8) }
+        }
+        // Un tronc garde son axe.
+        PILLAR if matches!(b.old >> 4, 17 | 162 | 170) && b.old & 12 == 0 => b.old | (meta & 12),
+        _ => b.old,
+    }
+}

@@ -45,7 +45,7 @@ fn tables() -> &'static Tables {
     static TABLES: OnceLock<Tables> = OnceLock::new();
     TABLES.get_or_init(|| {
         let mut t = Tables {
-            blocks: vec![0u32; 4096],
+            blocks: vec![0u32; 16384],
             items: HashMap::new(),
             items_back: HashMap::new(),
             entities: HashMap::new(),
@@ -84,6 +84,15 @@ fn tables() -> &'static Tables {
                 "T" => t.tags = unhex(word(1)),
                 _ => {}
             }
+        }
+        for (n, b) in crate::newer::table().iter().enumerate() {
+            let id = crate::newer::FIRST as usize + n;
+            for (meta, state) in b.states.iter() {
+                if let Some(slot) = t.blocks.get_mut(id * 16 + *meta as usize) { *slot = *state; }
+            }
+            let item = (id as i32 + crate::newer::ITEM_OFFSET as i32, 0);
+            t.items.insert(item, b.modern_item);
+            t.items_back.insert(b.modern_item, (item.0 as i16, 0));
         }
         t
     })

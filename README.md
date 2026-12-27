@@ -50,14 +50,14 @@ The target is simple to state and hard to reach: **behave exactly like vanilla 1
 
 ## Size
 
-**89,272 lines** of code and documentation.
+**89,857 lines** of code and documentation.
 
 | Part | Files | Lines |
 |:--|--:|--:|
-| The server, in Rattle | 18 | 57,805 |
-| Tests, tools and benchmark, in Python | 66 | 27,235 |
-| Documentation | 13 | 4,232 |
-| **Total** | **97** | **89,272** |
+| The server, in Rattle | 19 | 57,981 |
+| Tests, tools and benchmark, in Python | 68 | 27,639 |
+| Documentation | 13 | 4,237 |
+| **Total** | **100** | **89,857** |
 
 <sub>Every line of the tracked <code>.rt</code>, <code>.py</code> and <code>.md</code> files, blank lines and comments included. Generated tables, images and saves are not counted.</sub>
 
@@ -118,10 +118,11 @@ A 1.21.1 client plays in the same world as 1.8.9 players. The server translates 
 
 | Works | Missing |
 |:--|:--|
-| World, blocks, chat, players and mobs | Blocks and items of 1.13 and later |
+| World, blocks, chat, players and mobs | New items, mobs and world generation of 1.13 and later |
 | Inventory, crafting, chests, furnaces | The −64 to 319 world height |
 | Enchanting, anvil, beacon, brewing potions | Command suggestions and the recipe book |
 | Blocks of 1.9 to 1.12: purpur, end stone bricks, concrete, terracotta, magma, beetroot, paths, shulker box storage, observers… | Dyeing shulker boxes |
+| 240 building blocks of 1.13 to 1.21, with stairs, slabs and recipes | Walls, fences and doors of those woods and stones |
 | 1.9 combat for 1.21.1 players: cooldown, sweep, shields, totems, off hand, elytra | Eating from the off hand |
 | Villager trading, books, maps | Some mob details |
 | Signs, scoreboards, titles, boss bars | A play-through with the official client |

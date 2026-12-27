@@ -24,6 +24,10 @@ pub fn info(id: u16) -> Info {
             t[id] = Info { hardness: p[1].parse::<f32>().unwrap_or(1.5), resistance: p[2].parse::<f32>().unwrap_or(0.0),
                            material: p[3].as_bytes()[0], level: p[4].parse::<i32>().unwrap_or(0), sound };
         }
+        for b in crate::newer::table().iter() {
+            let sound = match b.sound { "wood" => 1, "gravel" => 2, "grass" => 3, "glass" => 7, _ => 0 };
+            t.push(Info { hardness: b.hardness, resistance: b.resistance, material: b.material, level: b.level, sound });
+        }
         t
     });
     match table.get(id as usize) { Some(v) => *v, None => Info { hardness: 1.5, resistance: 6.0, material: b'r', level: 0, sound: 0 } }
@@ -126,6 +130,17 @@ pub fn drops(state: u16, item: i16, fortune: i32, silk: bool, rng: &mut u64) -> 
     let meta = (state & 15) as i16;
     let b = id as i16;
     let shears = item == 359;
+    if let Some(new) = crate::newer::get(id) {
+        let own = b + crate::newer::ITEM_OFFSET;
+        if new.kind == crate::newer::SLAB { return pile(own, 0, if meta == 1 { 2 } else { 1 }); }
+        // Toucher de soie, ou cisailles sur des feuilles : le bloc lui-meme.
+        if silk || (shears && new.material == b'l') { return one(own, 0); }
+        return match new.drop {
+            Some((what, damage, low, high)) if what > 0 => { let n = roll(rng, low, high); one_n(what, damage, ore(rng, n, fortune)) }
+            Some(_) => Vec::new(),
+            None => one(own, 0),
+        };
+    }
     if silk {
         match id {
             1 | 98 | 179 | 24 => return one(b, meta),
@@ -297,12 +312,15 @@ pub fn full_cube(id: u16) -> bool {
         | 63..=72 | 75..=78 | 81 | 83 | 85 | 88 | 90 | 92..=94 | 96 | 101 | 102 | 104..=109 | 111 | 113..=120 | 122 | 126..=128
         | 130..=132 | 134..=136 | 139..=151 | 154 | 156 | 157 | 160 | 161 | 163 | 164 | 167 | 171 | 175..=178 | 180 | 182..=197
         | 198..=200 | 203 | 205 | 207..=209 | 217 | 219..=234)
+        && !matches!(crate::newer::kind(id), Some(crate::newer::STAIRS | crate::newer::SLAB))
 }
 // Dessus solide : bloc plein, dalle haute, escalier a l'envers, entonnoir.
 pub fn top_support(state: u16) -> bool {
     let id = state >> 4;
     let meta = state & 15;
     if full_cube(id) || id == 154 || id == 88 || id == 20 || id == 95 { return true; }
+    if crate::newer::is_slab(id) { return meta == 8 || meta == 1; }
+    if crate::newer::is_stairs(id) { return meta & 4 != 0; }
     if matches!(id, 44 | 126 | 182 | 205) { return meta & 8 != 0; }
     if matches!(id, 53 | 67 | 108 | 109 | 114 | 128 | 134..=136 | 156 | 163 | 164 | 180 | 203) { return meta & 4 != 0; }
     false
@@ -443,6 +461,7 @@ pub fn step(q: u16) -> (i32, i32) { match q & 3 { 0 => (0, 1), 1 => (-1, 0), 2 =
 pub fn block_of_item(item: i16) -> i32 {
     match item {
         1..=255 => item as i32,
+        _ if crate::newer::item_block(item).is_some() => (item - crate::newer::ITEM_OFFSET) as i32,
         287 => 132, 323 => 63, 324 => 64, 330 => 71, 331 => 55, 338 => 83, 354 => 92, 355 => 26, 356 => 93,
         379 => 117, 380 => 118, 390 => 140, 397 => 144, 404 => 149, 425 => 176,
         427..=431 => 193 + (item as i32 - 427),
@@ -476,6 +495,10 @@ pub fn placed_state(item: i16, meta: i16, face: u8, cursor_y: f32, at: (i32, i32
             let eye = player.1 + 1.62;
             (if near && eye - at.1 as f64 > 2.0 { 1 } else if near && at.1 as f64 - eye > 0.0 { 0 } else { toward }) ^ 1
         }
+        _ if crate::newer::is_stairs(id) =>
+            (match q { 0 => 2u16, 1 => 1, 2 => 3, _ => 0 }) | if upper { 4 } else { 0 },
+        _ if crate::newer::is_slab(id) => if upper { 8 } else { 0 },
+        _ if crate::newer::kind(id) == Some(crate::newer::PILLAR) => match face { 4 | 5 => 4, 2 | 3 => 8, _ => 0 },
         155 => if dmg >= 2 { match face { 4 | 5 => 3, 2 | 3 => 4, _ => 2 } } else { dmg },
         50 | 75 | 76 => match face { 5 => 1, 4 => 2, 3 => 3, 2 => 4, 1 => 5, _ => return None },
         77 | 143 => match face { 5 => 1, 4 => 2, 3 => 3, 2 => 4, 1 => 5, _ => 0 },
@@ -521,6 +544,12 @@ pub fn placed_state(item: i16, meta: i16, face: u8, cursor_y: f32, at: (i32, i32
 // Deux dalles de la meme essence font un bloc double.
 pub fn double_slab(state: u16, item: i16, meta: i16, face: u8, clicked: bool) -> Option<u16> {
     let id = state >> 4;
+    if crate::newer::is_slab(id) {
+        // Une dalle sur la sienne : la double est la meta 1.
+        if item != id as i16 + crate::newer::ITEM_OFFSET || state & 7 != 0 { return None; }
+        if clicked && !((face == 1 && state & 8 == 0) || (face == 0 && state & 8 != 0)) { return None; }
+        return Some((id << 4) | 1);
+    }
     if item != id as i16 || !matches!(id, 44 | 126 | 182 | 205) || (state & 7) != (meta & 7) as u16 { return None; }
     if clicked && !((face == 1 && state & 8 == 0) || (face == 0 && state & 8 != 0)) { return None; }
     let double = match id { 44 => 43u16, 126 => 125, 205 => 204, _ => 181 };

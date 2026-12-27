@@ -21,6 +21,7 @@ mod blocks;
 mod craft;
 mod machines;
 mod legacy;
+mod newer;
 mod combat;
 mod modern;
 mod net;
@@ -11365,7 +11366,7 @@ fn admin_feedback(world: &World, ctx: &CmdCtx, text: &str) {
 // v21: nom de bloc vanilla (avec ou sans minecraft:) ou id numerique.
 fn admin_block_id(raw: &str) -> Option<u16> {
     if let Ok(n) = raw.parse::<u16>() {
-        return if n < 256 { Some(n) } else { None };
+        return if n < 256 || newer::get(n).is_some() { Some(n) } else { None };
     }
     let name = match raw.strip_prefix("minecraft:") {
         Some(v) => v,
@@ -11453,7 +11454,8 @@ fn admin_block_id(raw: &str) -> Option<u16> {
         "acacia_fence" => 192, "spruce_door" => 193,
         "birch_door" => 194, "jungle_door" => 195,
         "acacia_door" => 196, "dark_oak_door" => 197,
-        other => return legacy::block_id(other).map(|v| v as u16),
+        other => return legacy::block_id(other).map(|v| v as u16)
+            .or_else(|| newer::item_id(other).and_then(newer::item_block)),
     };
     Some(id)
 }
@@ -26744,9 +26746,9 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                         try_open_end_portal(&world, pdim, x, y, z);
                     } else if face <= 5 {
                         let mut plugin_cancelled = gamemode == 2 || gamemode == 3;
-                        if item > 0 && item < 256 {
+                        if blocks::block_of_item(item) > 0 && (item < 256 || item >= newer::FIRST as i16 + newer::ITEM_OFFSET) {
                             let mut e = plugin_snapshot(&world, "block_place", &name, x as i64, y as i64, z as i64, pdim as i64);
-                            e.block = item as i64;
+                            e.block = blocks::block_of_item(item) as i64;
                             e.item = item as i64;
                             e.gamemode = gamemode as i64;
                             let out = plugin_fire(&world, &e);
@@ -34011,6 +34013,7 @@ fn v20_chunk_nbt(world: &World, dim: i32, cx: i32, cz: i32) -> Vec<u8> {
         v20_nbt_byte(&mut out, "Y", sec.y as i32);
         v20_nbt_byte_array(&mut out, "Blocks", &sec.blocks);
         v20_nbt_byte_array(&mut out, "Data", &sec.data);
+        if sec.add.iter().any(|v| *v != 0) { v20_nbt_byte_array(&mut out, "Add", &sec.add); }
         v20_nbt_byte_array(&mut out, "BlockLight", &sec.block_light);
         v20_nbt_byte_array(&mut out, "SkyLight", &sec.sky_light);
         out.push(0);

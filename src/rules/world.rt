@@ -1531,6 +1531,7 @@ pub fn light_opacity_1to1(id: u16) -> u8 {
         | 176 | 177 | 178 | 180 | 181 | 182 | 183 | 184 | 185 | 186 | 187
         | 188 | 189 | 190 | 191 | 192 | 193 | 194 | 195 | 196 | 197 => 0,
         52 | 54 | 138 | 166 => 0, // spawner, chest, beacon, barrier
+        256.. => crate::newer::opacity(id),
         _ => 15,
     }
 }
@@ -1546,6 +1547,7 @@ pub fn light_emission_1to1(id: u16) -> u8 {
         74 => 9,
         76 | 130 => 7,
         39 | 117 | 122 => 1,
+        256.. => crate::newer::light(id),
         _ => 0,
     }
 }

@@ -24,7 +24,7 @@ fn cell(s: &str) -> (i16, i16) {
 fn table() -> &'static Vec<Recipe> {
     TABLE.get_or_init(|| {
         let mut all = Vec::new();
-        for line in include_str!("recipes.txt").lines() {
+        for line in include_str!("recipes.txt").lines().chain(include_str!("newer_recipes.txt").lines()) {
             let f: Vec<&str> = line.split(' ').collect();
             let (kind, body, res) = match (f.get(0), f.get(1), f.get(2)) {
                 (Some(a), Some(b), Some(c)) => (*a, *b, *c),

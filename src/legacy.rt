@@ -13,6 +13,7 @@ const TAG_DAMAGE: &[u8] = b"\x02\x00\x04RCdm";
 /// L'etat montre a un client 1.8.9.
 pub fn block(state: u16) -> u16 {
     if state < NEW_STATE { return state; }
+    if state >> 4 >= crate::newer::FIRST { return crate::newer::old_state(state); }
     let (id, meta) = (state >> 4, state & 15);
     let (old, m): (u16, u16) = match id {
         198 => (50, match meta { 2 => 4, 3 => 3, 4 => 2, 5 => 1, _ => 5 }),
@@ -44,6 +45,10 @@ pub fn block(state: u16) -> u16 {
 
 /// L'objet montre a un client 1.8.9.
 pub fn item(id: i16, damage: i16) -> (i16, i16) {
+    if let Some(block) = crate::newer::item_block(id) {
+        let state = crate::newer::old_state(block << 4);
+        return ((state >> 4) as i16, (state & 15) as i16);
+    }
     match id {
         198..=255 => {
             let state = block(((id as u16) << 4) | (damage as u16 & 15));
@@ -110,7 +115,7 @@ pub fn item_id(name: &str) -> Option<i16> {
     })
 }
 
-fn is_new_item(id: i16) -> bool { matches!(id, 198..=255 | 426 | 432..=453) }
+fn is_new_item(id: i16) -> bool { matches!(id, 198..=255 | 426 | 432..=453) || crate::newer::item_block(id).is_some() }
 
 // ------------------------------------------------------------- lecture
 #[derive(Drop)]
