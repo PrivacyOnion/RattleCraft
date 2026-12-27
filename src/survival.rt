@@ -964,6 +964,7 @@ pub fn consume(world: &World, eid: i32, gamemode: i32, item: i16, meta: i16) {
         else if pm.effect_id > 0 { v19_apply_effect_world(world, eid, pm.effect_id, pm.amplifier, pm.duration_ticks); }
         return;
     }
+    if item == 432 { chorus_jump(world, eid); }
     let info = rules::gameplay::food_info_1to1(item, meta);
     let mut roll = { let mut g = world.lock(); let mut r = g.world_rng; let v = ench_rand_below(&mut r, 100); g.world_rng = r; v };
     {
@@ -981,6 +982,45 @@ pub fn consume(world: &World, eid: i32, gamemode: i32, item: i16, meta: i16) {
     }
     for (eff, dur, amp) in rules::gameplay::food_extra_effects_1to1(item, meta).iter() {
         v19_apply_effect_world(world, eid, *eff, *amp, *dur);
+    }
+}
+
+// Le fruit de chorus deplace jusqu'a 8 blocs, sur un sol ou l'on tient debout.
+fn chorus_jump(world: &World, eid: i32) {
+    let (from, dim, mut rng) = {
+        let mut g = world.lock();
+        let rng = g.world_rng;
+        g.world_rng = rng.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+        match g.players.iter().find(|p| p.eid == eid) { Some(p) => ((p.x, p.y, p.z), p.dim, rng), None => return }
+    };
+    for _ in 0..16 {
+        let x = crate::block_coord(from.0) + ench_rand_below(&mut rng, 17) as i32 - 8;
+        let z = crate::block_coord(from.2) + ench_rand_below(&mut rng, 17) as i32 - 8;
+        let mut y = (from.1 as i32 + ench_rand_below(&mut rng, 17) as i32 - 8).clamp(1, 250);
+        while y > 1 && !crate::is_solid_id(crate::block_at_dim(world, dim, x, y - 1, z) >> 4) { y -= 1; }
+        let air = |dy: i32| !crate::is_solid_id(crate::block_at_dim(world, dim, x, y + dy, z) >> 4);
+        if y <= 1 || !air(0) || !air(1) { continue; }
+        let at = (x as f64 + 0.5, y as f64, z as f64 + 0.5);
+        let tx = {
+            let mut g = world.lock();
+            g.players.iter_mut().find(|p| p.eid == eid).map(|pl| {
+                pl.x = at.0; pl.y = at.1; pl.z = at.2;
+                pl.warped = Some(at);
+                Arc::clone(&pl.tx)
+            })
+        };
+        if let Some(tx) = tx {
+            broadcast_dim(world, dim, -1, 0x29, &sound_payload("mob.endermen.portal", at.0, at.1, at.2, 1.0, 63));
+            let mut p = Vec::new();
+            p.extend_from_slice(&at.0.to_be_bytes());
+            p.extend_from_slice(&at.1.to_be_bytes());
+            p.extend_from_slice(&at.2.to_be_bytes());
+            p.extend_from_slice(&0.0f32.to_be_bytes());
+            p.extend_from_slice(&0.0f32.to_be_bytes());
+            p.push(0x18);
+            let _ = send_packet(&tx, true, 0x08, &p);
+        }
+        return;
     }
 }
 

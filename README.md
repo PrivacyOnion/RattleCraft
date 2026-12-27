@@ -50,14 +50,14 @@ The target is simple to state and hard to reach: **behave exactly like vanilla 1
 
 ## Size
 
-**86,840 lines** of code and documentation.
+**88,183 lines** of code and documentation.
 
 | Part | Files | Lines |
 |:--|--:|--:|
-| The server, in Rattle | 15 | 56,262 |
-| Tests, tools and benchmark, in Python | 64 | 26,391 |
-| Documentation | 13 | 4,187 |
-| **Total** | **92** | **86,840** |
+| The server, in Rattle | 17 | 57,195 |
+| Tests, tools and benchmark, in Python | 65 | 26,770 |
+| Documentation | 13 | 4,218 |
+| **Total** | **95** | **88,183** |
 
 <sub>Every line of the tracked <code>.rt</code>, <code>.py</code> and <code>.md</code> files, blank lines and comments included. Generated tables, images and saves are not counted.</sub>
 
@@ -114,13 +114,14 @@ Worlds can be exported to and imported from the vanilla Anvil format.
 
 ### Minecraft 1.21.1
 
-A 1.21.1 client plays in the same world as 1.8.9 players. The server translates at the edge, so the rules of the game stay those of 1.8.9: blocks and items added after 1.8.9 do not exist.
+A 1.21.1 client plays in the same world as 1.8.9 players. The server translates at the edge, and newer content is being added version by version. The blocks of 1.9 to 1.12 are in: a 1.8.9 player sees each of them as the nearest old block, and using it still does the real thing.
 
 | Works | Missing |
 |:--|:--|
-| World, blocks, chat, players and mobs | Blocks and items newer than 1.8.9 |
+| World, blocks, chat, players and mobs | Blocks and items of 1.13 and later |
 | Inventory, crafting, chests, furnaces | The −64 to 319 world height |
 | Enchanting, anvil, beacon, brewing potions | Command suggestions and the recipe book |
+| Blocks of 1.9 to 1.12: purpur, end stone bricks, concrete, terracotta, magma, beetroot, paths… | 1.9 combat, elytra flight, shields, totems, shulker box storage, observers that fire |
 | Villager trading, books, maps | Some mob details |
 | Signs, scoreboards, titles, boss bars | A play-through with the official client |
 | Particles, sounds, explosions, riding | |
@@ -262,6 +263,7 @@ flowchart LR
 | `src/rules/` | Vanilla rules as plain functions: world, gameplay, entities and protocol |
 | `src/bridge/` | Code that connects those rules to the running server |
 | `src/modern.rt` | The 1.21.1 translation, with tables built by `tools/gen_modern.py` |
+| `src/legacy.rt` | What a 1.8.9 player sees for blocks and items newer than its game |
 | `tests/` | Fake 1.8.9 and 1.21.1 clients, in Python, that test the server over TCP |
 | `plugins/` | Five small example plugins |
 | `bench/` | The benchmark, with 1 to 100 simulated players |

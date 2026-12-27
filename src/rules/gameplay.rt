@@ -175,6 +175,9 @@ pub fn food_info_1to1(item_id: i16, meta: i16) -> FoodInfo {
     match item_id {
         260 => mk(4, 0.3, -1, false, false, 0, 0, 0, 0),            // apple
         282 => mk(6, 0.6, 281, false, false, 0, 0, 0, 0),           // mushroom stew
+        432 => mk(4, 0.3, -1, false, true, 0, 0, 0, 0),             // chorus fruit
+        434 => mk(1, 0.6, -1, false, false, 0, 0, 0, 0),            // beetroot
+        436 => mk(6, 0.6, 281, false, false, 0, 0, 0, 0),           // beetroot soup
         297 => mk(5, 0.6, -1, false, false, 0, 0, 0, 0),            // bread
         319 => mk(3, 0.3, -1, true, false, 0, 0, 0, 0),             // raw porkchop
         320 => mk(8, 0.8, -1, true, false, 0, 0, 0, 0),             // cooked porkchop
@@ -280,7 +283,8 @@ pub fn max_stack_size_1to1(id: i16) -> u8 {
         // 1-stack non-durable items
         282 | 326 | 327 | 333 | 335 | 342 | 343 | 354 | 355 | 373 | 403
         | 407 | 408 | 413 | 416 | 417 | 418 | 419 | 328 | 329 | 324 | 330
-        | 427 | 428 | 429 | 430 | 431 => 1,
+        | 427 | 428 | 429 | 430 | 431
+        | 219..=234 | 436 | 438 | 441..=449 | 453 => 1,
         _ => 64,
     }
 }
@@ -2191,6 +2195,8 @@ pub fn furnace_recipe_1to1(id: i16, meta: i16) -> Option<SmeltResult> {
         81 => r(351, 2, 0.2),   // cactus -> cactus green
         98 if meta == 0 => r(98, 2, 0.1), // stone brick -> cracked stone brick
         19 if meta == 1 => r(19, 0, 0.15), // wet sponge -> dry sponge
+        432 => r(433, 0, 0.1),  // chorus fruit -> popped
+        159 if (0..16).contains(&meta) => r(235 + meta, 0, 0.1), // glazed terracotta
         _ => None,
     }
 }

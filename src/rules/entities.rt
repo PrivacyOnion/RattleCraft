@@ -1363,7 +1363,7 @@ pub fn block_id_from_name_1to1(name: &str) -> Option<u16> {
         "hay_block" => Some(170), "carpet" => Some(171), "hardened_clay" => Some(172),
         "coal_block" => Some(173), "packed_ice" => Some(174), "slime" => Some(165), "barrier" => Some(166),
         "sea_lantern" => Some(169), "prismarine" => Some(168), "red_sandstone" => Some(179),
-        _ => None,
+        other => crate::legacy::block_id(other).map(|v| v as u16),
     }
 }
 
@@ -1415,7 +1415,7 @@ pub fn item_id_from_name_1to1(name: &str) -> Option<i16> {
         "golden_horse_armor" => Some(418), "diamond_horse_armor" => Some(419),
         "lead" => Some(420), "name_tag" => Some(421), "mutton" => Some(423),
         "cooked_mutton" => Some(424), "banner" => Some(425), "armor_stand" => Some(416),
-        _ => None,
+        other => crate::legacy::item_id(other),
     }
 }
 

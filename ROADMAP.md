@@ -184,6 +184,10 @@ riding, enchanted items, crafting, the enchanting table, the anvil, beacons, vil
 potions work. The block and item numbers come from
 [minecraft-data](https://github.com/PrismarineJS/minecraft-data) (`tools/gen_modern.py`).
 
+Newer content is added version by version. The blocks of 1.9 to 1.12 are in (`src/legacy.rt` gives 1.8.9
+players a look-alike). Next: 1.9 combat, elytra, shields, totems and shulker box storage, then the blocks,
+mobs and world height of 1.13 to 1.21.
+
 Still to do: a test with the official client, more entity details, and the worlds from -64 to 319 that the
 modern game expects.
 

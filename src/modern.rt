@@ -766,7 +766,7 @@ fn wired(id: u16) -> bool {
 }
 
 fn is_stairs(id: u16) -> bool {
-    matches!(id, 53 | 67 | 108 | 109 | 114 | 128 | 134 | 135 | 136 | 156 | 163 | 164 | 180)
+    matches!(id, 53 | 67 | 108 | 109 | 114 | 128 | 134 | 135 | 136 | 156 | 163 | 164 | 180 | 203)
 }
 
 // Forme d'un escalier comme vanilla : 0 droit, 1/2 angle rentrant gauche/droite,

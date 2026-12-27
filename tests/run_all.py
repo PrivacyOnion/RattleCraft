@@ -404,6 +404,12 @@ SUITES: Tuple[SuiteSpec, ...] = (
         notes="proofs for 1.21.1 clients (excluded by --fast)",
     ),
     SuiteSpec(
+        name="test_proof_content.py",
+        file="test_proof_content.py",
+        kind="self_managed",
+        notes="blocks and items newer than 1.8.9 (excluded by --fast)",
+    ),
+    SuiteSpec(
         name="test_v26_live_world.py",
         file="test_v26_live_world.py",
         kind="self_managed",

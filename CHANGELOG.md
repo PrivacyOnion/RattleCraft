@@ -17,6 +17,12 @@ called AURA-Rattle, are in [docs/history](docs/history/CHANGELOG-aura-v2-v26.md)
 
 ### Added
 
+- **Blocks of 1.9 to 1.12**: purpur, end stone bricks, end rods, chorus, beetroots, dirt paths, magma, bone and
+  nether wart blocks, red nether bricks, observers, shulker boxes, glazed terracotta, concrete and concrete
+  powder, with their recipes and furnace recipes. Powder falls and hardens in water, magma burns, beetroot
+  grows, a shovel makes a path, chorus fruit teleports. A 1.8.9 player sees the nearest old block; the item
+  keeps its identity when moved and placed. Not yet: shulker box storage, observers that fire, the new combat,
+  elytra, shields and totems (the items exist).
 - **Minecraft 1.21.1 clients can join** (protocol 767), next to 1.8.9 ones: world, blocks, chat, entities,
   chests, furnaces and inventory. A first version, tested with a protocol client and mineflayer, not yet with
   the official game. Signs, chests and beds are drawn, and scoreboards, titles, boss bars, particles,
