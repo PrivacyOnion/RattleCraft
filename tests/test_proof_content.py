@@ -179,5 +179,47 @@ def behaviour():
     return "new recipes craft, powder falls and hardens, magma burns, beetroot plants, a shovel makes a path"
 
 
+@proof("contenu 1.9+ : une boîte de shulker garde son contenu quand on la casse")
+def shulker_box():
+    with Arena(size=24) as w:
+        a = w.a
+        a.cmd("/gamemode 1 Anna", 0.3)
+        a.give(36, 229); a.give(37, 264, 10); a.give(38, 229); a.hold(0)
+        a.tp(8.5, Y, 8.5)
+        a.use_on((8, Y - 1, 6), face=1)
+        a.wait_block((8, Y, 6), 159, meta=10)     # its look-alike on 1.8.9
+        a.hold(8)
+        a.open((8, Y, 6), "chest")
+        a.click(55); a.click(0)                   # the diamonds go in
+        a.click(56); a.click(1); a.settle()       # a box does not go in a box
+        check(a.win[2][0][:2] == (264, 10), f"slot 0 holds {a.win[2][0][:2]}")
+        check(a.win[2][1][0] not in (159, 229), f"a shulker box went into a shulker box: {a.win[2][1][:2]}")
+        a.close_window()
+        # reopening shows the same
+        a.open((8, Y, 6), "chest")
+        check(a.win[2][0][:2] == (264, 10), f"after reopening: {a.win[2][0][:2]}")
+        a.close_window()
+        a.cmd("/clear", 0.3)
+        a.mine((8, Y, 6), 0)
+        a.wait_block((8, Y, 6), 0)
+        check(a.wait_until(lambda c: c.items(159), 3), "the box did not drop")
+        check(not a.items(264), "the diamonds spilled out")
+        a.cmd("/gamemode 0 Anna", 0.3)
+        a.walk(8.5, 6.5)
+        check(a.wait_until(lambda c: c.count(159) == 1, 5), f"the box was not picked up: {a.count(159)}")
+        a.cmd("/gamemode 1 Anna", 0.3)
+        slot = next(i for i, v in enumerate(a.inv) if v[0] == 159)
+        check(slot >= 36, f"picked up in slot {slot}")
+        a.hold(slot - 36)
+        a.tp(8.5, Y, 8.5)
+        a.use_on((12, Y - 1, 6), face=1)
+        a.wait_block((12, Y, 6), 159, meta=10)
+        a.hold(8)
+        a.open((12, Y, 6), "chest")
+        check(a.win[2][0][:2] == (264, 10), f"placed again, it holds {a.win[2][0][:2]}")
+        a.close_window()
+    return "diamonds stay in the box through breaking, picking up and placing; no box in a box"
+
+
 if __name__ == "__main__":
     main()

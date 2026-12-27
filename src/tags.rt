@@ -53,6 +53,46 @@ pub fn unpack_all(slots: &mut Vec<Slot>, nbts: &mut Vec<Vec<u8>>) {
 }
 pub fn same(a: Slot, b: Slot) -> bool { a.0 == b.0 && a.2 == b.2 && a.3 == b.3 }
 
+// Une boite de shulker garde son contenu dans son objet, au format vanilla
+// BlockEntityTag.Items.
+pub fn pack_box(slots: &Vec<Slot>) -> i32 {
+    let filled: Vec<(usize, Slot)> = slots.iter().enumerate().filter(|(_, s)| s.0 > 0 && s.1 > 0).map(|(i, s)| (i, *s)).collect();
+    if filled.is_empty() { return 0; }
+    let mut out = vec![10u8, 0, 0];
+    v20_nbt_compound_head(&mut out, "BlockEntityTag");
+    v20_nbt_list_head(&mut out, "Items", 10, filled.len() as i32);
+    for (i, s) in filled.iter() {
+        let own = blob(s.3);
+        v20_nbt_item(&mut out, *i as i32, (s.0, s.1, s.2, s.3.max(0)), &own);
+    }
+    out.push(0);
+    out.push(0);
+    intern(&out)
+}
+
+// Le contenu range dans l'objet d'une boite, ou None s'il n'y en a pas.
+pub fn unpack_box(nbt: &[u8]) -> Option<Vec<Slot>> {
+    let top = v20_nbt_children(nbt, v20_nbt_root(nbt)?);
+    let entity = v20_nbt_children(nbt, v20_nbt_find(&top, "BlockEntityTag")?.2);
+    let list = v20_nbt_find(&entity, "Items")?;
+    let mut slots = vec![(-1i16, 0u8, 0i16, 0i32); 27];
+    for start in v20_nbt_list_items(nbt, list).iter() {
+        let item = v20_nbt_children(nbt, *start);
+        let at = v20_nbt_get_i64(nbt, &item, "Slot", -1);
+        let id = v20_nbt_get_i64(nbt, &item, "id", -1) as i16;
+        let count = v20_nbt_get_i64(nbt, &item, "Count", 0).clamp(0, 64) as u8;
+        // Jamais de boite dans une boite, quoi que dise l'objet.
+        if at < 0 || at >= 27 || id <= 0 || count == 0 || matches!(id, 219..=234) { continue; }
+        let damage = v20_nbt_get_i64(nbt, &item, "Damage", 0) as i16;
+        let tag = match v20_nbt_find(&item, "tag").and_then(|t| nbt.get(t.2..t.3)) {
+            Some(body) => { let mut own = vec![10u8, 0, 0]; own.extend_from_slice(body); intern(&own) }
+            None => 0,
+        };
+        if let Some(dst) = slots.get_mut(at as usize) { *dst = (id, count, damage, tag); }
+    }
+    Some(slots)
+}
+
 pub fn save_field(tag: i32) -> String {
     if tag < 0 { format!("0 {}", v19_nbt_hex(&blob(tag))) } else { format!("{}", tag) }
 }

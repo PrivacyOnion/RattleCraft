@@ -26462,6 +26462,15 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                             spawn_drop(&world, (2255 + meta as i32) as i16,
                                        x, y + 1, z, pdim);
                         }
+                    } else if matches!(use_id, 219..=234) {
+                        open_kind = 1;
+                        open_pos = (x, y, z);
+                        let slots = {
+                            let mut g = world.lock();
+                            g.chests.entry((x, y, z, pdim)).or_insert_with(|| vec![(-1, 0, 0, 0); 27]).clone()
+                        };
+                        let _ = send_packet(&tx, true, 0x2D, &open_window_payload(1, "minecraft:chest", "Boite de Shulker", 27));
+                        let _ = send_packet(&tx, true, 0x30, &window_items_generic(1, &slots, 27));
                     } else if use_id == 54 || use_id == 146 {
                         // Coffre simple (27) ou double coffre adjacent (54)
                         let mut adj: Option<(i32, i32, i32)> = None;
@@ -27750,6 +27759,23 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                     if let Some(s) = slots.get_mut(2) { *s = result; }
                     if let Some(n) = nbts.get_mut(2) { *n = result_nbt; }
                     send_window_property(&tx, 8, 0, final_cost as i16);
+                }
+                // Pas de boite de shulker dans une boite de shulker.
+                if open_kind == 1 && open_pos.1 != -999
+                    && matches!(block_at_dim(&world, pdim, open_pos.0, open_pos.1, open_pos.2) >> 4, 219..=234) {
+                    for i in 0..container_len {
+                        if !matches!(slots.get(i).map(|s| s.0), Some(219..=234)) { continue; }
+                        let free = (container_len..slots.len()).find(|j| slots.get(*j).map(|s| s.0 <= 0).unwrap_or(false));
+                        match free {
+                            Some(j) => { slots.swap(i, j); nbts.swap(i, j); }
+                            None => if cursor.0 <= 0 {
+                                if let (Some(s), Some(n)) = (slots.get_mut(i), nbts.get_mut(i)) {
+                                    std::mem::swap(s, &mut cursor);
+                                    std::mem::swap(n, &mut cursor_nbt);
+                                }
+                            }
+                        }
+                    }
                 }
                 // Ecriture retour.
                 if open_kind == 0 {

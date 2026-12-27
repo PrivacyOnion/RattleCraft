@@ -400,9 +400,16 @@ pub fn effect_2001(x: i32, y: i32, z: i32, state: u16) -> Vec<u8> {
 }
 
 // Le contenu d'un conteneur casse se repand.
-pub fn spill_tile(world: &World, dim: i32, x: i32, y: i32, z: i32, state: u16) {
+pub fn spill_tile(world: &World, dim: i32, x: i32, y: i32, z: i32, state: u16) -> bool {
     let id = state >> 4;
     let key = (x, y, z, dim);
+    // Une boite de shulker ne repand rien : elle tombe avec son contenu.
+    if matches!(id, 219..=234) {
+        let tag = { let mut g = world.lock(); g.chests.remove(&key).map(|v| tags::pack_box(&v)).unwrap_or(0) };
+        if tag == 0 { return false; }
+        spawn_drop_stack(world, id as i16, 0, 1, tag, x as f64 + 0.5, y as f64 + 0.5, z as f64 + 0.5, dim, 10, 0.0, 0.2, 0.0);
+        return true;
+    }
     let mut lost: Vec<(i16, u8, i16, i32)> = Vec::new();
     let table = if id == 54 { chest_loot_table_at(world, dim, x, y, z) } else { -1 };
     {
@@ -424,6 +431,7 @@ pub fn spill_tile(world: &World, dim: i32, x: i32, y: i32, z: i32, state: u16) {
         let vz = (v19_rand_below(&mut rng, 200) - 100) as f64 / 1000.0;
         spawn_drop_stack(world, s.0, s.2, s.1 as i32, s.3, x as f64 + 0.5, y as f64 + 0.5, z as f64 + 0.5, dim, 10, vx, 0.2, vz);
     }
+    false
 }
 
 // ---------------------------------------------------------------- pose
@@ -569,7 +577,8 @@ pub fn break_block(world: &World, dim: i32, x: i32, y: i32, z: i32, eid: i32,
     }
     let tag = dress(world, (x, y, z, dim), id, &mut lost);
     let worth = if harvest && !silk { xp(id, &mut rng) } else { 0 };
-    spill_tile(world, dim, x, y, z, state);
+    // Une boite pleine tombe avec son contenu, meme en creatif.
+    if spill_tile(world, dim, x, y, z, state) { lost.clear(); }
     broadcast_dim(world, dim, eid, 0x28, &effect_2001(x, y, z, state));
     set_block_dim(world, dim, x, y, z, 0);
     if let Some(p) = other {
@@ -591,7 +600,7 @@ pub fn break_block(world: &World, dim: i32, x: i32, y: i32, z: i32, eid: i32,
 pub fn forget(world: &World, x: i32, y: i32, z: i32, dim: i32, id: u16) {
     let key = (x, y, z, dim);
     let mut g = world.lock();
-    if !matches!(id, 54 | 146 | 23 | 158 | 154) { g.chests.remove(&key); }
+    if !matches!(id, 54 | 146 | 23 | 158 | 154 | 219..=234) { g.chests.remove(&key); }
     if !matches!(id, 61 | 62) { g.furnaces.remove(&key); g.furnace_state.remove(&key); }
     if id != 117 { g.brewing.remove(&key); g.brew_timer.remove(&key); }
     if !matches!(id, 63 | 68) { g.signs.remove(&key); }
@@ -696,6 +705,14 @@ pub fn place(world: &World, dim: i32, clicked: (i32, i32, i32), face: u8, cursor
         set_block_dim(world, dim, at.0, at.1, at.2, state);
     }
     if matches!(id, 66 | 27 | 28 | 157) { rail_refresh_neighbors(world, dim, at.0, at.1, at.2); }
+    if matches!(id, 219..=234) {
+        let own = if nbt.len() > 1 { nbt.to_vec() } else { tags::blob(slot.3) };
+        if let Some(content) = tags::unpack_box(&own) {
+            let mut g = world.lock();
+            g.chests.insert((at.0, at.1, at.2, dim), content);
+            g.dirty = true; g.dirty_seq = g.dirty_seq.wrapping_add(1);
+        }
+    }
     if id == 144 || id == 176 || id == 177 {
         let rot = ((((yaw + 180.0) * 16.0 / 360.0) + 0.5).floor() as i32) & 15;
         let tag = if id == 144 { rot } else if nbt.len() > 1 { tags::intern(nbt) } else { slot.3.min(0) };

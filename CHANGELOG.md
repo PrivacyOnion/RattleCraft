@@ -21,7 +21,7 @@ called AURA-Rattle, are in [docs/history](docs/history/CHANGELOG-aura-v2-v26.md)
   nether wart blocks, red nether bricks, observers, shulker boxes, glazed terracotta, concrete and concrete
   powder, with their recipes and furnace recipes. Powder falls and hardens in water, magma burns, beetroot
   grows, a shovel makes a path, chorus fruit teleports. A 1.8.9 player sees the nearest old block; the item
-  keeps its identity when moved and placed. Not yet: shulker box storage, observers that fire, the new combat,
+  keeps its identity when moved and placed. Not yet at that step: shulker box storage, observers that fire, the new combat,
   elytra, shields and totems (the items exist).
 - **1.9 combat for 1.21.1 players**: the attack cooldown, 1.9 weapon damage and speeds, sweeping with a
   sword, the 1.9 armour formula, shields (an axe disables them) and totems of undying, which work for 1.8.9
@@ -31,6 +31,8 @@ called AURA-Rattle, are in [docs/history](docs/history/CHANGELOG-aura-v2-v26.md)
   hand and shift-clicking a shield into it.
 - **Elytra** for 1.21.1 players: gliding, gentle landings, wear, hitting a wall, and firework rockets for a
   boost. Every rocket lasts as long as a one-gunpowder rocket. Right-clicking armour now puts it on.
+- **Shulker boxes** store 27 stacks and keep them when broken, for both versions. No box goes in a box.
+  Not yet: dyeing a box, hoppers, and seeing the content in the item's tooltip.
 - **Minecraft 1.21.1 clients can join** (protocol 767), next to 1.8.9 ones: world, blocks, chat, entities,
   chests, furnaces and inventory. A first version, tested with a protocol client and mineflayer, not yet with
   the official game. Signs, chests and beds are drawn, and scoreboards, titles, boss bars, particles,
