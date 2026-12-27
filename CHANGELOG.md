@@ -25,7 +25,10 @@ called AURA-Rattle, are in [docs/history](docs/history/CHANGELOG-aura-v2-v26.md)
   elytra, shields and totems (the items exist).
 - **1.9 combat for 1.21.1 players**: the attack cooldown, 1.9 weapon damage and speeds, sweeping with a
   sword, the 1.9 armour formula, shields (an axe disables them) and totems of undying, which work for 1.8.9
-  players too. 1.8.9 players keep 1.8 combat. Not yet: the off hand and elytra flight.
+  players too. 1.8.9 players keep 1.8 combat.
+- **The off hand** for 1.21.1 players: the F key, the slot in the inventory, shields, totems, arrows and
+  placing blocks from it. Saved with the player. 1.8.9 players do not see it. Not yet: eating from the off
+  hand, shift-clicking a shield into it, and elytra flight.
 - **Minecraft 1.21.1 clients can join** (protocol 767), next to 1.8.9 ones: world, blocks, chat, entities,
   chests, furnaces and inventory. A first version, tested with a protocol client and mineflayer, not yet with
   the official game. Signs, chests and beds are drawn, and scoreboards, titles, boss bars, particles,

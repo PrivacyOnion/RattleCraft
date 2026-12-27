@@ -62,7 +62,7 @@ pub fn player_hurt(pl: &mut PlayerInfo, raw: f32, kind: i32,
         amount -= soaked;
     }
     // Totem d'immortalite en main : pas contre le vide ni /kill.
-    let holds_totem = pl.inventory.get(36 + pl.held.clamp(0, 8) as usize).map(|s| s.0) == Some(449);
+    let holds_totem = pl.off.0 == 449 || pl.inventory.get(36 + pl.held.clamp(0, 8) as usize).map(|s| s.0) == Some(449);
     if amount >= pl.health && holds_totem && !pl.totem_used && !(kind == HURT_ABSOLUTE && (raw >= 1000.0 || pl.y < -30.0)) {
         pl.health = 1.0;
         pl.totem_used = true;

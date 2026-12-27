@@ -620,6 +620,7 @@ fn read_new_slot(r: &mut R) -> (i16, u8, i16) {
 // --------------------------------------------------------------- connexions
 #[derive(Drop)]
 struct Conn {
+    off: Vec<u8>,      // la case de la main secondaire, au format 1.8
     dim: i32,
     center: (i32, i32),
     teleport: u32,
@@ -656,7 +657,7 @@ fn key(tx: &Arc<Link>) -> usize {
 
 pub fn register(tx: &Arc<Link>) {
     conns().lock().insert(key(tx), Arc::new(Mutex::new(Conn {
-        dim: 0, center: (i32::MAX, i32::MAX), teleport: 0, held: 0,
+        off: Vec::new(), dim: 0, center: (i32::MAX, i32::MAX), teleport: 0, held: 0,
         window: vec![(-1, 0, 0); 46],
         open: Vec::new(), size: 0, brewing: false, menu: 0, action: 0, chunks: HashMap::new(),
         mobs: HashMap::new(), items: HashSet::new(), players: HashSet::new(),
@@ -1526,7 +1527,8 @@ fn translate_out(conn: &mut Conn, id: u32, payload: &[u8]) -> Vec<(u32, Vec<u8>)
             let eid = r.varint();
             let slot = r.i16();
             let item = read_old_slot(&mut r);
-            let new = if slot <= 0 { 0u8 } else { slot.min(4) as u8 + 1 };
+            // -2 : la main secondaire (les clients 1.8.9 ne la recoivent pas).
+            let new = if slot == -2 { 1u8 } else if slot <= 0 { 0u8 } else { slot.min(4) as u8 + 1 };
             out.push((0x5B, new_slot_with(W::new().varint(eid).u8(new), item.0, &item.1).b));
         }
         0x05 => {
@@ -1771,6 +1773,7 @@ fn translate_out(conn: &mut Conn, id: u32, payload: &[u8]) -> Vec<(u32, Vec<u8>)
             let mut slot = r.i16();
             let (item, extra) = read_old_slot(&mut r);
             if window != 0 && window != 255 && conn.brewing && slot >= 4 { slot += 1; }
+            if window == 0 && slot == 45 { conn.off = payload.get(3..).unwrap_or(&[]).to_vec(); }
             let slots = if window == 0 { &mut conn.window } else { &mut conn.open };
             if slot >= 0 {
                 if let Some(s) = slots.get_mut(slot as usize) { *s = item; }
@@ -1783,7 +1786,13 @@ fn translate_out(conn: &mut Conn, id: u32, payload: &[u8]) -> Vec<(u32, Vec<u8>)
             let (mut items, mut extras): (Vec<(i16, u8, i16)>, Vec<Extra>) =
                 (0..n).map(|_| read_old_slot(&mut r)).unzip();
             if window == 0 {
-                items.resize(46, (-1, 0, 0));
+                // La 1.8 n'envoie que 45 cases : la main secondaire reste.
+                items.resize(45, (-1, 0, 0));
+                extras.resize_with(45, Extra::none);
+                let (off, extra) = if conn.off.is_empty() { ((-1, 0, 0), Extra::none()) }
+                    else { read_old_slot(&mut R::new(&conn.off)) };
+                items.push(off);
+                extras.push(extra);
                 conn.window = items.clone();
             } else {
                 // La 1.8 n'envoie que le conteneur ; la 1.21 veut aussi
@@ -1987,7 +1996,14 @@ pub fn incoming(tx: &Arc<Link>, body: &[u8]) -> (Option<Vec<u8>>, Vec<(u32, Vec<
                 if slot == 4 { slot = -999; } else if slot > 4 { slot -= 1; }
             }
             conn.action = conn.action.wrapping_add(1);
+            // La main secondaire n'existe pas en 1.8 : des messages a part.
+            if window == 0 && slot == 45 {
+                Some(W::new().u8(0x17).string("RC|Off").u8(button).u8(mode as u8))
+            } else if window == 0 && mode == 2 && button == 40 {
+                Some(W::new().u8(0x17).string("RC|Slot").i16(slot))
+            } else {
             Some(W::new().u8(0x0E).u8(window).i16(slot).u8(button).i16(conn.action).u8(mode as u8).i16(-1))
+            }
         }
         0x0D => Some(W::new().u8(0x11).u8(r.u8()).u8(r.varint() as u8)),
         0x0F => Some(W::new().u8(0x0D).u8(r.u8())),
@@ -2044,6 +2060,8 @@ pub fn incoming(tx: &Arc<Link>, body: &[u8]) -> (Option<Vec<u8>>, Vec<(u32, Vec<
             replies.push((0x05, W::new().varint(sequence).b));
             if status <= 5 {
                 Some(W::new().u8(0x07).u8(status as u8).i64(pos_old(x, y, z)).u8(face))
+            } else if status == 6 {
+                Some(W::new().u8(0x17).string("RC|Swap"))
             } else {
                 None
             }
@@ -2088,12 +2106,15 @@ pub fn incoming(tx: &Arc<Link>, body: &[u8]) -> (Option<Vec<u8>>, Vec<(u32, Vec<
             let _inside = r.u8();
             let sequence = r.varint();
             replies.push((0x05, W::new().varint(sequence).b));
-            if hand == 0 {
+            {
                 let part = |v: f32| (v * 16.0).clamp(0.0, 16.0) as u8;
-                Some(W::new().u8(0x08).i64(pos_old(x, y, z)).u8(face).raw(&old_slot(held(conn)))
-                    .u8(part(cursor.0)).u8(part(cursor.1)).u8(part(cursor.2)))
-            } else {
-                None
+                // Le bit 0x40 de la face dit "avec la main secondaire".
+                let off = conn.window.get(45).copied().unwrap_or((-1, 0, 0));
+                let (face, item) = if hand == 0 { (face, held(conn)) } else { (face | 0x40, off) };
+                if hand != 0 && off.0 <= 0 { None } else {
+                    Some(W::new().u8(0x08).i64(pos_old(x, y, z)).u8(face).raw(&old_slot(item))
+                        .u8(part(cursor.0)).u8(part(cursor.1)).u8(part(cursor.2)))
+                }
             }
         }
         0x39 => {
@@ -2107,7 +2128,7 @@ pub fn incoming(tx: &Arc<Link>, body: &[u8]) -> (Option<Vec<u8>>, Vec<(u32, Vec<
                 Some(W::new().u8(0x08).i64(pos_old(-1, 4095, -1)).u8(255).raw(&old_slot(held(conn)))
                     .u8(0).u8(0).u8(0))
             } else {
-                None
+                Some(W::new().u8(0x17).string("RC|Use2"))
             }
         }
         _ => None,

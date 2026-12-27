@@ -7,20 +7,45 @@ import struct
 import time
 
 import prooflib
-from test_proof_modern import Modern, show, varint
+from test_proof_modern import Modern, click, show, stack, varint, read_varint, position
 prooflib.PROOFS.clear()  # that module's proofs are run by its own suite
 from prooflib import *
 
 Y = 101
 SWORD_19, SHIELD_19, TOTEM_19 = 838, 1162, 1163
 DIAMOND_ARMOR_19 = (868, 869, 870, 871)
+TORCH_19 = 291
 ATTACK, SWING, USE, LOOK = 0x16, 0x36, 0x39, 0x1C
+
+
+class Bob(Modern):
+    """Also follows single slot updates, among them the off hand (slot 45)."""
+
+    def _play(self, pid, body):
+        super()._play(pid, body)
+        if pid == 0x15 and body[0] == 0:
+            _, at = read_varint(body, 1)
+            slot = struct.unpack_from(">h", body, at)[0]
+            self._slot(body, at + 2, slot)
+
+    def swap_hands(self):
+        self.sequence += 1
+        self.send(0x24, varint(6) + position(0, 0, 0) + b"\0" + varint(self.sequence))
+
+    def use(self, hand=0):
+        self.sequence += 1
+        self.send(USE, varint(hand) + varint(self.sequence) + struct.pack(">ff", 0.0, 0.0))
+
+    def place_off(self, x, y, z, face=1):
+        self.sequence += 1
+        self.send(0x38, varint(1) + position(x, y, z) + varint(face)
+                  + struct.pack(">fff?", 0.5, 1.0, 0.5, False) + varint(self.sequence))
 
 
 def arena():
     """Anna south of Bob, face to face, both in survival without natural healing."""
     w = Arena(size=16, difficulty="normal").__enter__()
-    m = Modern(w.srv.port, "Bob")
+    m = Bob(w.srv.port, "Bob")
     check(m.wait(lambda: m.pos and m.blocks, 10), "the 1.21.1 player never spawned")
     w.a.cmd("/gamerule naturalRegeneration false", 0.2)
     show(m, w.a, 10, 10)          # Anna at z 10.5, Bob at z 8.5
@@ -177,6 +202,65 @@ def totem():
         a.cmd("/effect Anna instant_damage 1 5", 0.1)
         check(a.wait_until(lambda c: c.health == 0, 5), f"a second blow must kill: {a.health}")
     return "a totem in hand leaves the player alive on both versions, once"
+
+
+@proof("combat 1.9 : la main secondaire avec F, le bouclier et le totem")
+def off_hand():
+    w, m = arena()
+    with m_closed(w, m):
+        a = w.a
+        give_modern(m, 36, SHIELD_19)
+        m.send(0x2F, struct.pack(">h", 0))
+        a.give(36, 276); a.hold(0)
+        survive(w, m)
+        heal(w, m)
+        m.swap_hands()
+        check(m.wait(lambda: m.slots.get(45) == (SHIELD_19, 1) and m.slots.get(36) is None),
+              f"after F: off {m.slots.get(45)}, hand {m.slots.get(36)}")
+        look(m, 0.0)
+        m.use(hand=1)
+        time.sleep(0.8)
+        a.attack(bob_eid(w, m))
+        time.sleep(1.0)
+        check(m.health == 20.0, f"the off hand shield let {20 - m.health} through")
+        # a totem in the off hand saves too
+        give_modern(m, 45, TOTEM_19)
+        a.cmd("/gamemode 0 Bob", 0.3)
+        a.cmd("/effect Bob instant_damage 1 5", 0.2)
+        check(m.wait(lambda: 0 < m.health < 20 and m.slots.get(45) is None, 5),
+              f"health {m.health}, off hand {m.slots.get(45)}")
+    return "F moves the shield to the off hand, it blocks from there, and an off hand totem saves"
+
+
+@proof("combat 1.9 : poser depuis la main secondaire, la remplir au clic, la garder en revenant")
+def off_hand_items():
+    w, m = arena()
+    with m_closed(w, m):
+        a = w.a
+        give_modern(m, 45, TORCH_19, 3)
+        a.cmd("/gamemode 0 Bob", 0.3)
+        m.send(0x2F, struct.pack(">h", 8))  # an empty hand
+        time.sleep(0.3)
+        m.place_off(12, Y - 1, 9)
+        check(a.wait_block((12, Y, 9), 50), f"no torch: {a.block(12, Y, 9)}")
+        check(m.wait(lambda: m.slots.get(45) == (TORCH_19, 2)), f"off hand {m.slots.get(45)}")
+        # click the off hand slot: pick the torches up, put them in the inventory
+        click(m, 0, 45, [], stack(TORCH_19, 2))
+        check(m.wait(lambda: m.slots.get(45) is None), f"still in the off hand: {m.slots.get(45)}")
+        click(m, 0, 20, [(20, stack(TORCH_19, 2))], b"\0")
+        check(m.wait(lambda: m.slots.get(20) == (TORCH_19, 2)), f"slot 20: {m.slots.get(20)}")
+        # and back, then leave and come back
+        click(m, 0, 20, [(20, b"\0")], stack(TORCH_19, 2))
+        click(m, 0, 45, [], b"\0")
+        check(m.wait(lambda: m.slots.get(45) == (TORCH_19, 2)), f"off hand {m.slots.get(45)}")
+        m.close()
+        time.sleep(1.0)
+        again = Bob(w.srv.port, "Bob")
+        w.back = again
+        check(again.wait(lambda: again.slots.get(45) == (TORCH_19, 2), 8),
+              f"after coming back: off hand {again.slots.get(45)}")
+        again.close()
+    return "a torch placed from the off hand, the slot filled and emptied by clicks, kept on return"
 
 
 class m_closed:

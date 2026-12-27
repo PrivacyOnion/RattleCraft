@@ -1729,6 +1729,8 @@ struct PlayerInfo {
     // Deposes pour le fil du joueur : totem a retirer, etat du bouclier a montrer.
     totem_used: bool,
     shield_note: u8,
+    off: (i16, u8, i16, i32),
+    off_nbt: Vec<u8>,
     // Mode de jeu donne par quelqu'un d'autre, a reprendre par le fil du joueur.
     new_gamemode: Option<i32>,
 }
@@ -1745,6 +1747,7 @@ struct SavedPlayer {
     inventory: Vec<(i16, u8, i16, i32)>,
     inv_nbt: Vec<Vec<u8>>,
     cursor: (i16, u8, i16, i32), cursor_nbt: Vec<u8>,
+    off: (i16, u8, i16, i32), off_nbt: Vec<u8>,
     effects: Vec<V19Effect>,
     spawn_dim: i32, spawn_x: i32, spawn_y: i32, spawn_z: i32,
     spawn_forced: bool, has_spawnpoint: bool,
@@ -1760,6 +1763,7 @@ fn saved_player_default(x: f64, y: f64, z: f64, dim: i32,
         inventory: starter_inventory(),
         inv_nbt: vec![Vec::new(); 45],
         cursor: (-1, 0, 0, 0), cursor_nbt: Vec::new(),
+        off: (-1, 0, 0, 0), off_nbt: Vec::new(),
         effects: Vec::new(),
         spawn_dim: 0, spawn_x: 8, spawn_y: 64, spawn_z: 8,
         spawn_forced: false, has_spawnpoint: false,
@@ -1775,6 +1779,7 @@ fn saved_player_clone(s: &SavedPlayer) -> SavedPlayer {
         held: s.held, air: s.air, absorption: s.absorption,
         inventory: s.inventory.clone(), inv_nbt: s.inv_nbt.clone(),
         cursor: s.cursor, cursor_nbt: s.cursor_nbt.clone(),
+        off: s.off, off_nbt: s.off_nbt.clone(),
         effects: s.effects.iter().map(|e| V19Effect {
             id: e.id, amp: e.amp, duration: e.duration,
             ambient: e.ambient, particles: e.particles,
@@ -2641,6 +2646,9 @@ fn unload_payload(cx: i32, cz: i32) -> Vec<u8> {
     write_varint(&mut payload, 0);
     payload
 }
+
+// Case fictive d'un objet en usage dans la main secondaire.
+const OFF_HAND: usize = 99;
 
 // ---------- Envoi / reception de paquets (compression apres login) ----------
 const COMPRESSION_THRESHOLD: usize = 256;
@@ -5143,6 +5151,24 @@ fn harden(world: &World, dim: i32, x: i32, y: i32, z: i32, state: u16) {
     }
 }
 
+fn swap_hands(inventory: &mut Vec<(i16, u8, i16, i32)>, nbts: &mut Vec<Vec<u8>>, slot: usize,
+              off: &mut (i16, u8, i16, i32), off_nbt: &mut Vec<u8>) {
+    if let Some(s) = inventory.get_mut(slot) { std::mem::swap(s, off); }
+    if let Some(n) = nbts.get_mut(slot) { std::mem::swap(n, off_nbt); }
+}
+
+// Montre la main secondaire : a son porteur et aux autres clients 1.21.1.
+fn send_offhand(world: &World, tx: &Arc<net::Link>, eid: i32, dim: i32, off: (i16, u8, i16, i32), nbt: &[u8]) {
+    let _ = send_packet(tx, true, 0x2F, &set_slot_payload_nbt(0, 45, off, nbt));
+    let shown = if off.0 > 0 && off.1 > 0 { bridge::gameplay::entity_equip_nbt_0x04(eid, -2, off.0, off.2, nbt) }
+        else { bridge::gameplay::entity_equip_0x04(eid, -2, -1, 0) };
+    let watchers: Vec<Arc<net::Link>> = {
+        let g = world.lock();
+        g.players.iter().filter(|p| p.modern && p.eid != eid && p.dim == dim).map(|p| Arc::clone(&p.tx)).collect()
+    };
+    for other in watchers.iter() { let _ = send_packet(other, true, 0x04, &shown); }
+}
+
 fn set_block_dim(world: &World, dim: i32, x: i32, y: i32, z: i32, state: u16) {
     {
         let mut g = world.lock();
@@ -5940,6 +5966,10 @@ fn saved_player_lines(name: &str, p: &SavedPlayer) -> String {
                 name, i, slot.0, slot.1, slot.2, slot.3, nbt));
         }
     }
+    if p.off.0 > 0 {
+        let nbt = if p.off_nbt.is_empty() { "-".to_string() } else { v19_nbt_hex(&p.off_nbt) };
+        s.push_str(&format!("POFF {} {} {} {} {} {}\n", name, p.off.0, p.off.1, p.off.2, p.off.3, nbt));
+    }
     if p.cursor.0 > 0 {
         let nbt = if p.cursor_nbt.is_empty() { "-".to_string() }
             else { v19_nbt_hex(&p.cursor_nbt) };
@@ -5966,6 +5996,7 @@ fn player_info_saved(p: &PlayerInfo) -> SavedPlayer {
         held: p.held, air: p.air, absorption: p.absorption,
         inventory: p.inventory.clone(), inv_nbt: p.inv_nbt.clone(),
         cursor: p.cursor, cursor_nbt: p.cursor_nbt.clone(),
+        off: p.off, off_nbt: p.off_nbt.clone(),
         effects: p.effects.iter().map(|e| V19Effect {
             id: e.id, amp: e.amp, duration: e.duration,
             ambient: e.ambient, particles: e.particles,
@@ -6521,6 +6552,21 @@ fn load_state(world: &World) {
                     (id, count, num(4) as i16, num(5) as i32)
                 } else { (-1, 0, 0, 0) };
                 entry.cursor_nbt = match parts.get(6) {
+                    Some(v) if *v != "-" => v19_nbt_unhex(v),
+                    _ => Vec::new(),
+                };
+            }
+        } else if kind == "POFF" && parts.len() >= 7 {
+            if let Some(nm) = parts.get(1) {
+                let entry = g.saved_players.entry(nm.to_string())
+                    .or_insert_with(|| saved_player_default(
+                        8.5, 70.0, 8.5, 0, 20.0, 20, 0));
+                let id = (num(2) as i32).clamp(-1, 2267) as i16;
+                let count = (num(3) as i32).clamp(0, 64) as u8;
+                entry.off = if id > 0 && count > 0 {
+                    (id, count, num(4) as i16, num(5) as i32)
+                } else { (-1, 0, 0, 0) };
+                entry.off_nbt = match parts.get(6) {
                     Some(v) if *v != "-" => v19_nbt_unhex(v),
                     _ => Vec::new(),
                 };
@@ -24260,6 +24306,7 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
             sent_health: -1.0, sent_food: -1, sent_starving: false, sent_flags: 0,
             modern: modern_client, shield_since: 0, shield_off_until: 0, hit_from: None,
             totem_used: false, shield_note: 0, new_gamemode: None,
+            off: join_state.off, off_nbt: join_state.off_nbt.clone(),
         });
         // v15 proprietaire persistant par nom -> rebind nouvel eid.
         let owned: Vec<(i32, i32)> = g.ent_owner_names.iter()
@@ -24436,6 +24483,12 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
     // Boucle de jeu
     let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
     let mut inventory = join_inventory.clone();
+    // La main secondaire (1.9), que seuls les clients 1.21.1 manient.
+    let mut off: (i16, u8, i16, i32) = join_state.off;
+    let mut off_nbt: Vec<u8> = join_state.off_nbt.clone();
+    // Pose depuis la main secondaire : les mains sont echangees le temps du paquet.
+    let mut hands_swapped = false;
+    if modern_client { send_offhand(&world, &tx, eid, join_dim, off, &off_nbt); }
     let mut held: usize = join_state.held.clamp(0, 8) as usize;
     let mut keepalive_id: u32 = 0;
     let mut keepalive_sent_ms: u64 = v20_now_ms().max(0) as u64;
@@ -24565,6 +24618,13 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                         }
                     }
                     let _ = send_packet(&tx, true, 0x30, &window_items_payload(&inventory));
+                    if off.0 > 0 {
+                        let tag = tags::pack(off, &off_nbt).3;
+                        spawn_drop_stack(&world, off.0, off.2, off.1 as i32, tag, px, py + 0.5, pz, pdim, 10, 0.0, 0.2, 0.0);
+                        off = (-1, 0, 0, 0);
+                        off_nbt = Vec::new();
+                        if modern_client { send_offhand(&world, &tx, eid, pdim, off, &off_nbt); }
+                    }
                 }
                 xp_level = 0; xp_progress = 0.0; xp_total = 0;
                 let _ = send_packet(&tx, true, 0x1F, &experience_payload(0));
@@ -24589,6 +24649,12 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
             if hp_now > 0.0 { dead_handled = false; }
             let inbox = survival::take_inbox(&world, eid);
             if let Some(mode) = inbox.gamemode { gamemode = mode; fall_dist = 0.0; }
+            if hands_swapped {
+                hands_swapped = false;
+                swap_hands(&mut inventory, &mut inv_nbt, 36 + held, &mut off, &mut off_nbt);
+                let _ = send_packet(&tx, true, 0x30, &window_items_payload_nbt(&inventory, &inv_nbt));
+                send_offhand(&world, &tx, eid, pdim, off, &off_nbt);
+            }
             if let Some((wx, wy, wz)) = inbox.warped {
                 px = wx; py = wy; pz = wz;
                 last_y = wy; fall_dist = 0.0;
@@ -24604,10 +24670,13 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
             }
             if inbox.totem {
                 // Le totem se consume : regeneration, absorption, resistance au feu.
-                if let Some(slot) = inventory.get_mut(36 + held) {
-                    if slot.0 == 449 { slot.1 = slot.1.saturating_sub(1); if slot.1 == 0 { *slot = (-1, 0, 0, 0); } }
+                // La main principale d'abord.
+                match inventory.get_mut(36 + held) {
+                    Some(slot) if slot.0 == 449 => { slot.1 = slot.1.saturating_sub(1); if slot.1 == 0 { *slot = (-1, 0, 0, 0); } }
+                    _ => if off.0 == 449 { off.1 = off.1.saturating_sub(1); if off.1 == 0 { off = (-1, 0, 0, 0); } }
                 }
                 let _ = send_packet(&tx, true, 0x30, &window_items_payload_nbt(&inventory, &inv_nbt));
+                if modern_client { send_offhand(&world, &tx, eid, pdim, off, &off_nbt); }
                 v19_apply_effect_world(&world, eid, 10, 1, 900);
                 v19_apply_effect_world(&world, eid, 22, 1, 100);
                 v19_apply_effect_world(&world, eid, 12, 0, 800);
@@ -24637,6 +24706,7 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                 let now = { let g = world.lock(); g.tick };
                 let cur = match inventory.get(36 + uheld) { Some(v) => *v, None => (-1, 0, 0, 0) };
                 let mut stop = uheld != held || cur.0 != uitem || cur.2 != umeta || hp_now <= 0.0;
+                if uheld == OFF_HAND { stop = off.0 != uitem || hp_now <= 0.0; }
                 if !stop && survival::is_consumed(uitem, umeta) && now.wrapping_sub(since) >= 32 {
                     stop = true;
                     survival::consume(&world, eid, gamemode, uitem, umeta);
@@ -24995,6 +25065,9 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                     } else if cmd == "/clear" {
                         inventory = vec![(-1, 0, 0, 0); 45];
                         let _ = send_packet(&tx, true, 0x30, &window_items_payload(&inventory));
+                        off = (-1, 0, 0, 0);
+                        off_nbt = Vec::new();
+                        if modern_client { send_offhand(&world, &tx, eid, pdim, off, &off_nbt); }
                     } else if cmd == "/seed" {
                         let _ = send_packet(&tx, true, 0x02, &chat_payload(&format!("Seed: {} (RattleCraft)", world_seed())));
                     } else if cmd == "/list" {
@@ -26025,7 +26098,13 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                 // Player Block Placement / interaction
                 if let Some(packed) = read_i64(&body, &mut pos) {
                     let (x, y, z) = decode_pos(packed);
-                    let face = read_u8(&body, &mut pos).unwrap_or(255);
+                    let mut face = read_u8(&body, &mut pos).unwrap_or(255);
+                    if modern_client && face != 255 && face & 0x40 != 0 {
+                        face &= !0x40;
+                        // Seulement si la main principale ne sert a rien ici.
+                        hands_swapped = true;
+                        swap_hands(&mut inventory, &mut inv_nbt, 36 + held, &mut off, &mut off_nbt);
+                    }
                     // v23 serveur-autoritaire: l'item annonce par le
                     // client est lu puis IGNORE; seul l'inventaire
                     // serveur compte. Desync -> resync inventaire.
@@ -26178,7 +26257,7 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                                 }
                                 let _ = send_packet(&tx, true, 0x30, &window_items_payload_nbt(&inventory, &inv_nbt));
                             }
-                        } else if matches!(item, 268 | 272 | 267 | 283 | 276) {
+                        } else if matches!(item, 268 | 272 | 267 | 283 | 276) && !modern_client {
                             // Blocage a l'epee 1.8.9 (-50% degats melee/fleches)
                             let mut g = world.lock();
                             for pl in g.players.iter_mut() {
@@ -26628,7 +26707,7 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                                 survival::trade_held(&world, &mut inventory, &mut inv_nbt, held, 325, (px, py, pz), pdim);
                                 let _ = send_packet(&tx, true, 0x30, &window_items_payload_nbt(&inventory, &inv_nbt));
                             }
-                        } else if matches!(item, 268 | 272 | 267 | 283 | 276) {
+                        } else if matches!(item, 268 | 272 | 267 | 283 | 276) && !modern_client {
                             // Blocage a l'epee 1.8.9 (-50% degats melee/fleches)
                             let mut g = world.lock();
                             for pl in g.players.iter_mut() {
@@ -28314,7 +28393,13 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                                 &inv_nbt));
                     } else {
                         let parsed = v19_read_slot(&body, &mut pos);
-                        if slot >= 0 && slot < 45 {
+                        if slot == 45 && modern_client {
+                            if let Some(vs) = parsed {
+                                off = v19_slot_to_legacy(&vs);
+                                off_nbt = vs.nbt.clone();
+                                send_offhand(&world, &tx, eid, pdim, off, &off_nbt);
+                            }
+                        } else if slot >= 0 && slot < 45 {
                             if let Some(vs) = parsed {
                                 if let Some(s) = inventory.get_mut(slot as usize) {
                                     *s = v19_slot_to_legacy(&vs);
@@ -28456,6 +28541,55 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                                 send_window_property(&tx, 8, 0, cost as i16);
                             }
                         }
+                    } else if modern_client && (channel == "RC|Swap" || channel == "RC|Slot") {
+                        // Touche F, ou F sur une case de l'inventaire.
+                        let slot = if channel == "RC|Swap" { Some(36 + held) }
+                            else { read_i16(&body, &mut pos).filter(|s| (9..45).contains(s)).map(|s| s as usize) };
+                        if let Some(slot) = slot {
+                            using = None; survival::set_using(&world, eid, false, false);
+                            swap_hands(&mut inventory, &mut inv_nbt, slot, &mut off, &mut off_nbt);
+                            swing_tick = world.lock().tick;
+                        }
+                        let _ = send_packet(&tx, true, 0x30, &window_items_payload_nbt(&inventory, &inv_nbt));
+                        send_offhand(&world, &tx, eid, pdim, off, &off_nbt);
+                        let hs = match inventory.get(36 + held) { Some(v) => *v, None => (-1, 0, 0, 0) };
+                        let hnbt = match inv_nbt.get(36 + held) { Some(v) => v.as_slice(), None => &[] };
+                        let shown = if hs.0 > 0 && hs.1 > 0 { bridge::gameplay::entity_equip_nbt_0x04(eid, 0, hs.0, hs.2, hnbt) }
+                            else { bridge::gameplay::entity_equip_0x04(eid, 0, -1, 0) };
+                        broadcast_dim(&world, pdim, eid, 0x04, &shown);
+                    } else if modern_client && channel == "RC|Off" {
+                        // Clic sur la case de la main secondaire.
+                        let button = read_u8(&body, &mut pos).unwrap_or(0);
+                        let mode = read_u8(&body, &mut pos).unwrap_or(0);
+                        if mode == 1 {
+                            if let Some(free) = (9..45usize).find(|i| inventory.get(*i).map(|s| s.0 <= 0).unwrap_or(false)) {
+                                swap_hands(&mut inventory, &mut inv_nbt, free, &mut off, &mut off_nbt);
+                            }
+                        } else if mode == 0 {
+                            let same = cursor.0 > 0 && off.0 == cursor.0 && off.2 == cursor.2 && cursor_nbt == off_nbt;
+                            if same || (button == 1 && off.0 <= 0 && cursor.0 > 0) {
+                                let room = stack_limit(cursor.0).saturating_sub(if same { off.1 } else { 0 });
+                                let n = if button == 1 { 1u8.min(room) } else { cursor.1.min(room) };
+                                if n > 0 {
+                                    off = (cursor.0, if same { off.1 + n } else { n }, cursor.2, cursor.3);
+                                    off_nbt = cursor_nbt.clone();
+                                    cursor.1 -= n;
+                                    if cursor.1 == 0 { cursor = (-1, 0, 0, 0); cursor_nbt = Vec::new(); }
+                                }
+                            } else {
+                                std::mem::swap(&mut cursor, &mut off);
+                                std::mem::swap(&mut cursor_nbt, &mut off_nbt);
+                            }
+                        }
+                        let _ = send_packet(&tx, true, 0x30, &window_items_payload_nbt(&inventory, &inv_nbt));
+                        send_offhand(&world, &tx, eid, pdim, off, &off_nbt);
+                        let _ = send_packet(&tx, true, 0x2F, &set_slot_payload_nbt(255, -1, cursor, &cursor_nbt));
+                    } else if modern_client && channel == "RC|Use2" {
+                        if off.0 == 442 {
+                            let now = { let g = world.lock(); g.tick };
+                            using = Some((442, off.2, OFF_HAND, now));
+                            survival::raise_shield(&world, eid);
+                        }
                     } else if channel == "RC|TrSel" {
                         // Client 1.21 : choisir une offre y pose aussi le paiement.
                         if let Some(idx) = read_i32_be(&body, &mut pos) {
@@ -28534,6 +28668,12 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                 // Paquets ignores: animation, settings, etc.
             }
         }
+        if hands_swapped {
+            hands_swapped = false;
+            swap_hands(&mut inventory, &mut inv_nbt, 36 + held, &mut off, &mut off_nbt);
+            let _ = send_packet(&tx, true, 0x30, &window_items_payload_nbt(&inventory, &inv_nbt));
+            send_offhand(&world, &tx, eid, pdim, off, &off_nbt);
+        }
         // v23 sync etat complet: autosave et cleanup voient le
         // dernier paquet (inventaire/XP/spawnpoint/dimension).
         {
@@ -28545,6 +28685,8 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                     pl.dim = pdim; pl.gamemode = gamemode;
                     pl.inventory = inventory.clone();
                     pl.inv_nbt = inv_nbt.clone();
+                    pl.off = off;
+                    pl.off_nbt = off_nbt.clone();
                     pl.cursor = cursor;
                     pl.cursor_nbt = cursor_nbt.clone();
                     pl.xp_level = xp_level;

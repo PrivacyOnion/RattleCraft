@@ -50,14 +50,14 @@ The target is simple to state and hard to reach: **behave exactly like vanilla 1
 
 ## Size
 
-**88,183 lines** of code and documentation.
+**88,843 lines** of code and documentation.
 
 | Part | Files | Lines |
 |:--|--:|--:|
-| The server, in Rattle | 17 | 57,195 |
-| Tests, tools and benchmark, in Python | 65 | 26,770 |
-| Documentation | 13 | 4,218 |
-| **Total** | **95** | **88,183** |
+| The server, in Rattle | 18 | 57,559 |
+| Tests, tools and benchmark, in Python | 66 | 27,057 |
+| Documentation | 13 | 4,227 |
+| **Total** | **97** | **88,843** |
 
 <sub>Every line of the tracked <code>.rt</code>, <code>.py</code> and <code>.md</code> files, blank lines and comments included. Generated tables, images and saves are not counted.</sub>
 
@@ -121,8 +121,8 @@ A 1.21.1 client plays in the same world as 1.8.9 players. The server translates 
 | World, blocks, chat, players and mobs | Blocks and items of 1.13 and later |
 | Inventory, crafting, chests, furnaces | The −64 to 319 world height |
 | Enchanting, anvil, beacon, brewing potions | Command suggestions and the recipe book |
-| Blocks of 1.9 to 1.12: purpur, end stone bricks, concrete, terracotta, magma, beetroot, paths… | The off hand, elytra flight, shulker box storage, observers that fire |
-| 1.9 combat for 1.21.1 players: cooldown, sweep, shields, totems | |
+| Blocks of 1.9 to 1.12: purpur, end stone bricks, concrete, terracotta, magma, beetroot, paths… | Elytra flight, shulker box storage, observers that fire |
+| 1.9 combat for 1.21.1 players: cooldown, sweep, shields, totems, off hand | Eating from the off hand |
 | Villager trading, books, maps | Some mob details |
 | Signs, scoreboards, titles, boss bars | A play-through with the official client |
 | Particles, sounds, explosions, riding | |
