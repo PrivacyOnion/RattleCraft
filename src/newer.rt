@@ -140,6 +140,14 @@ pub fn title(id: i16) -> Option<String> {
     }).collect::<Vec<String>>().join(" "))
 }
 fn named(name: &str) -> i16 { item_id(name).unwrap_or(-1) }
+/// Le numero d'un de ces blocs.
+pub fn block_id(name: &str) -> u16 { item_id(name).and_then(item_block).unwrap_or(0) }
+
+/// La table de forge : gabarit, equipement en diamant, lingot de netherite.
+pub fn smithing(template: i16, base: i16, addition: i16) -> Option<i16> {
+    if template != named("netherite_upgrade_smithing_template") || addition != named("netherite_ingot") { return None; }
+    items().iter().find(|i| i.like != i.id && i.like == base).map(|i| i.id)
+}
 
 /// Faim et saturation des nouveaux aliments.
 pub fn food(id: i16) -> Option<(i32, f32)> {

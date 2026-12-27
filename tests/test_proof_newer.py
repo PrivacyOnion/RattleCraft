@@ -187,6 +187,7 @@ def holding(a, real):
 # 1.8.9 ids of the new items (src/newer_items.txt)
 RAW_IRON, NETHERITE_INGOT, NETHERITE_SCRAP = 1518, 1522, 1523
 DEEPSLATE_IRON_ORE = 261
+SMITHING_TABLE = 361
 
 
 @proof("objets 1.13+ : le fer brut cuit, la netherite se fabrique, avec un client 1.8.9")
@@ -262,6 +263,58 @@ def netherite_sword():
         check(abs(a.health - 12.0) < 0.06, f"Anna has {a.health}, expected 12")
         m.close()
     return "a full swing of a netherite sword takes 8 from an unarmoured player"
+
+
+class Screens(Modern):
+    """A 1.21.1 client that notes the screens it is shown."""
+    screens = ()
+
+    def _play(self, pid, body):
+        if pid == 0x33:
+            self.screens = (*self.screens, (body[0], body[1]))
+        super()._play(pid, body)
+
+
+SMITHING_TEMPLATE, NETHERITE_PICKAXE = 1664, 1526
+
+
+@proof("objets 1.13+ : la table de forge passe le diamant en netherite")
+def smithing():
+    with Arena(size=24) as w:
+        a = w.a
+        a.tp(8.5, Y, 8.5)
+        a.setblock(8, Y, 10, SMITHING_TABLE)
+        a.cmd("/give Anna netherite_upgrade_smithing_template 1", 0.3)
+        a.cmd("/give Anna netherite_ingot 1", 0.3)
+        check(a.wait_until(lambda c: holding(c, SMITHING_TEMPLATE) is not None
+                           and holding(c, NETHERITE_INGOT) is not None, 8), "not given")
+        a.give(40, 278, ench=[(32, 3)])            # a diamond pickaxe with Efficiency III
+        sources = (holding(a, SMITHING_TEMPLATE), 40, holding(a, NETHERITE_INGOT))
+        a.cmd("/gamemode 0 Anna", 0.3)
+        a.open((8, Y, 10), "hopper")              # 1.8.9 has no smithing screen
+        for target, source in enumerate(sources):
+            a.click(source - 4)                   # 5 slots of its own, then the inventory from slot 9
+            a.click(target)
+        a.settle()
+        check(a.wait_until(lambda c: c.win[2][3][0] == 278, 5), f"no result: {[s[:3] for s in a.win[2][:5]]}")
+        a.click(3, mode=1)
+        a.settle()
+        check(a.wait_until(lambda c: all(s[0] < 0 for s in c.win[2][:4]), 5), f"left over: {a.win[2][:4]}")
+        a.close_window()
+        check(a.wait_until(lambda c: holding(c, NETHERITE_PICKAXE) is not None, 5),
+              f"no netherite pickaxe: {[s[:3] for s in a.inv if s[0] >= 0]}")
+        pick = a.inv[holding(a, NETHERITE_PICKAXE)]
+        check(pick[0] == 278 and b"ench" in pick[3], f"enchantment lost: {pick}")
+        # a 1.21.1 player gets the real smithing screen
+        m = Screens(w.srv.port, "Bob")
+        check(m.wait(lambda: m.pos and m.blocks, 10), "the 1.21.1 player never spawned")
+        show(m, a, 8, 9)
+        m.send(0x2F, struct.pack(">h", 8))
+        time.sleep(0.3)
+        m.place(8, Y, 10, face=2)
+        check(m.wait(lambda: any(kind == 21 for _, kind in m.screens)), f"screens {m.screens}")
+        m.close()
+    return "template + enchanted diamond pickaxe + ingot give a netherite pickaxe that keeps its enchantment"
 
 
 if __name__ == "__main__":

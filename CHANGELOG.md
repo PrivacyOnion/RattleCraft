@@ -43,8 +43,9 @@ called AURA-Rattle, are in [docs/history](docs/history/CHANGELOG-aura-v2-v26.md)
 - **210 new items of 1.13 to 1.21** (ids 1500 and up): raw metals, copper and netherite ingots, dyes,
   sherds, spawn eggs and more. Raw metals and ancient debris smelt, the new recipes craft, netherite gear
   digs, hits and protects harder than diamond, berries and honey can be eaten. A 1.8.9 player holds a
-  look-alike with the real name. Not yet: the smithing table (netherite gear is only given or taken in
-  creative), and what most other new items do when used.
+  look-alike with the real name. Not yet: what most other new items do when used.
+- **The smithing table** turns diamond gear into netherite, keeping wear and enchantments. A 1.8.9
+  player, whose client has no such screen, gets a hopper-shaped one. Armour trims are not there.
 - **The project is now Rattlestone** (other projects already use RattleCraft). The binary is
   `target/release/rattlestone`, the save file `rattlestone-state.txt`, the variables `RATTLESTONE_*`.
   A `rattlecraft-state.txt` world is loaded as it is.

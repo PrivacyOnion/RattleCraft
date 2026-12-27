@@ -1779,6 +1779,7 @@ fn translate_out(conn: &mut Conn, id: u32, payload: &[u8]) -> Vec<(u32, Vec<u8>)
                 "minecraft:enchanting_table" => 13,
                 "minecraft:furnace" => 14,
                 "minecraft:hopper" => 16,
+                "minecraft:smithing" => 21,
                 "minecraft:villager" => 19,
                 _ => 2,
             };
@@ -1787,7 +1788,7 @@ fn translate_out(conn: &mut Conn, id: u32, payload: &[u8]) -> Vec<(u32, Vec<u8>)
             conn.menu = menu;
             conn.size = match menu {
                 0..=5 => (menu as usize + 1) * 9,
-                6 => 9, 8 => 3, 9 => 1, 11 => 5, 12 => 10, 13 => 2, 14 => 3, 16 => 5, 19 => 3,
+                6 => 9, 8 => 3, 9 => 1, 11 => 5, 12 => 10, 13 => 2, 14 => 3, 16 => 5, 19 => 3, 21 => 4,
                 _ => slots as usize,
             };
             out.push((0x33, W::new().varint(window as u32).varint(menu).raw(&component(&title)).b));

@@ -23958,6 +23958,7 @@ fn v23_is_output(open_kind: i32, idx: usize) -> bool {
         || (open_kind == 2 && idx == 2)
         || (open_kind == 7 && idx == 2)
         || (open_kind == 8 && idx == 2)
+        || (open_kind == 15 && idx == 3)
 }
 fn v23_is_fuel(item: i16) -> bool {
     matches!(item, 263 | 173 | 5 | 17 | 162 | 280 | 327 | 369
@@ -23987,6 +23988,12 @@ fn v23_can_place(open_kind: i32, idx: usize, container_len: usize,
         7 => idx < 2,
         8 => idx < 2,
         9 => matches!(item, 265 | 266 | 264 | 388),
+        15 => match idx {
+            0 => newer::item(item).is_some_and(|i| i.name == "netherite_upgrade_smithing_template"),
+            1 => matches!(item, 276..=279 | 293 | 310..=313),
+            2 => newer::item(item).is_some_and(|i| i.name == "netherite_ingot"),
+            _ => false,
+        },
         _ => true,
     }
 }
@@ -26655,6 +26662,17 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                         anvil_slots = vec![(-1, 0, 0, 0); 3];
                         let _ = send_packet(&tx, true, 0x2D, &open_window_payload(8, "minecraft:anvil", "Enclume", 3));
                         let _ = send_packet(&tx, true, 0x30, &window_items_generic(8, &anvil_slots, 3));
+                    } else if use_id == newer::block_id("smithing_table") {
+                        // Table de forge : gabarit, piece, lingot, resultat.
+                        // Un client 1.8.9 n'a pas cet ecran : il voit un
+                        // entonnoir dont la cinquieme case reste vide.
+                        open_kind = 15;
+                        open_pos = (x, y, z);
+                        let (kind, size) = if modern_client { ("minecraft:smithing", 4u8) } else { ("minecraft:hopper", 5u8) };
+                        anvil_slots = vec![(-1, 0, 0, 0); size as usize];
+                        anvil_nbt = vec![Vec::new(); size as usize];
+                        let _ = send_packet(&tx, true, 0x2D, &open_window_payload(15, kind, "Table de forge", size));
+                        let _ = send_packet(&tx, true, 0x30, &window_items_generic(15, &anvil_slots, size as usize));
                     } else if use_id == 138 {
                         // v18 balise: fenetre 1 slot paiement, effet zone
                         // par pyramide (v18_beacon_tick).
@@ -27018,7 +27036,7 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                 let expected_window: u8 = match open_kind {
                     1 => 1, 2 => 2, 3 => 3, 4 => 4, 5 => 5,
                     7 => 6, 8 => 8, 9 => 9, 10 => 10,
-                    11 => 11, 12 => 12, 13 => 13, 14 => 14, _ => 0,
+                    11 => 11, 12 => 12, 13 => 13, 14 => 14, 15 => 15, _ => 0,
                 };
                 let mut accepted = window == expected_window && mode <= 6;
                 // Construire la vue unifiee de la fenetre.
@@ -27027,6 +27045,7 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                     7 => 3, 8 => 3, 9 => 1, 10 => 27,
                     11 => 54, 12 => 9, 13 => 5,
                     14 => world.lock().cart_inv.get(&open_pos.0).map(|v| v.len()).unwrap_or(2),
+                    15 => anvil_slots.len(),
                     _ => 0,
                 };
                 let mut slots: Vec<(i16, u8, i16, i32)> = Vec::new();
@@ -27075,7 +27094,7 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                                     .clone()
                             }
                             7 => trade_slots.clone(),
-                            8 => anvil_slots.clone(),
+                            8 | 15 => anvil_slots.clone(),
                             9 => beacon_slots.clone(),
                             10 => {
                                 let mut g = world.lock();
@@ -27119,7 +27138,7 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                             4 => match ench_nbt.get(i) {
                                 Some(v) => v.clone(), None => Vec::new(),
                             },
-                            8 => match anvil_nbt.get(i) {
+                            8 | 15 => match anvil_nbt.get(i) {
                                 Some(v) => v.clone(), None => Vec::new(),
                             },
                             _ => tag,
@@ -27503,6 +27522,16 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                                     let roll = { let g = world.lock(); rand01(hash2i(eid, xp_total, g.tick)) };
                                     survival::xp_orbs(&world, pdim, px, py + 0.5, pz,
                                         machines::smelt_points(xp, result.1 as i32, roll));
+                                } else if open_kind == 15 {
+                                    for i in 0..3usize {
+                                        if let Some(s) = slots.get_mut(i) {
+                                            s.1 = s.1.saturating_sub(1);
+                                            if s.1 == 0 {
+                                                *s = (-1, 0, 0, 0);
+                                                if let Some(n) = nbts.get_mut(i) { *n = Vec::new(); }
+                                            }
+                                        }
+                                    }
                                 } else if open_kind == 8 {
                                     if gamemode != 1 {
                                         xp_level -= cost;
@@ -27659,6 +27688,7 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                                         } else { vec![(3, 4)] },
                                         7 => vec![(0, 2)],
                                         8 => vec![(0, 2)],
+                                        15 => vec![(0, 3)],
                                         9 => if matches!(cur.0,
                                             265 | 266 | 264 | 388) {
                                             vec![(0, 1)]
@@ -27799,6 +27829,15 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                     if let Some(n) = nbts.get_mut(2) { *n = result_nbt; }
                     send_window_property(&tx, 8, 0, final_cost as i16);
                 }
+                if open_kind == 15 {
+                    let id_at = |i: usize| slots.get(i).filter(|s| s.0 > 0 && s.1 > 0).map(|s| s.0).unwrap_or(-1);
+                    let made = newer::smithing(id_at(0), id_at(1), id_at(2));
+                    // La piece garde son usure et ses enchantements.
+                    let worn = slots.get(1).map(|s| s.2).unwrap_or(0);
+                    let kept = nbts.get(1).cloned().unwrap_or_default();
+                    if let Some(s) = slots.get_mut(3) { *s = made.map(|id| (id, 1, worn, 0)).unwrap_or((-1, 0, 0, 0)); }
+                    if let Some(n) = nbts.get_mut(3) { *n = if made.is_some() { kept } else { Vec::new() }; }
+                }
                 // Pas de boite de shulker dans une boite de shulker.
                 if open_kind == 1 && open_pos.1 != -999
                     && matches!(block_at_dim(&world, pdim, open_pos.0, open_pos.1, open_pos.2) >> 4, 219..=234) {
@@ -27838,7 +27877,7 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                     }
                     let container_now: Vec<(i16, u8, i16, i32)> =
                         slots.iter().take(container_len).enumerate().map(|(i, v)| {
-                            if open_kind == 4 || open_kind == 8 { *v } else {
+                            if open_kind == 4 || open_kind == 8 || open_kind == 15 { *v } else {
                                 match nbts.get(i) { Some(n) => tags::pack(*v, n), None => *v }
                             }
                         }).collect();
@@ -27929,10 +27968,10 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                             g.dirty = true; g.dirty_seq = g.dirty_seq.wrapping_add(1);
                         }
                         7 => { trade_slots = container_now; }
-                        8 => {
-                            anvil_slots = container_now;
-                            anvil_nbt = nbts.iter().take(3)
+                        8 | 15 => {
+                            anvil_nbt = nbts.iter().take(container_now.len())
                                 .cloned().collect();
+                            anvil_slots = container_now;
                         }
                         9 => { beacon_slots = container_now; }
                         10 => {
@@ -28489,6 +28528,12 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                         px, py, pz, pdim);
                     ench_slots = vec![(-1, 0, 0, 0); 2];
                     ench_nbt = vec![Vec::new(); 2];
+                } else if open_kind == 15 {
+                    let items: Vec<(i16, u8, i16, i32)> = anvil_slots.iter().take(3).cloned().collect();
+                    let item_nbts: Vec<Vec<u8>> = anvil_nbt.iter().take(3).cloned().collect();
+                    v23_return_items(&world, &mut inventory, &mut inv_nbt, &items, &item_nbts, px, py, pz, pdim);
+                    anvil_slots = vec![(-1, 0, 0, 0); 3];
+                    anvil_nbt = vec![Vec::new(); 3];
                 } else if open_kind == 8 {
                     let items: Vec<(i16, u8, i16, i32)> =
                         anvil_slots.iter().take(2).cloned().collect();
