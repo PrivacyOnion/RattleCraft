@@ -1993,6 +1993,7 @@ struct Shared {
     // Plaques et fils enfonces : (dim, x, y, z) -> ticks avant de remonter.
     sensors: HashMap<(i32, i32, i32, i32), i32>,
     day_sensors: HashSet<(i32, i32, i32, i32)>,
+    observers: bool, // pose au premier observateur : sinon on ne les cherche pas
     day_scanned: bool,
     bobbers: Vec<survival::Bobber>,
     eyes: Vec<survival::Eye>,
@@ -5194,8 +5195,10 @@ fn set_block_dim(world: &World, dim: i32, x: i32, y: i32, z: i32, state: u16) {
         edits_mut(&mut g, dim).insert((x, y, z), state);
         chunk_version_bump(&mut g, dim, x, z);
         g.dirty = true; g.dirty_seq = g.dirty_seq.wrapping_add(1);
+        if state >> 4 == MECH_OBSERVER { g.observers = true; }
     }
     broadcast_block(world, dim, x, z, &block_change_payload(x, y, z, state));
+    observe(world, dim, x, y, z);
     let id = state >> 4;
     blocks::forget(world, x, y, z, dim, id);
     if state == 0 { blocks::settle(world, dim, x, y, z); }
@@ -5247,6 +5250,19 @@ fn set_block_dim(world: &World, dim: i32, x: i32, y: i32, z: i32, state: u16) {
 // garde dans hopper_tick (slots natifs, meta/enchant preserves),
 // regles w20 (verrou fort/quasi, faces, fuel cote) appliquees la.
 // Terrain lu dans base_chunk (deterministe), editions superposees ensuite.
+// Un bloc a change : les observateurs qui le regardent emettent une impulsion.
+fn observe(world: &World, dim: i32, x: i32, y: i32, z: i32) {
+    if !world.lock().observers { return; }
+    for facing in 0..6u8 {
+        let d = mech_dir6(facing);
+        let at = (x - d.0, y - d.1, z - d.2);
+        if at.1 < 0 || at.1 > 255 { continue; }
+        let state = block_at_dim(world, dim, at.0, at.1, at.2);
+        if state >> 4 == MECH_OBSERVER && state & 15 == facing as u16 {
+            mech_schedule_if_absent(world, 2, MECH_EV_OBSERVER, at.0, at.1, at.2, dim);
+        }
+    }
+}
 fn mech_schedule_typed(world: &World, delay: i32, kind: u8, x: i32, y: i32, z: i32, dim: i32) {
     let mut g = world.lock();
     if g.mech_pending.len() >= 20000 { return; }
@@ -5575,6 +5591,7 @@ fn mech_bridge(world: &World, dim: i32, cx: i32, cy: i32, cz: i32, mode: i32, ki
             }
             g.dirty = true; g.dirty_seq = g.dirty_seq.wrapping_add(1);
         }
+        for a in final_apply.iter() { observe(world, dim, a.0, a.1, a.2); }
         // L'eau qui coule fait aussi durcir la poudre de beton.
         for a in final_apply.iter() {
             if matches!(a.3 >> 4, 8 | 9 | 252) { harden(world, dim, a.0, a.1, a.2, block_at_dim(world, dim, a.0, a.1, a.2)); }
@@ -9167,14 +9184,17 @@ fn daylight_tick(world: &World) {
         if !g.day_scanned {
             g.day_scanned = true;
             let mut found: Vec<(i32, i32, i32, i32)> = Vec::new();
+            let mut watched = false;
             for dim in [0, -1, 1].iter() {
                 for (_ck, bucket) in edits_ref(&g, *dim).chunks.iter() {
                     for (pos, state) in bucket.iter() {
                         if state >> 4 == 151 || state >> 4 == 178 { found.push((*dim, pos.0, pos.1, pos.2)); }
+                        if state >> 4 == 218 { watched = true; }
                     }
                 }
             }
             for k in found.iter() { g.day_sensors.insert(*k); }
+            if watched { g.observers = true; }
         }
         let list: Vec<(i32, i32, i32, i32)> = g.day_sensors.iter().copied().collect();
         (list, g.time.rem_euclid(24000), g.weather)
@@ -19728,6 +19748,7 @@ const MECH_HEAD: u16 = 144; const MECH_BED: u16 = 26; const MECH_SUGARCANE: u16 
 const MECH_EV_FLUID: u8 = 1; const MECH_EV_GRAVITY: u8 = 2; const MECH_EV_FIRE: u8 = 3;
 const MECH_EV_EXPLODE: u8 = 4; const MECH_EV_REPEATER: u8 = 5; const MECH_EV_TORCH: u8 = 6;
 const MECH_EV_BUTTON_OFF: u8 = 7; const MECH_EV_HOPPER: u8 = 8; const MECH_EV_COMPARATOR: u8 = 9;
+const MECH_EV_OBSERVER: u8 = 13; const MECH_OBSERVER: u16 = 218;
 const MECH_EV_PLATE_OFF: u8 = 10; const MECH_EV_DISPENSE: u8 = 11; const MECH_EV_NOTE: u8 = 12;
 // effect kinds (for integrator: sounds/particles/entities/drops)
 const MECH_FX_PRIME_TNT: u8 = 1; const MECH_FX_EXPLOSION: u8 = 2; const MECH_FX_PISTON: u8 = 3;
@@ -19964,6 +19985,11 @@ impl MechSim {
         let id = self.mech_id(x, y, z);
         let meta = self.mech_meta(x, y, z);
         if id == MECH_RS_BLOCK { return 15; }
+        if id == MECH_OBSERVER {
+            // Il regarde d'un cote et emet de l'autre.
+            let f = mech_dir6(meta & 7);
+            return if meta & 8 != 0 && (dx, dy, dz) == (-f.0, -f.1, -f.2) { 15 } else { 0 };
+        }
         if id == MECH_RTORCH_ON {
             // Jamais vers le bloc qui la porte : dessous, ou le mur de dos.
             let back: (i32, i32, i32) = match meta { 1 => (-1, 0, 0), 2 => (1, 0, 0), 3 => (0, 0, -1), 4 => (0, 0, 1), _ => (0, -1, 0) };
@@ -20783,6 +20809,13 @@ impl MechSim {
                     8 => self.mech_hopper_tick(x, y, z),
                     9 => self.mech_comparator_tick(x, y, z),
                     11 => self.mech_dispense_tick(x, y, z),
+                    13 => { // impulsion d'observateur : deux ticks allume
+                        if self.mech_id(x, y, z) == MECH_OBSERVER {
+                            let meta = self.mech_meta(x, y, z);
+                            self.mech_set(x, y, z, MECH_OBSERVER, meta ^ 8);
+                            if meta & 8 == 0 { self.mech_schedule(2, MECH_EV_OBSERVER, x, y, z); }
+                        }
+                    }
                     12 => { // lamp off delay elapsed
                         if self.mech_id(x, y, z) == MECH_LAMP_ON && self.mech_powered_at(x, y, z) == 0 {
                             self.mech_set_raw(x, y, z, MECH_LAMP_OFF << 4);
@@ -29294,7 +29327,7 @@ fn main() {
         debug_started_tick: -1, published_port: -1,
         block_data: HashMap::new(), entity_data: HashMap::new(),
         banned_ips: Vec::new(), ban_ip_reasons: HashMap::new(),
-        mob_fire: HashMap::new(), shots: HashMap::new(), stuck_arrows: Vec::new(), leashes: HashMap::new(), carried: HashMap::new(), primed_tnt: Vec::new(), sensors: HashMap::new(), day_sensors: HashSet::new(), day_scanned: false, bobbers: Vec::new(), eyes: Vec::new(),
+        mob_fire: HashMap::new(), shots: HashMap::new(), stuck_arrows: Vec::new(), leashes: HashMap::new(), carried: HashMap::new(), primed_tnt: Vec::new(), sensors: HashMap::new(), day_sensors: HashSet::new(), observers: false, day_scanned: false, bobbers: Vec::new(), eyes: Vec::new(),
         orbs: Vec::new(), mob_frac: HashMap::new(),
         view_distance: 2,
         // v27 server.properties : defauts vanilla 1.8.9 des cles cablees

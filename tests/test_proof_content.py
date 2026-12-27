@@ -221,5 +221,32 @@ def shulker_box():
     return "diamonds stay in the box through breaking, picking up and placing; no box in a box"
 
 
+@proof("contenu 1.9+ : l'observateur donne une impulsion quand ce qu'il regarde change")
+def observer():
+    with Arena(size=24) as w:
+        a = w.a
+        a.setblock(7, Y, 6, 123)                 # a lamp behind the observer
+        a.setblock(8, Y, 6, 218, 5)              # which looks east, at x = 9
+        time.sleep(0.6)
+        check(a.block(7, Y, 6)[0] == 123, f"lit before anything changed: {a.block(7, Y, 6)}")
+        a.setblock(9, Y, 6, 1)
+        a.wait_block((7, Y, 6), 124, 3)
+        a.wait_block((7, Y, 6), 123, 3)          # a pulse, not a switch
+        # an unrelated change, not in front, does nothing
+        a.setblock(8, Y, 7, 1)
+        time.sleep(0.6)
+        check(a.block(7, Y, 6)[0] == 123, "it saw a block it does not look at")
+        # redstone dust in front changing is seen too
+        a.setblock(8, Y, 7, 0)
+        a.setblock(9, Y, 6, 55)
+        a.wait_block((7, Y, 6), 123, 3)
+        time.sleep(0.8)
+        a.setblock(10, Y, 6, 152)
+        a.wait_block((9, Y, 6), 55, 3, meta=15)
+        a.wait_block((7, Y, 6), 124, 3)
+        a.wait_block((7, Y, 6), 123, 3)
+    return "a lamp blinks once when the watched block changes, dust included"
+
+
 if __name__ == "__main__":
     main()

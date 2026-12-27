@@ -33,6 +33,7 @@ called AURA-Rattle, are in [docs/history](docs/history/CHANGELOG-aura-v2-v26.md)
   boost. Every rocket lasts as long as a one-gunpowder rocket. Right-clicking armour now puts it on.
 - **Shulker boxes** store 27 stacks and keep them when broken, for both versions. No box goes in a box.
   Not yet: dyeing a box, hoppers, and seeing the content in the item's tooltip.
+- **Observers fire**: a short redstone pulse out of the back when the block they watch changes.
 - **Minecraft 1.21.1 clients can join** (protocol 767), next to 1.8.9 ones: world, blocks, chat, entities,
   chests, furnaces and inventory. A first version, tested with a protocol client and mineflayer, not yet with
   the official game. Signs, chests and beds are drawn, and scoreboards, titles, boss bars, particles,
