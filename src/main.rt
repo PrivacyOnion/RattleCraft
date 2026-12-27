@@ -7435,22 +7435,6 @@ fn wither_dragon_tick(world: &World, counter: u64) {
             for (dpx, dpy, dpz, st) in dres.portal_blocks.iter() {
                 set_block_dim(world, 1, *dpx, *dpy, *dpz, *st);
             }
-            if dres.spawn_xp > 0 {
-                let xp_targets: Vec<(Arc<net::Link>, i32, f32, i32)> = {
-                    let mut g = world.lock();
-                    let mut out = Vec::new();
-                    for pl in g.players.iter_mut() {
-                        if pl.dim == 1 {
-                            xp_add_points(&mut pl.xp_level, &mut pl.xp_progress, &mut pl.xp_total, dres.spawn_xp);
-                            out.push((Arc::clone(&pl.tx), pl.xp_level, pl.xp_progress, pl.xp_total));
-                        }
-                    }
-                    out
-                };
-                for (ptx, lvl, prog, tot) in xp_targets.iter() {
-                    let _ = send_packet(ptx, true, 0x1F, &experience_payload_full(*lvl, *prog, *tot));
-                }
-            }
             if !dres.credits_pkt_0x2b.is_empty() {
                 broadcast_dim(world, 1, -1, 0x2B, &dres.credits_pkt_0x2b);
             }
@@ -10475,21 +10459,9 @@ fn world_tick(world: World, queue: LogQueue) {
                     set_block_dim(&world, 1, *dpx, *dpy, *dpz, *st);
                 }
                 v20_end_exit_portal(&world);
+                // Comme vanilla : l'XP tombe en orbes la ou il meurt.
                 let xp_amt = if dres.spawn_xp > 0 { dres.spawn_xp } else { 12000 };
-                let xp_targets: Vec<(Arc<net::Link>, i32, f32, i32)> = {
-                    let mut g = world.lock();
-                    let mut out = Vec::new();
-                    for pl in g.players.iter_mut() {
-                        if pl.dim == 1 {
-                            xp_add_points(&mut pl.xp_level, &mut pl.xp_progress, &mut pl.xp_total, xp_amt);
-                            out.push((Arc::clone(&pl.tx), pl.xp_level, pl.xp_progress, pl.xp_total));
-                        }
-                    }
-                    out
-                };
-                for (ptx, lvl, prog, tot) in xp_targets.iter() {
-                    let _ = send_packet(ptx, true, 0x1F, &experience_payload_full(*lvl, *prog, *tot));
-                }
+                survival::xp_orbs(&world, *dim, *x, *y, *z, xp_amt);
                 let credits = if !dres.credits_pkt_0x2b.is_empty() {
                     dres.credits_pkt_0x2b
                 } else {
@@ -28014,7 +27986,8 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                                     let e = g.stats.entry(format!("{}:mobKills", name)).or_insert(0);
                                     *e += 1;
                                 }
-                                let orb_xp = if mob_kind == 63 { 12000 } else if mob_kind == 64 { 50 } else { 0 };
+                                // Le dragon (63) les lache avec les autres morts, dans world_tick.
+                                let orb_xp = if mob_kind == 64 { 50 } else { 0 };
                                 survival::xp_orbs(&world, pdim, mx, my, mz, orb_xp);
                             }
                         }

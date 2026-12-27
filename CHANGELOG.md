@@ -37,6 +37,8 @@ called AURA-Rattle, are in [docs/history](docs/history/CHANGELOG-aura-v2-v26.md)
 - Fix: a single client that stopped reading froze the whole server.
 - Fix: a change to an open furnace, brewing stand, chest or hopper could stay invisible when it happened
   just after the window was opened.
+- Fix: the Ender Dragon gave its experience twice, directly to everyone in the End and as orbs, and the
+  first orb picked up replaced the total. It now drops 12,000 XP as orbs where it dies, as in vanilla.
 - `/give` takes the data value, as in vanilla: `/give <player> <item> <count> <data>`.
 - Fix: the operator status packet now has the 1.8.9 layout.
 - Fix: a villager flees the nearest zombie, not the first one of the world, and ignores zombies more than
