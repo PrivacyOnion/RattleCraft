@@ -1,0 +1,59 @@
+// Combat 1.9 : recharge des coups, degats des armes, armure, bouclier et
+// totem. Il s'applique aux clients 1.21.1 ; un client 1.8.9 garde le combat
+// de son jeu (il n'affiche pas de recharge).
+
+/// Degats et vitesse d'attaque (coups par seconde) d'un objet tenu.
+pub fn weapon(item: i16) -> (f32, f32) {
+    match item {
+        // epees : bois et or, pierre, fer, diamant
+        268 | 283 => (4.0, 1.6), 272 => (5.0, 1.6), 267 => (6.0, 1.6), 276 => (7.0, 1.6),
+        // haches
+        271 => (7.0, 0.8), 286 => (7.0, 1.0), 275 => (9.0, 0.8), 258 => (9.0, 0.9), 279 => (9.0, 1.0),
+        // pioches
+        270 | 285 => (2.0, 1.2), 274 => (3.0, 1.2), 257 => (4.0, 1.2), 278 => (5.0, 1.2),
+        // pelles
+        269 | 284 => (2.5, 1.0), 273 => (3.5, 1.0), 256 => (4.5, 1.0), 277 => (5.5, 1.0),
+        // houes
+        290 | 294 => (1.0, 1.0), 291 => (1.0, 2.0), 292 => (1.0, 3.0), 293 => (1.0, 4.0),
+        _ => (1.0, 4.0),
+    }
+}
+
+pub fn is_sword(item: i16) -> bool { matches!(item, 267 | 268 | 272 | 276 | 283) }
+pub fn is_axe(item: i16) -> bool { matches!(item, 258 | 271 | 275 | 279 | 286) }
+
+/// Recharge d'un coup, de 0 a 1, `elapsed` ticks apres le precedent.
+pub fn charge(elapsed: u64, speed: f32) -> f32 {
+    ((elapsed.min(1000) as f32 + 0.5) * speed / 20.0).clamp(0.0, 1.0)
+}
+/// Assez recharge pour un coup critique, un recul appuye ou un balayage.
+pub fn strong(charge: f32) -> bool { charge > 0.848 }
+
+/// Degats d'un coup : `strength` et `weakness` sont le niveau d'effet (-1 si
+/// absent), `sharpness` le niveau de Tranchant, `bane` les autres bonus.
+pub fn damage(item: i16, charge: f32, strength: i32, weakness: i32, sharpness: i32, bane: f32, crit: bool) -> f32 {
+    let mut base = weapon(item).0;
+    base += 3.0 * (strength + 1) as f32;
+    base -= 4.0 * (weakness + 1) as f32;
+    base = base.max(0.0) * (0.2 + charge * charge * 0.8);
+    if crit { base *= 1.5; }
+    let sharp = if sharpness > 0 { 0.5 * sharpness as f32 + 0.5 } else { 0.0 };
+    base + (sharp + bane) * charge
+}
+
+/// Robustesse d'une armure (les pieces en diamant).
+pub fn toughness(items: &[i16]) -> f32 {
+    items.iter().filter(|i| matches!(**i, 310..=313)).count() as f32 * 2.0
+}
+/// Degats restants apres l'armure : un gros coup la perce en partie.
+pub fn after_armor(amount: f32, points: i32, toughness: f32) -> f32 {
+    let points = points.clamp(0, 30) as f32;
+    let protected = (points - amount / (2.0 + toughness / 4.0)).max(points / 5.0).min(20.0);
+    amount * (1.0 - protected / 25.0)
+}
+
+/// Un bouclier leve arrete ce qui vient de devant.
+pub fn faces(yaw: f32, at: (f64, f64), from: (f64, f64)) -> bool {
+    let yaw = (yaw as f64).to_radians();
+    (from.0 - at.0) * -yaw.sin() + (from.1 - at.1) * yaw.cos() > 0.0
+}

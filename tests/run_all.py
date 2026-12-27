@@ -410,6 +410,12 @@ SUITES: Tuple[SuiteSpec, ...] = (
         notes="blocks and items newer than 1.8.9 (excluded by --fast)",
     ),
     SuiteSpec(
+        name="test_proof_combat.py",
+        file="test_proof_combat.py",
+        kind="self_managed",
+        notes="1.9 combat for 1.21.1 players (excluded by --fast)",
+    ),
+    SuiteSpec(
         name="test_v26_live_world.py",
         file="test_v26_live_world.py",
         kind="self_managed",

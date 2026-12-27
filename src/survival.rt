@@ -19,6 +19,13 @@ pub fn player_hurt(pl: &mut PlayerInfo, raw: f32, kind: i32,
                    through_armor: bool, tick: u64) -> bool {
     if !mortal(pl.gamemode) || pl.health <= 0.0 || raw <= 0.0 { return false; }
     if kind == HURT_FIRE && v19_effect_get(&pl.effects, 12) >= 0 { return false; }
+    // Le bouclier (leve depuis 5 ticks) arrete ce qui vient de devant.
+    if let Some(from) = pl.hit_from.take() {
+        if pl.shield_since > 0 && tick >= pl.shield_since + 5 && crate::combat::faces(pl.yaw, (pl.x, pl.z), from) {
+            pl.shield_note = 29;
+            return false;
+        }
+    }
     let mut amount = raw;
     if tick < pl.hurt_until_tick {
         if raw <= pl.last_hurt { return false; }
@@ -32,7 +39,13 @@ pub fn player_hurt(pl: &mut PlayerInfo, raw: f32, kind: i32,
     if !through_armor {
         if pl.blocking { amount = (1.0 + amount) * 0.5; }
         pl.armor_wear += rules::gameplay::armor_durability_wear(amount);
-        amount *= armor_reduction(&pl.armor);
+        if pl.modern {
+            let points: i32 = pl.armor.iter().map(|p| crate::armor_points(p.0)).sum();
+            let items: Vec<i16> = pl.armor.iter().map(|p| p.0).collect();
+            amount = crate::combat::after_armor(amount, points, crate::combat::toughness(&items));
+        } else {
+            amount *= armor_reduction(&pl.armor);
+        }
         pl.exhaustion = (pl.exhaustion + 0.3).min(40.0);
     }
     if kind != HURT_ABSOLUTE {
@@ -47,6 +60,13 @@ pub fn player_hurt(pl: &mut PlayerInfo, raw: f32, kind: i32,
         let soaked = pl.absorption.min(amount);
         pl.absorption -= soaked;
         amount -= soaked;
+    }
+    // Totem d'immortalite en main : pas contre le vide ni /kill.
+    let holds_totem = pl.inventory.get(36 + pl.held.clamp(0, 8) as usize).map(|s| s.0) == Some(449);
+    if amount >= pl.health && holds_totem && !pl.totem_used && !(kind == HURT_ABSOLUTE && (raw >= 1000.0 || pl.y < -30.0)) {
+        pl.health = 1.0;
+        pl.totem_used = true;
+        return true;
     }
     pl.health = (pl.health - amount).max(0.0);
     true
@@ -374,6 +394,7 @@ pub fn projectile_tick(world: &World) {
                 for p in g.players.iter_mut() {
                     if p.eid != target || (owner_is_player && owner != target && !pvp) { continue; }
                     let hk = if kind == 60 { HURT_ARROW } else if kind == 64 { HURT_FIRE } else { HURT_ARROW };
+                    p.hit_from = Some((p.x - vx, p.z - vz));
                     let landed = player_hurt(p, dmg, hk, false, tick);
                     if landed || (dmg == 0.0 && mortal(p.gamemode)) {
                         let h = (vx * vx + vz * vz).sqrt().max(0.001);
@@ -750,6 +771,7 @@ pub fn mob_melee(world: &World, mob_eid: i32, dim: i32, at: (f64, f64, f64), dmg
         let mut hit = false;
         for p in g.players.iter_mut() {
             if p.eid != target { continue; }
+            p.hit_from = Some((at.0, at.2));
             if player_hurt(p, dmg, HURT_MELEE, false, tick) {
                 hit = true;
                 let (dx, dz) = (p.x - at.0, p.z - at.2);
@@ -891,19 +913,21 @@ pub fn orb_tick(world: &World) {
 
 // Ce que le monde depose pour le joueur ; son fil l'applique a l'inventaire.
 #[derive(Drop)]
-pub struct Inbox { pub wear: i32, pub xp: i32, pub warped: Option<(f64, f64, f64)> }
+pub struct Inbox { pub wear: i32, pub xp: i32, pub warped: Option<(f64, f64, f64)>, pub totem: bool, pub shield: u8, pub gamemode: Option<i32> }
 pub fn take_inbox(world: &World, eid: i32) -> Inbox {
     let mut g = world.lock();
     for pl in g.players.iter_mut() {
         if pl.eid == eid {
-            let out = Inbox { wear: pl.armor_wear, xp: pl.xp_gain, warped: pl.warped };
+            let out = Inbox { wear: pl.armor_wear, xp: pl.xp_gain, warped: pl.warped, totem: pl.totem_used, shield: pl.shield_note, gamemode: pl.new_gamemode.take() };
+            pl.totem_used = false;
+            pl.shield_note = 0;
             pl.armor_wear = 0;
             pl.xp_gain = 0;
             pl.warped = None;
             return out;
         }
     }
-    Inbox { wear: 0, xp: 0, warped: None }
+    Inbox { wear: 0, xp: 0, warped: None, totem: false, shield: 0, gamemode: None }
 }
 
 // Objets qu'on tient 32 ticks avant l'effet : nourriture, lait, potions a boire.
@@ -929,7 +953,10 @@ pub fn watch_signals(signals: std::signal::Signals, world: World) {
 pub fn set_using(world: &World, eid: i32, using: bool, blocking: bool) {
     let mut g = world.lock();
     for pl in g.players.iter_mut() {
-        if pl.eid == eid { pl.using_item = using; pl.blocking = blocking; }
+        if pl.eid == eid {
+            pl.using_item = using; pl.blocking = blocking;
+            if !using { pl.shield_since = 0; }
+        }
     }
 }
 
@@ -1024,6 +1051,18 @@ fn chorus_jump(world: &World, eid: i32) {
     }
 }
 
+// Un client 1.21.1 leve son bouclier.
+pub fn raise_shield(world: &World, eid: i32) {
+    let mut g = world.lock();
+    let tick = g.tick;
+    for pl in g.players.iter_mut() {
+        if pl.eid == eid && tick >= pl.shield_off_until {
+            pl.using_item = true;
+            pl.shield_since = tick.max(1);
+        }
+    }
+}
+
 fn aim(yaw: f32, pitch: f32, speed: f64) -> (f64, f64, f64) {
     let (y, p) = ((yaw as f64).to_radians(), (pitch as f64).to_radians());
     (-y.sin() * p.cos() * speed, -p.sin() * speed, y.cos() * p.cos() * speed)
@@ -1107,7 +1146,7 @@ pub fn can_crit(pl: &PlayerInfo, wet_or_ladder: bool) -> bool {
 }
 
 pub fn player_attacks_player(world: &World, eid: i32, target: i32, weapon: (i16, u8, i16, i32), nbt: &Vec<u8>,
-                             falling: bool, yaw: f32, dim: i32, _gamemode: i32, name: &str) {
+                             falling: bool, yaw: f32, dim: i32, _gamemode: i32, name: &str, charge: Option<f32>) {
     let feet = {
         let at = { let g = world.lock(); g.players.iter().filter(|p| p.eid == eid).map(|p| (p.x, p.y, p.z)).next() };
         match at { Some(a) => block_at_dim(world, dim, block_coord(a.0), block_coord(a.1), block_coord(a.2)) >> 4, None => 0 }
@@ -1125,19 +1164,36 @@ pub fn player_attacks_player(world: &World, eid: i32, target: i32, weapon: (i16,
         for p in g.players.iter_mut() {
             if p.eid != eid { continue; }
             if p.gamemode == 3 || p.health <= 0.0 { return; }
-            dmg = v19_melee_damage(&p.effects, dmg);
-            crit = falling && can_crit(p, matches!(feet, 8 | 9 | 65 | 106));
-            if crit { dmg *= 1.5; }
-            dmg += ench_melee_bonus(weapon, nbt, 0);
+            crit = falling && can_crit(p, matches!(feet, 8 | 9 | 65 | 106))
+                && charge.map(crate::combat::strong).unwrap_or(true);
+            dmg = match charge {
+                Some(c) => crate::combat::damage(weapon.0, c, v19_effect_get(&p.effects, 5) as i32,
+                    v19_effect_get(&p.effects, 18) as i32, ench_level_of(weapon, nbt, 16), 0.0, crit),
+                None => {
+                    let mut d = v19_melee_damage(&p.effects, dmg);
+                    if crit { d *= 1.5; }
+                    d + ench_melee_bonus(weapon, nbt, 0)
+                }
+            };
             p.exhaustion += 0.3;
             from = (p.x, p.z);
-            if p.sprinting { sprint = 1; }
+            if p.sprinting && charge.map(crate::combat::strong).unwrap_or(true) { sprint = 1; }
         }
         let mut back = 0.0f32;
         let mut hit = false;
         for p in g.players.iter_mut() {
             if p.eid != target { continue; }
-            if !player_hurt(p, dmg, HURT_MELEE, false, tick) { continue; }
+            p.hit_from = Some(from);
+            if !player_hurt(p, dmg, HURT_MELEE, false, tick) {
+                // Une hache sur un bouclier le desarme cinq secondes.
+                if p.shield_note == 29 && crate::combat::is_axe(weapon.0) {
+                    p.shield_off_until = tick + 100;
+                    p.shield_since = 0;
+                    p.using_item = false;
+                    p.shield_note = 30;
+                }
+                continue;
+            }
             hit = true;
             if fire > 0 { p.fire_ticks = p.fire_ticks.max(fire * 80); }
             let (dx, dz) = (p.x - from.0, p.z - from.1);

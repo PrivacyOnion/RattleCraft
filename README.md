@@ -114,14 +114,15 @@ Worlds can be exported to and imported from the vanilla Anvil format.
 
 ### Minecraft 1.21.1
 
-A 1.21.1 client plays in the same world as 1.8.9 players. The server translates at the edge, and newer content is being added version by version. The blocks of 1.9 to 1.12 are in: a 1.8.9 player sees each of them as the nearest old block, and using it still does the real thing.
+A 1.21.1 client plays in the same world as 1.8.9 players. The server translates at the edge, and newer content is being added version by version. A 1.21.1 player fights the 1.9 way, a 1.8.9 player the 1.8 way. The blocks of 1.9 to 1.12 are in: a 1.8.9 player sees each of them as the nearest old block, and using it still does the real thing.
 
 | Works | Missing |
 |:--|:--|
 | World, blocks, chat, players and mobs | Blocks and items of 1.13 and later |
 | Inventory, crafting, chests, furnaces | The −64 to 319 world height |
 | Enchanting, anvil, beacon, brewing potions | Command suggestions and the recipe book |
-| Blocks of 1.9 to 1.12: purpur, end stone bricks, concrete, terracotta, magma, beetroot, paths… | 1.9 combat, elytra flight, shields, totems, shulker box storage, observers that fire |
+| Blocks of 1.9 to 1.12: purpur, end stone bricks, concrete, terracotta, magma, beetroot, paths… | The off hand, elytra flight, shulker box storage, observers that fire |
+| 1.9 combat for 1.21.1 players: cooldown, sweep, shields, totems | |
 | Villager trading, books, maps | Some mob details |
 | Signs, scoreboards, titles, boss bars | A play-through with the official client |
 | Particles, sounds, explosions, riding | |

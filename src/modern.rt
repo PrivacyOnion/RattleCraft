@@ -1311,7 +1311,9 @@ fn metadata(conn: &Conn, eid: i32, r: &mut R) -> Option<Vec<u8>> {
         }
         // (index 1.21, type 1.21)
         if index == 0 && ty == 0 {
-            w = w.u8(0).varint(0).u8(byte as u8); any = true;
+            // Le bit 0x10 veut dire "nage" en 1.21 : l'usage d'un objet a sa case.
+            w = w.u8(0).varint(0).u8(byte as u8 & !0x10); any = true;
+            if player { w = w.u8(8).varint(0).u8(if byte & 0x10 != 0 { 1 } else { 0 }); }
         } else if index == 2 && ty == 4 && !player {
             let tag = component(&format!("\"{}\"", crate::json_escape(&text)));
             w = w.u8(2).varint(6).flag(!text.is_empty());

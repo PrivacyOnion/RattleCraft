@@ -21,6 +21,7 @@ mod blocks;
 mod craft;
 mod machines;
 mod legacy;
+mod combat;
 mod modern;
 mod net;
 mod survival;
@@ -1718,6 +1719,18 @@ struct PlayerInfo {
     sent_food: i32,
     sent_starving: bool,
     sent_flags: i32,
+    // Client 1.21.1 : il a le combat 1.9.
+    modern: bool,
+    // Bouclier leve depuis ce tick (0 = baisse), et desarme jusqu'a.
+    shield_since: u64,
+    shield_off_until: u64,
+    // D'ou vient le coup qui arrive, pour le bouclier.
+    hit_from: Option<(f64, f64)>,
+    // Deposes pour le fil du joueur : totem a retirer, etat du bouclier a montrer.
+    totem_used: bool,
+    shield_note: u8,
+    // Mode de jeu donne par quelqu'un d'autre, a reprendre par le fil du joueur.
+    new_gamemode: Option<i32>,
 }
 
 // v23: snapshot persistant complet d'un joueur hors ligne. Les
@@ -5619,6 +5632,7 @@ fn mech_bridge(world: &World, dim: i32, cx: i32, cy: i32, cz: i32, mode: i32, ki
                         let dist = (dx * dx + dy * dy + dz * dz).sqrt() as f32;
                         let dmg = mech_explosion_damage(power, dist, 1.0) as f32
 ;
+                        p.hit_from = Some((x as f64 + 0.5, z as f64 + 0.5));
                         if survival::player_hurt(p, dmg, survival::HURT_BLAST, false, tick) {
                             v.push((Arc::clone(&p.tx), p.health, p.food));
                         }
@@ -5827,6 +5841,7 @@ fn explode_with_power(world: &World, dim: i32, cx: i32, cy: i32, cz: i32, power:
                     cx as f64 + 0.5, cy as f64 + 0.5, cz as f64 + 0.5,
                     p.x, p.y, p.z, power,
                 );
+                p.hit_from = Some((cx as f64 + 0.5, cz as f64 + 0.5));
                 if survival::player_hurt(p, raw, survival::HURT_BLAST, false, tick) {
                     out.push((Arc::clone(&p.tx), p.health, p.food));
                 }
@@ -7504,6 +7519,7 @@ fn wither_dragon_tick(world: &World, counter: u64) {
                     let mut out: Option<(Arc<net::Link>, f32, i32)> = None;
                     for p in g.players.iter_mut() {
                         if p.eid == n.0 && p.gamemode == 0 {
+                            p.hit_from = Some((x, z));
                             if !survival::player_hurt(p, contact_dmg, survival::HURT_MELEE, false, tick) { continue; }
                             out = Some((Arc::clone(&p.tx), p.health, p.food));
                         }
@@ -13592,6 +13608,7 @@ fn admin_exec(world: &World, ctx: &CmdCtx,
                         for p in g.players.iter_mut() {
                             if p.eid == t.eid {
                                 p.gamemode = mode;
+                                p.new_gamemode = Some(mode);
                                 found = Some(Arc::clone(&p.tx));
                             }
                         }
@@ -24241,6 +24258,8 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
             last_hurt: 0.0, hurt_shown: false, using_item: false,
             armor_wear: 0, xp_gain: 0, warped: None,
             sent_health: -1.0, sent_food: -1, sent_starving: false, sent_flags: 0,
+            modern: modern_client, shield_since: 0, shield_off_until: 0, hit_from: None,
+            totem_used: false, shield_note: 0, new_gamemode: None,
         });
         // v15 proprietaire persistant par nom -> rebind nouvel eid.
         let owned: Vec<(i32, i32)> = g.ent_owner_names.iter()
@@ -24472,6 +24491,8 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
     let mut dead_handled: bool = false;
     // Objet tenu en usage : (id, meta, case, tick de debut).
     let mut using: Option<(i16, i16, usize, u64)> = None;
+    // Dernier coup ou changement d'objet (recharge 1.9).
+    let mut swing_tick: u64 = 0;
     let mut on_ground = true;
     let mut win_watch = machines::watch();
     let mut anvil_name: String = String::new();
@@ -24567,6 +24588,7 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
             }
             if hp_now > 0.0 { dead_handled = false; }
             let inbox = survival::take_inbox(&world, eid);
+            if let Some(mode) = inbox.gamemode { gamemode = mode; fall_dist = 0.0; }
             if let Some((wx, wy, wz)) = inbox.warped {
                 px = wx; py = wy; pz = wz;
                 last_y = wy; fall_dist = 0.0;
@@ -24574,6 +24596,24 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
             if inbox.xp > 0 {
                 xp_add_points(&mut xp_level, &mut xp_progress, &mut xp_total, inbox.xp);
                 let _ = send_packet(&tx, true, 0x1F, &experience_payload_full(xp_level, xp_progress, xp_total));
+            }
+            if inbox.shield > 0 {
+                let mut st = eid.to_be_bytes().to_vec();
+                st.push(inbox.shield);
+                broadcast_dim(&world, pdim, -1, 0x1A, &st);
+            }
+            if inbox.totem {
+                // Le totem se consume : regeneration, absorption, resistance au feu.
+                if let Some(slot) = inventory.get_mut(36 + held) {
+                    if slot.0 == 449 { slot.1 = slot.1.saturating_sub(1); if slot.1 == 0 { *slot = (-1, 0, 0, 0); } }
+                }
+                let _ = send_packet(&tx, true, 0x30, &window_items_payload_nbt(&inventory, &inv_nbt));
+                v19_apply_effect_world(&world, eid, 10, 1, 900);
+                v19_apply_effect_world(&world, eid, 22, 1, 100);
+                v19_apply_effect_world(&world, eid, 12, 0, 800);
+                let mut st = eid.to_be_bytes().to_vec();
+                st.push(35);
+                broadcast_dim(&world, pdim, -1, 0x1A, &st);
             }
             if inbox.wear > 0 {
                 let mut broke = false;
@@ -26033,6 +26073,10 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                         let (time_now, spawn) = { let g = world.lock(); (g.time, g.world_spawn) };
                         let msg = v20_compass_clock_msg(item, pdim, time_now, spawn, px, pz);
                         let _ = send_packet(&tx, true, 0x02, &chat_payload(&msg));
+                    } else if face == 255 && item == 442 && modern_client {
+                        let now = { let g = world.lock(); g.tick };
+                        using = Some((item, held_slot.2, held, now));
+                        survival::raise_shield(&world, eid);
                     } else if face == 255 && (survival::is_consumed(item, held_slot.2) || item == 261) {
                         // Manger, boire et bander l'arc prennent du temps.
                         let hungry = { let g = world.lock(); g.players.iter().any(|p| p.eid == eid && p.food < 20) };
@@ -26734,7 +26778,10 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                 // Held Item Change serverbound -> broadcast 0x04 Entity Equipment
                 if let Some(slot) = read_i16(&body, &mut pos) {
                     if slot >= 0 && slot < 9 {
-                        if held != slot as usize { using = None; survival::set_using(&world, eid, false, false); }
+                        if held != slot as usize {
+                            using = None; survival::set_using(&world, eid, false, false);
+                            if modern_client { swing_tick = world.lock().tick; }
+                        }
                         held = slot as usize;
                         let hs = match inventory.get(36 + held) { Some(v) => *v, None => (-1, 0, 0, 0) };
                         let hnbt = match inv_nbt.get(36 + held) { Some(v) => v.as_slice(), None => &[] };
@@ -27716,6 +27763,13 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                     let action_type = read_varint(&body, &mut pos).unwrap_or(0);
                     let target_eid = target as i32;
                     let held_slot_bv = match inventory.get(36 + held) { Some(v) => *v, None => (-1, 0, 0, 0) };
+                    // Un coup 1.9 vaut selon le temps ecoule depuis le precedent.
+                    let charge = if modern_client && action_type == 1 {
+                        let now = { world.lock().tick };
+                        let c = combat::charge(now.wrapping_sub(swing_tick), combat::weapon(held_slot_bv.0).1);
+                        swing_tick = now;
+                        Some(c)
+                    } else { None };
                     // Accroupi, un clic sur un cheval apprivoise ouvre sa fenetre.
                     let chest = if action_type != 1 && world.lock().players.iter().any(|p| p.eid == eid && p.sneaking) {
                         horse_window(&world, target_eid)
@@ -27754,7 +27808,7 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                         let held_slot = match inventory.get(36 + held) { Some(v) => *v, None => (-1, 0, 0, 0) };
                         let held_nbt = match inv_nbt.get(36 + held) { Some(v) => v.clone(), None => Vec::new() };
                         survival::player_attacks_player(&world, eid, target_eid, held_slot, &held_nbt,
-                            fall_dist > 0.0 && !on_ground, pyaw, pdim, gamemode, &name);
+                            fall_dist > 0.0 && !on_ground, pyaw, pdim, gamemode, &name, charge);
                         if gamemode != 1 && max_durability(held_slot.0) > 0 {
                             let cost = survival::attack_wear(held_slot.0);
                             if let Some(slot) = inventory.get_mut(36 + held) {
@@ -27851,12 +27905,23 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                             };
                             let effects = g.players.iter().position(|p| p.eid == eid);
                             let crit = fall_dist > 0.0 && !on_ground && match effects {
-                                Some(i) => survival::can_crit(&g.players[i], feet_wet), None => false };
-                            let mut dmg = match effects {
-                                Some(i) => v19_melee_damage(&g.players[i].effects, weapon_damage(held_slot.0)),
-                                None => weapon_damage(held_slot.0) };
-                            if crit { dmg *= 1.5; }
-                            dmg += ench_melee_bonus(held_slot, &held_nbt, target_kind);
+                                Some(i) => survival::can_crit(&g.players[i], feet_wet), None => false }
+                                && charge.map(combat::strong).unwrap_or(true);
+                            let dmg = match charge {
+                                Some(c) => {
+                                    let level = |id: u8| effects.map(|i| v19_effect_get(&g.players[i].effects, id) as i32).unwrap_or(-1);
+                                    let sharp = ench_level_of(held_slot, &held_nbt, 16);
+                                    let bane = ench_melee_bonus(held_slot, &held_nbt, target_kind) - sharp as f32 * 1.25;
+                                    combat::damage(held_slot.0, c, level(5), level(18), sharp, bane, crit)
+                                }
+                                None => {
+                                    let mut d = match effects {
+                                        Some(i) => v19_melee_damage(&g.players[i].effects, weapon_damage(held_slot.0)),
+                                        None => weapon_damage(held_slot.0) };
+                                    if crit { d *= 1.5; }
+                                    d + ench_melee_bonus(held_slot, &held_nbt, target_kind)
+                                }
+                            };
                             if action_type == 1 {
                                 if crit { crit_seen = true; }
                                 if let Some(i) = effects { g.players[i].exhaustion += 0.3; }
@@ -27893,6 +27958,23 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                             if action_type == 1 && !boss_invul {
                                 let whole = survival::mob_whole_damage(&mut g, target_eid, dmg);
                                 ent_events = ent_damage_locked(&mut g, target_eid, whole, 0, looting);
+                                // Coup d'epee bien recharge, a l'arret : il balaie les voisins.
+                                let sweeps = charge.map(combat::strong).unwrap_or(false) && combat::is_sword(held_slot.0)
+                                    && on_ground && !crit && !effects.map(|i| g.players[i].sprinting).unwrap_or(false);
+                                if sweeps {
+                                    let near: Vec<i32> = match g.mobs.iter().find(|m| m.eid == target_eid).map(|m| (m.x, m.y, m.z)) {
+                                        Some((tx_, ty_, tz_)) => g.mobs.iter()
+                                            .filter(|m| m.eid != target_eid && m.dim == pdim && m.hp > 0
+                                                && (m.x - tx_).abs() <= 1.0 && (m.z - tz_).abs() <= 1.0 && (m.y - ty_).abs() <= 0.5
+                                                && (m.x - px).powi(2) + (m.z - pz).powi(2) <= 9.0)
+                                            .map(|m| m.eid).collect(),
+                                        None => Vec::new(),
+                                    };
+                                    for other in near {
+                                        let whole = survival::mob_whole_damage(&mut g, other, 1.0);
+                                        ent_events.append(&mut ent_damage_locked(&mut g, other, whole, 0, looting));
+                                    }
+                                }
                                 let villager = g.mobs.iter().find(|m| m.eid == target_eid && m.kind == 120).map(|m| m.hp);
                                 if let Some(left) = villager {
                                     let rep = g.village_rep_by.entry(name.clone()).or_insert(0);
@@ -28216,6 +28298,7 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                     &window_items_payload_nbt(&inventory, &inv_nbt));
             }
             0x0A => {
+                if modern_client { swing_tick = world.lock().tick; }
                 // Animation bras
                 let mut payload = Vec::new();
                 write_varint(&mut payload, eid as u32);
@@ -32045,6 +32128,7 @@ fn village_fight_tick(world: &World, counter: u64, difficulty: i32) {
             g.world_rng = rng;
             let mut out = None;
             for pl in g.players.iter_mut().filter(|pl| pl.eid == p.0) {
+                pl.hit_from = Some((golem.2, golem.4));
                 if survival::player_hurt(pl, raw as f32, survival::HURT_MELEE, false, tick) {
                     out = Some((Arc::clone(&pl.tx), pl.health, pl.food));
                 }

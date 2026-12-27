@@ -23,6 +23,9 @@ called AURA-Rattle, are in [docs/history](docs/history/CHANGELOG-aura-v2-v26.md)
   grows, a shovel makes a path, chorus fruit teleports. A 1.8.9 player sees the nearest old block; the item
   keeps its identity when moved and placed. Not yet: shulker box storage, observers that fire, the new combat,
   elytra, shields and totems (the items exist).
+- **1.9 combat for 1.21.1 players**: the attack cooldown, 1.9 weapon damage and speeds, sweeping with a
+  sword, the 1.9 armour formula, shields (an axe disables them) and totems of undying, which work for 1.8.9
+  players too. 1.8.9 players keep 1.8 combat. Not yet: the off hand and elytra flight.
 - **Minecraft 1.21.1 clients can join** (protocol 767), next to 1.8.9 ones: world, blocks, chat, entities,
   chests, furnaces and inventory. A first version, tested with a protocol client and mineflayer, not yet with
   the official game. Signs, chests and beds are drawn, and scoreboards, titles, boss bars, particles,
@@ -41,6 +44,8 @@ called AURA-Rattle, are in [docs/history](docs/history/CHANGELOG-aura-v2-v26.md)
   own send queue and writer thread, so the tick never waits for a socket, and a late tick is caught up, as
   in vanilla.
 - Fix: a single client that stopped reading froze the whole server.
+- Fix: `/gamemode` on another player was undone by that player's next packet.
+- Fix: a 1.21.1 player saw someone eating or blocking as swimming.
 - Fix: a change to an open furnace, brewing stand, chest or hopper could stay invisible when it happened
   just after the window was opened.
 - Fix: the Ender Dragon gave its experience twice, directly to everyone in the End and as orbs, and the
