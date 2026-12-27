@@ -6,7 +6,7 @@
 // biomes et les registres sont dans modern.txt (tools/gen_modern.py).
 
 use std::collections::{HashMap, HashSet};
-use std::net::TcpStream;
+use crate::net::Link;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -646,15 +646,15 @@ fn conns() -> &'static Mutex<HashMap<usize, Arc<Mutex<Conn>>>> {
     CONNS.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-fn conn_of(tx: &Arc<Mutex<TcpStream>>) -> Option<Arc<Mutex<Conn>>> {
+fn conn_of(tx: &Arc<Link>) -> Option<Arc<Mutex<Conn>>> {
     conns().lock().get(&key(tx)).map(Arc::clone)
 }
 
-fn key(tx: &Arc<Mutex<TcpStream>>) -> usize {
+fn key(tx: &Arc<Link>) -> usize {
     Arc::as_ptr(tx) as usize
 }
 
-pub fn register(tx: &Arc<Mutex<TcpStream>>) {
+pub fn register(tx: &Arc<Link>) {
     conns().lock().insert(key(tx), Arc::new(Mutex::new(Conn {
         dim: 0, center: (i32::MAX, i32::MAX), teleport: 0, held: 0,
         window: vec![(-1, 0, 0); 46],
@@ -665,14 +665,14 @@ pub fn register(tx: &Arc<Mutex<TcpStream>>) {
     COUNT.fetch_add(1, Ordering::SeqCst);
 }
 
-pub fn forget(tx: &Arc<Mutex<TcpStream>>) {
+pub fn forget(tx: &Arc<Link>) {
     if conns().lock().remove(&key(tx)).is_some() {
         COUNT.fetch_sub(1, Ordering::SeqCst);
     }
 }
 
 /// Paquets 767 qui remplacent ce paquet 1.8.9, ou None pour un client 1.8.9.
-pub fn outgoing(tx: &Arc<Mutex<TcpStream>>, id: u32, payload: &[u8]) -> Option<Vec<(u32, Vec<u8>)>> {
+pub fn outgoing(tx: &Arc<Link>, id: u32, payload: &[u8]) -> Option<Vec<(u32, Vec<u8>)>> {
     if COUNT.load(Ordering::SeqCst) == 0 { return None; }
     let conn = conn_of(tx)?;
     let mut guard = conn.lock();
@@ -1934,7 +1934,7 @@ fn translate_out(conn: &mut Conn, id: u32, payload: &[u8]) -> Vec<(u32, Vec<u8>)
 // ------------------------------------------------------------------ entree
 /// Un paquet 767 (id compris) : le paquet 1.8.9 equivalent s'il y en a un,
 /// et les reponses 767 a envoyer telles quelles.
-pub fn incoming(tx: &Arc<Mutex<TcpStream>>, body: &[u8]) -> (Option<Vec<u8>>, Vec<(u32, Vec<u8>)>) {
+pub fn incoming(tx: &Arc<Link>, body: &[u8]) -> (Option<Vec<u8>>, Vec<(u32, Vec<u8>)>) {
     let shared = match conn_of(tx) {
         Some(c) => c,
         None => return (None, Vec::new()),

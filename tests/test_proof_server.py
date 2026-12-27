@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Live proofs of weather, skins, movement checks, ambient sounds and load."""
 import math
+import socket
 import struct
+import threading
 import time
 
 from prooflib import FLOOR, Arena, check, dec_varint, enc_str, enc_varint, main, proof
@@ -80,6 +82,44 @@ def block_reach():
         bob.tp(4.5, Y, 8.5, 0.5)
         check(bob.wait_until(lambda c: c.block(*at)[0] == 41, 6), f"back in range, Bob sees {bob.block(*at)}")
     return "a far player is not sent the change, and finds the block with the chunk on coming back"
+
+
+@proof("Réseau : un client qui ne lit plus ne fige personne")
+def stalled_reader():
+    with Arena(size=4) as w:
+        a = w.a
+        # Bob logs in with a small receive buffer and never reads anything.
+        bob = socket.socket()
+        bob.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096)
+        bob.connect((a.host, a.port))
+        frame = lambda body: enc_varint(len(body)) + body
+        bob.sendall(frame(enc_varint(0) + enc_varint(47) + enc_str(a.host) + struct.pack(">H", a.port) + enc_varint(2)))
+        bob.sendall(frame(enc_varint(0) + enc_str("Bob")))
+        stop = threading.Event()
+        def alive():              # "on ground" packets, so Bob is not timed out
+            while not stop.wait(1):
+                try:
+                    bob.sendall(frame(enc_varint(0) + enc_varint(3) + b"\x01"))
+                except OSError:
+                    return
+        threading.Thread(target=alive, daemon=True).start()
+        try:
+            time.sleep(2)
+            a.cmd("/tp Bob 8 %d 8" % (Y + 40), 0.5)
+            # Far more block changes than the sockets can hold for him.
+            for i in range(30):
+                a.chat("/fill 0 %d 0 31 %d 31 %d" % (Y + 10, Y + 29, 1 if i % 2 == 0 else 20))
+                time.sleep(0.1)
+            mark = "fin du flot"
+            a.chat(mark)
+            check(a.wait_until(lambda c: any(mark in m for m in c.chats[-20:]), 60),
+                  "the server stops answering Anna while Bob does not read")
+            times = lambda c: sum(1 for e in c.events[since:] if e[0] == 0x03)
+            since = len(a.events)      # time updates come from the tick
+            check(a.wait_until(lambda c: times(c) >= 2, 6), "the tick stops while Bob does not read")
+        finally:
+            stop.set(); bob.close()
+    return "600,000 block changes queued for a client that reads nothing: the others are still served"
 
 
 @proof("Skins des joueurs")

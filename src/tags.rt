@@ -1,6 +1,7 @@
 // NBT d'objet partout ou une pile n'a que quatre champs (coffres, drops,
 // entonnoirs, sauvegarde) : le quatrieme champ negatif est un numero dans
 // une table commune, positif c'est l'ancien enchantement unique.
+use crate::net::Link;
 use super::*;
 use std::sync::OnceLock;
 
@@ -123,7 +124,7 @@ pub fn load_tile(g: &mut Shared, parts: &Vec<&str>) -> bool {
 }
 
 // Ce que le client doit savoir des blocs a donnees d'un chunk qu'il recoit.
-pub fn send_chunk_tiles(tx: &Arc<Mutex<TcpStream>>, world: &World, cx: i32, cz: i32, dim: i32) {
+pub fn send_chunk_tiles(tx: &Arc<Link>, world: &World, cx: i32, cz: i32, dim: i32) {
     let mut out: Vec<(u32, Vec<u8>)> = Vec::new();
     {
         let g = world.lock();

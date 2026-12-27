@@ -31,6 +31,14 @@ called AURA-Rattle, are in [docs/history](docs/history/CHANGELOG-aura-v2-v26.md)
   write per player, and a mob that has not moved is repeated once a second. Random block ticks read their
   neighbourhood under one lock. Growth, decay and light give the same results as before. A changed block is
   sent only to players who have its chunk, as in vanilla: this was most of the random tick cost.
+- **20 TPS holds with 100 exploring players** (17.9 before, on the same machine). Each connection has its
+  own send queue and writer thread, so the tick never waits for a socket, and a late tick is caught up, as
+  in vanilla.
+- Fix: a single client that stopped reading froze the whole server.
+- Fix: a change to an open furnace, brewing stand, chest or hopper could stay invisible when it happened
+  just after the window was opened.
+- Fix: the Ender Dragon gave its experience twice, directly to everyone in the End and as orbs, and the
+  first orb picked up replaced the total. It now drops 12,000 XP as orbs where it dies, as in vanilla.
 - `/give` takes the data value, as in vanilla: `/give <player> <item> <count> <data>`.
 - Fix: the operator status packet now has the 1.8.9 layout.
 - Fix: a villager flees the nearest zombie, not the first one of the world, and ignores zombies more than

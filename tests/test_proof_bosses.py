@@ -45,6 +45,17 @@ def game_states(a, mark):
         return [struct.unpack(">Bf", data[:5]) for pid, data in a.events[mark:] if pid == 0x2B]
 
 
+def flown(a, eid, mark):
+    """Every position the server sent for an entity since mark."""
+    out = []
+    for pid, data in list(a.events[mark:]):
+        if pid == 0x18:
+            who, at = dec_varint(data, 0)
+            if who == eid:
+                out.append(tuple(v / 32 for v in struct.unpack_from(">iii", data, at)))
+    return out
+
+
 def the_end(a):
     a.cmd("/end", 3.0)
     a.wait_until(lambda c: c.mobs(63), 10)
@@ -55,11 +66,12 @@ def the_end(a):
 @proof("Ender Dragon (combat, phases, barre de vie)")
 def dragon_fight():
     with arena() as w:
-        a = w.a; boss = the_end(a); eid = boss["eid"]
+        a = w.a; spawned = len(a.events); boss = the_end(a); eid = boss["eid"]
         a.wait_until(lambda c: len(c.mobs(51, "object")) >= 10, 6)
         crystals = a.mobs(51, "object"); check(len(crystals) == 10, f"{len(crystals)} crystals on the pillars")
-        ring = [math.hypot(x, z) for x, _, z in path(a, eid, 4)]
-        round_ = [r for r in ring if 38 < r < 46]     # it may swoop before we stop looking
+        path(a, eid, 4)
+        ring = [math.hypot(x, z) for x, _, z in flown(a, eid, spawned)]
+        round_ = [r for r in ring if 38 < r < 46]     # since it appeared: it swoops after 8 s
         check(len(round_) >= 4, f"the dragon does not circle: {ring[:8]}")
         # It comes down to perch on the fountain, then leaves again.
         a.wait_until(lambda c: math.hypot(c.ents[eid]["x"], c.ents[eid]["z"]) < 1 and c.ents[eid]["y"] < 68, 30)
@@ -84,16 +96,23 @@ def dragon_death():
         a.wait_until(lambda c: math.hypot(c.ents[eid]["x"], c.ents[eid]["z"]) < 1 and c.ents[eid]["y"] < 68, 30)
         with a.lock: mark = len(a.events)
         check(kill(a, eid), f"the dragon survives: health {health_of(a, eid)}")
-        a.tp(3.5, 66, 3.5, 2.0)
+        for _ in range(40):       # the XP lies where it died: walk to the orbs left
+            a.tp(3.5, 66, 3.5, 0.5)
+            left = [e for e in list(a.ents.values()) if e.get("type") == "orb" and "gone" not in e]
+            if not left: break
+            a.tp(round(left[0]["x"], 2), round(left[0]["y"], 2), round(left[0]["z"], 2), 0.5)
         ring = [a.block(1, 62, 0)[0], a.block(-1, 62, 0)[0], a.block(0, 62, 1)[0]]
         check(ring == [119, 119, 119], f"no exit portal: {ring}")
         check(a.block(0, 67, 0)[0] == 122, f"no dragon egg: {a.block(0, 67, 0)}")
         with a.lock: levels = [data for pid, data in a.events[mark:] if pid == 0x1F]
         check(levels, "no experience for the kill")
-        level, _ = dec_varint(levels[-1], 4)
-        check(level >= 50, f"only level {level}")
+        xp = [(dec_varint(d, 4)[0], dec_varint(d, dec_varint(d, 4)[1])[0]) for d in levels]  # level, total
+        totals = [total for _, total in xp]
+        check(totals == sorted(set(totals)) and totals[-1] == 12000,
+              f"the total should only grow, to 12000 once: {totals}")
+        level = xp[-1][0]
         check(not a.mobs(63), "a dragon is still there")
-        return f"killed: exit portal, egg, level {level}"
+        return f"killed: exit portal, egg, 12000 XP from its orbs, level {level}"
 
 
 def build_wither(a, x, z):
