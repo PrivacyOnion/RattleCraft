@@ -44,6 +44,11 @@ called AURA-Rattle, are in [docs/history](docs/history/CHANGELOG-aura-v2-v26.md)
   sherds, spawn eggs and more. Raw metals and ancient debris smelt, the new recipes craft, netherite gear
   digs, hits and protects harder than diamond, berries and honey can be eaten. A 1.8.9 player holds a
   look-alike with the real name. Not yet: what most other new items do when used.
+- **Every block of 1.21.1** now exists: signs, hanging signs, buttons, pressure plates, coloured beds and
+  banners, candles, coral, flower pots, lanterns, barrels, smokers, blast furnaces and the rest, 592 blocks
+  in all. Buttons and plates power redstone, signs take text, beds are slept in, barrels store, smokers and
+  blast furnaces cook twice as fast, candles stack. Not yet: what the other new function blocks do when
+  clicked (stonecutter, grindstone, loom, campfire cooking, composter...), and waterlogging.
 - **The smithing table** turns diamond gear into netherite, keeping wear and enchantments. A 1.8.9
   player, whose client has no such screen, gets a hopper-shaped one. Armour trims are not there.
 - **The project is now Rattlestone** (other projects already use RattleCraft). The binary is

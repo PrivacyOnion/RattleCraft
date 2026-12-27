@@ -90,9 +90,11 @@ fn tables() -> &'static Tables {
             for (meta, state) in b.states.iter() {
                 if let Some(slot) = t.blocks.get_mut(id * 16 + *meta as usize) { *slot = *state; }
             }
-            let item = (id as i32 + crate::newer::ITEM_OFFSET as i32, 0);
-            t.items.insert(item, b.modern_item);
-            t.items_back.insert(b.modern_item, (item.0 as i16, 0));
+            if b.modern_item != 0 {
+                let item = (crate::newer::item_of(id as u16) as i32, 0);
+                t.items.insert(item, b.modern_item);
+                t.items_back.insert(b.modern_item, (item.0 as i16, 0));
+            }
             // Barrieres et murets : une famille de liaison, un groupe par bloc.
             let family = if b.kind == crate::newer::WALL { 4u8 } else { 1u8 };
             let group = 100000 + id as u32;
@@ -100,6 +102,10 @@ fn tables() -> &'static Tables {
                 t.joins.insert(*state, (group, family));
                 t.joined.insert((group, mask as u8), *state);
             }
+        }
+        // Un chaudron de 1.8 qui a de l'eau est un autre bloc en 1.21.
+        for level in 1..=3usize {
+            if let Some(slot) = t.blocks.get_mut(118 * 16 + level) { *slot = 7398 + level as u32; }
         }
         for i in crate::newer::items().iter() {
             t.items.insert((i.id as i32, 0), i.modern);

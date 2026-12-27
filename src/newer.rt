@@ -1,9 +1,11 @@
-// Les blocs de 1.13 a 1.21 : numeros a partir de 256, l'objet d'un bloc vaut
-// son numero + 744. La table vient de tools/gen_newer.py.
+// Les blocs de 1.13 a 1.21 : numeros a partir de 256. L'objet d'un bloc vaut
+// son numero + 744 sous 756, + 1244 ensuite. La table vient de
+// tools/gen_newer.py.
 use std::sync::OnceLock;
 
 pub const FIRST: u16 = 256;
-pub const ITEM_OFFSET: i16 = 744;
+/// L'objet d'un bloc de cette table.
+pub fn item_of(id: u16) -> i16 { id as i16 + if id < 756 { 744 } else { 1244 } }
 
 pub const CUBE: u8 = 0;
 pub const PILLAR: u8 = 1;
@@ -15,6 +17,36 @@ pub const GATE: u8 = 6;
 pub const WALL: u8 = 7;
 pub const DOOR: u8 = 8;
 pub const TRAPDOOR: u8 = 9;
+// Ceux dont la meta porte un etat.
+pub const SIGN: u8 = 10;
+pub const WALLSIGN: u8 = 11;
+pub const BUTTON: u8 = 12;
+pub const PLATE: u8 = 13;
+pub const BED: u8 = 14;
+pub const BANNER: u8 = 15;
+pub const WALLBANNER: u8 = 16;
+pub const TORCH: u8 = 17;
+pub const HEAD: u8 = 18;
+pub const POT: u8 = 19;
+pub const FLOWER: u8 = 20;
+pub const TALL: u8 = 21;
+pub const PLANT: u8 = 22;
+pub const CORALFAN: u8 = 23;
+pub const CANDLE: u8 = 24;
+pub const CAKE: u8 = 25;
+pub const LANTERN: u8 = 26;
+pub const BARREL: u8 = 27;
+pub const FURNACE: u8 = 28;
+pub const CAMPFIRE: u8 = 29;
+pub const SPIN: u8 = 30;
+pub const ROD: u8 = 31;
+pub const CHAIN: u8 = 32;
+pub const LAYER: u8 = 33;
+pub const BLOCK: u8 = 34;
+pub const SHAPE: u8 = 35;
+pub const CROP: u8 = 36;
+pub const HANG: u8 = 37;
+pub const WATERPLANT: u8 = 38;
 
 #[derive(Drop)]
 pub struct Block {
@@ -31,6 +63,8 @@ pub struct Block {
     pub modern_item: u32,
     pub states: Vec<(u8, u32)>,          // meta -> etat 1.21.1
     pub joined: Vec<u32>,                // barriere ou muret : etat selon les cotes relies
+    pub wall: u16,                       // panneau ou banniere : sa forme murale, sinon 0
+    pub plant: (i16, i16),               // pot : l'objet qu'il porte
 }
 
 static TABLE: OnceLock<Vec<Block>> = OnceLock::new();
@@ -44,8 +78,16 @@ pub fn table() -> &'static Vec<Block> {
             if f.len() < 13 { continue; }
             let kind = match word(2) {
                 "pillar" => PILLAR, "stairs" => STAIRS, "slab" => SLAB, "glass" => GLASS, "fence" => FENCE,
-                "gate" => GATE, "wall" => WALL, "door" => DOOR, "trapdoor" => TRAPDOOR, _ => CUBE,
+                "gate" => GATE, "wall" => WALL, "door" => DOOR, "trapdoor" => TRAPDOOR,
+                "sign" => SIGN, "wallsign" => WALLSIGN, "button" => BUTTON, "plate" => PLATE, "bed" => BED,
+                "banner" => BANNER, "wallbanner" => WALLBANNER, "torch" => TORCH, "head" => HEAD, "pot" => POT,
+                "flower" => FLOWER, "tall" => TALL, "plant" => PLANT, "coralfan" => CORALFAN, "candle" => CANDLE,
+                "cake" => CAKE, "lantern" => LANTERN, "barrel" => BARREL, "furnace" => FURNACE,
+                "campfire" => CAMPFIRE, "spin" => SPIN, "rod" => ROD, "chain" => CHAIN, "layer" => LAYER,
+                "block" => BLOCK, "shape" => SHAPE, "crop" => CROP, "hang" => HANG, "waterplant" => WATERPLANT,
+                _ => CUBE,
             };
+            let link = word(14);
             let drop = {
                 let mut p = word(10).split(':').map(|v| v.parse::<i32>().unwrap_or(0));
                 match (p.next(), p.next(), p.next(), p.next()) {
@@ -67,7 +109,12 @@ pub fn table() -> &'static Vec<Block> {
                 light: word(8).parse::<u8>().unwrap_or(0),
                 old: word(9).parse::<u16>().unwrap_or(16),
                 drop,
-                modern_item: word(11).parse::<u32>().unwrap_or(1),
+                modern_item: word(11).parse::<u32>().unwrap_or(0),
+                wall: if kind == POT { 0 } else { link.parse::<u16>().unwrap_or(0) },
+                plant: {
+                    let mut p = link.split(':').map(|v| v.parse::<i16>().unwrap_or(0));
+                    match (kind, p.next(), p.next()) { (POT, Some(a), Some(b)) => (a, b), _ => (0, 0) }
+                },
                 states,
                 joined: word(13).split(',').filter_map(|s| s.parse::<u32>().ok()).collect(),
             });
@@ -195,19 +242,23 @@ pub fn get(id: u16) -> Option<&'static Block> {
 
 /// Le bloc pose par cet objet, s'il est de ceux-ci.
 pub fn item_block(item: i16) -> Option<u16> {
-    if item < FIRST as i16 + ITEM_OFFSET { return None; }
-    let id = (item - ITEM_OFFSET) as u16;
-    get(id).map(|_| id)
+    let id = match item { 1000..=1499 => item - 744, 2000..=2239 => item - 1244, _ => return None } as u16;
+    get(id).filter(|b| b.modern_item != 0).map(|_| id)
 }
 
 pub fn item_id(name: &str) -> Option<i16> {
-    table().iter().position(|b| b.name == name).map(|i| FIRST as i16 + i as i16 + ITEM_OFFSET)
+    table().iter().position(|b| b.name == name && b.modern_item != 0).map(|i| item_of(FIRST + i as u16))
         .or_else(|| items().iter().find(|i| i.name == name).map(|i| i.id))
 }
 
 pub fn kind(id: u16) -> Option<u8> { get(id).map(|b| b.kind) }
 pub fn is_stairs(id: u16) -> bool { kind(id) == Some(STAIRS) }
 pub fn is_slab(id: u16) -> bool { kind(id) == Some(SLAB) }
+pub fn is_barrel(id: u16) -> bool { kind(id) == Some(BARREL) }
+/// Le bloc en pot qui porte cet objet.
+pub fn potted(item: i16, meta: i16) -> Option<u16> {
+    table().iter().position(|b| b.kind == POT && b.plant == (item, meta)).map(|i| FIRST + i as u16)
+}
 
 /// Le bloc d'origine qui se comporte comme celui-ci (porte, trappe,
 /// barriere, portillon, muret, escalier, dalle), sinon lui-meme.
@@ -217,6 +268,12 @@ pub fn like(id: u16) -> u16 {
             STAIRS => if b.material == b'w' { 53 } else { 67 },
             SLAB => if b.material == b'w' { 126 } else { 44 },
             FENCE => 188, GATE => 183, WALL => 139, DOOR => 193, TRAPDOOR => 96,
+            SIGN => 63, WALLSIGN => 68, BED => 26, BANNER => 176, WALLBANNER => 177, TORCH => 50, HEAD => 144,
+            BUTTON => if b.material == b'r' { 77 } else { 143 },
+            PLATE => if b.material == b'r' { 70 } else { 72 },
+            POT | CANDLE => 140, FLOWER => 37, TALL => 175, CAKE => 92, FURNACE => 61, CHAIN => 101, LAYER => 171,
+            // Sans collision : comme de l'herbe haute.
+            PLANT | CORALFAN | WATERPLANT => 31, CROP => 59, HANG => 106,
             _ => id,
         },
         None => id,
@@ -224,13 +281,13 @@ pub fn like(id: u16) -> u16 {
 }
 pub fn is_gate(id: u16) -> bool { id == 107 || matches!(like(id), 183..=187) }
 /// Un cube entier : on s'y accroche, les barrieres s'y relient.
-pub fn is_full(id: u16) -> bool { matches!(kind(id), Some(CUBE | PILLAR | GLASS)) }
+pub fn is_full(id: u16) -> bool { matches!(kind(id), Some(CUBE | PILLAR | GLASS | BARREL | FURNACE | SPIN | BLOCK)) }
 
 /// Lumiere arretee par le bloc.
 pub fn opacity(id: u16) -> u8 {
     match get(id) {
         Some(b) if b.name == "tinted_glass" => 15,
-        Some(b) if b.kind != CUBE && b.kind != PILLAR => 0,
+        Some(b) if !matches!(b.kind, CUBE | PILLAR | BARREL | FURNACE | SPIN | BLOCK) => 0,
         _ => 15,
     }
 }
@@ -242,7 +299,11 @@ pub fn old_state(state: u16) -> u16 {
     let b = match get(id) { Some(b) => b, None => return 16 };
     match b.kind {
         STAIRS => b.old | (meta & 7),
-        GATE | DOOR | TRAPDOOR => b.old | meta,
+        GATE | DOOR | TRAPDOOR | SIGN | WALLSIGN | BUTTON | PLATE | BED | BANNER | WALLBANNER | HEAD => b.old | meta,
+        TORCH => b.old | if meta == 0 { 5 } else { meta },
+        TALL => b.old | (meta & 8),
+        // Un four allume est un autre bloc.
+        FURNACE => ((if meta & 8 != 0 { 62u16 } else { 61 }) << 4) | (meta & 7),
         SLAB => {
             // Une dalle double 1.8 est un autre bloc.
             if meta == 1 {

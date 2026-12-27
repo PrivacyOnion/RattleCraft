@@ -13,7 +13,7 @@ fn touch(g: &mut Shared) { g.dirty = true; g.dirty_seq = g.dirty_seq.wrapping_ad
 
 // XP d'un objet sorti du four (FurnaceRecipes.getSmeltingExperience).
 pub fn smelt_xp_of(out: Slot) -> f32 {
-    for id in (1..454i16).chain((crate::newer::FIRST as i16 + crate::newer::ITEM_OFFSET)..1800) {
+    for id in (1..454i16).chain(1000..2240) {
         for meta in 0..16i16 {
             if let Some(r) = rules::gameplay::furnace_recipe_1to1(id, meta) {
                 if r.out_id == out.0 && r.out_meta == out.2 { return r.xp; }
@@ -29,23 +29,38 @@ pub fn smelt_points(xp: f32, count: i32, roll: f32) -> i32 {
     if roll < total - whole as f32 { whole + 1 } else { whole }
 }
 
+// Ce qu'un fumoir cuit : porc, poisson, boeuf, poulet, patate, lapin, mouton.
+fn is_food(made: i16) -> bool { matches!(made, 320 | 350 | 364 | 366 | 393 | 412 | 424) }
+
 // TileEntityFurnace.update : 200 ticks par objet, le combustible ne part
 // que si l'objet peut cuire.
 pub fn furnace_tick(world: &World) {
     let mut lights: Vec<(Key, bool)> = Vec::new();
+    // Le fumoir (nourriture) et le haut fourneau (minerais) vont deux fois plus vite.
+    let fast: Vec<(Key, bool)> = {
+        let keys: Vec<Key> = { let g = world.lock(); g.furnaces.keys().copied().collect() };
+        keys.iter().filter_map(|k| {
+            let b = crate::newer::get(block_at_dim(world, k.3, k.0, k.1, k.2) >> 4)?;
+            if b.kind != crate::newer::FURNACE { return None; }
+            Some((*k, b.name == "smoker"))
+        }).collect()
+    };
     {
         let mut guard = world.lock();
         let g = &mut *guard;
         let mut changed = false;
         for (key, slots) in g.furnaces.iter_mut() {
             let st = g.furnace_state.entry(*key).or_insert((0, 0, 0, 0));
+            let quick = fast.iter().find(|f| f.0 == *key).map(|f| f.1);
+            let step = if quick.is_some() { 2 } else { 1 };
             let was = st.0 > 0;
-            if was { st.0 -= 1; }
+            if was { st.0 = (st.0 - step).max(0); }
             let input = get(slots, 0);
             let fuel = get(slots, 1);
             let out = get(slots, 2);
             let recipe = if input.0 > 0 && input.1 > 0 { rules::gameplay::furnace_recipe_1to1(input.0, input.2) } else { None };
             let made: Slot = match recipe {
+                Some(r) if quick.is_some_and(|smoker| smoker != is_food(r.out_id)) => EMPTY,
                 Some(r) if out.0 <= 0 || (out.0 == r.out_id && out.2 == r.out_meta && out.1 < stack_limit(out.0)) => (r.out_id, 1, r.out_meta, 0),
                 _ => EMPTY,
             };
@@ -59,7 +74,7 @@ pub fn furnace_tick(world: &World) {
                 }
             }
             if st.0 > 0 && made.0 > 0 {
-                st.1 += 1; changed = true;
+                st.1 += step; changed = true;
                 if st.1 >= 200 {
                     st.1 = 0;
                     if let Some(i) = slots.get_mut(0) { take_one(i); }
@@ -76,6 +91,12 @@ pub fn furnace_tick(world: &World) {
     }
     for (k, lit) in lights.iter() {
         let cur = block_at_dim(world, k.3, k.0, k.1, k.2);
+        // Fumoir et haut fourneau : allume est un bit de leur meta.
+        if crate::newer::kind(cur >> 4) == Some(crate::newer::FURNACE) {
+            let next = if *lit { cur | 8 } else { cur & !8 };
+            if next != cur { set_block_dim(world, k.3, k.0, k.1, k.2, next); }
+            continue;
+        }
         let want = if *lit { 62u16 } else { 61 };
         if (cur >> 4 == 61 || cur >> 4 == 62) && cur >> 4 != want {
             set_block_dim(world, k.3, k.0, k.1, k.2, want << 4 | (cur & 15));

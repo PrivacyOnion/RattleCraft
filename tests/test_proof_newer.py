@@ -6,6 +6,7 @@ using it still does the real thing. The 1.21.1 numbers are the vanilla ones,
 written here by hand."""
 import struct
 import time
+from pathlib import Path
 
 import prooflib
 from test_proof_modern import Modern, show, varint
@@ -14,6 +15,7 @@ prooflib.PROOFS.clear()  # that module's proofs are run by its own suite
 from prooflib import *
 
 Y = 101
+ROOT = Path(__file__).resolve().parent.parent
 # 1.21.1 item ids and block states
 I_DEEPSLATE_BRICKS, I_BRICK_STAIRS, I_CHERRY_SLAB, I_NETHERITE_PICK = 346, 637, 257, 856
 S_DEEPSLATE_BRICKS, S_STAIRS_SOUTH, S_CHERRY_SLAB, S_CHERRY_DOUBLE = 26140, 26172, 11195, 11197
@@ -315,6 +317,130 @@ def smithing():
         check(m.wait(lambda: any(kind == 21 for _, kind in m.screens)), f"screens {m.screens}")
         m.close()
     return "template + enchanted diamond pickaxe + ingot give a netherite pickaxe that keeps its enchantment"
+
+
+# ids from src/newer.txt
+ORANGE_BED, SPRUCE_WALL_SIGN, CHERRY_BUTTON, BARREL, SMOKER = 566, 596, 657, 734, 735
+I_SPRUCE_SIGN, I_CHERRY_BUTTON, I_ORANGE_BED, I_CANDLE, I_LANTERN = 887, 689, 965, 1241, 1214
+
+
+@proof("blocs 1.13+ : panneaux, boutons, lits, bougies, lanternes et pots")
+def furniture():
+    with Arena(size=24) as w:
+        a = w.a
+        a.tp(8.5, Y, 8.5)
+        m = bob(w)
+        hand(m, 0)
+        held(m, I_SPRUCE_SIGN)                     # on the floor, then against a wall
+        m.place(12, Y - 1, 10)
+        check(a.wait_block((12, Y, 10), 63), f"sign seen as {a.block(12, Y, 10)}")
+        check(m.wait(lambda: m.block(12, Y, 10) in range(4334, 4366)), f"sign: {m.block(12, Y, 10)}")
+        a.setblock(13, Y, 12, 1)
+        held(m, I_SPRUCE_SIGN)
+        m.place(13, Y, 12, face=2)
+        check(m.wait(lambda: m.block(13, Y, 11) == 4771), f"wall sign: {m.block(13, Y, 11)}")
+        held(m, I_ORANGE_BED)
+        m.place(6, Y - 1, 10)
+        check(m.wait(lambda: m.block(6, Y, 10) in range(1704, 1720) and m.block(6, Y, 11) in range(1704, 1720)),
+              f"bed: {(m.block(6, Y, 10), m.block(6, Y, 11))}")
+        check(a.wait_block((6, Y, 10), 26), f"bed seen as {a.block(6, Y, 10)}")
+        held(m, I_CANDLE)                          # two in the same space
+        m.place(10, Y - 1, 14)
+        check(m.wait(lambda: m.block(10, Y, 14) == 20728), f"candle: {m.block(10, Y, 14)}")
+        m.place(10, Y, 14, face=2)
+        check(m.wait(lambda: m.block(10, Y, 14) == 20732), f"two candles: {m.block(10, Y, 14)}")
+        a.setblock(12, Y + 2, 14, 1)
+        held(m, I_LANTERN)                         # hangs under a block
+        m.place(12, Y + 2, 14, face=0)
+        check(m.wait(lambda: m.block(12, Y + 1, 14) == 18504), f"lantern: {m.block(12, Y + 1, 14)}")
+        # a wooden button powers the lamp behind it, then lets go
+        a.setblock(8, Y, 6, 123)
+        a.setblock(8, Y, 7, CHERRY_BUTTON, 4)
+        check(a.wait_block((8, Y, 7), 143), f"button seen as {a.block(8, Y, 7)}")
+        a.cmd("/gamemode 0 Anna", 0.3)
+        a.use_on((8, Y, 7), face=3)
+        check(a.wait_block((8, Y, 6), 124), f"lamp stayed off: {a.block(8, Y, 6)}")
+        check(a.wait_block((8, Y, 6), 123, timeout=8), "lamp stayed on")
+        # a cornflower goes into a flower pot
+        a.setblock(10, Y, 7, 140)
+        a.cmd("/gamemode 1 Anna", 0.3)
+        a.cmd("/give Anna cornflower 1", 0.3)
+        check(a.wait_until(lambda c: any(real_item(s) >= 1000 for s in c.inv if s[0] >= 0), 8), "no flower")
+        i = next(i for i, s in enumerate(a.inv) if s[0] >= 0 and real_item(s) >= 1000)
+        stack = a.inv[i]
+        a.put(i, None)
+        a.put(36, stack)
+        a.hold(0)
+        a.use_on((10, Y, 7), face=1)
+        check(m.wait(lambda: m.block(10, Y, 7) == 8588), f"potted: {m.block(10, Y, 7)}")
+        m.close()
+    return "signs, a coloured bed, stacked candles, a hanging lantern, a button and a flower pot"
+
+
+@proof("blocs 1.13+ : tonneau et fumoir")
+def containers():
+    with Arena(size=24) as w:
+        a = w.a
+        a.tp(8.5, Y, 8.5)
+        a.setblock(8, Y, 10, BARREL, 1)
+        a.give(36, 264, count=5)
+        a.cmd("/gamemode 0 Anna", 0.3)
+        a.open((8, Y, 10), "chest")
+        a.click(54)                                # 27 slots, then the inventory: hotbar 0
+        a.click(3)
+        a.settle()
+        a.close_window()
+        a.open((8, Y, 10), "chest")
+        check(a.win[2][3][:2] == (264, 5), f"barrel holds {a.win[2][3][:3]}")
+        a.close_window()
+        # a smoker cooks a porkchop, and lights up while it does
+        a.setblock(10, Y, 10, SMOKER, 2)
+        a.cmd("/gamemode 1 Anna", 0.3)
+        a.give(36, 319)
+        a.give(37, 263)
+        a.cmd("/gamemode 0 Anna", 0.3)
+        a.open((10, Y, 10), "furnace")
+        for source, target in ((30, 0), (31, 1)):
+            a.click(source)
+            a.click(target)
+        a.settle()
+        began = time.time()
+        check(a.wait_until(lambda c: c.win[2][2][0] == 320, 14), f"not cooked: {[s[:3] for s in a.win[2][:3]]}")
+        check(time.time() - began < 8, f"a smoker took {time.time() - began:.1f} s, a furnace takes 10")
+        a.close_window()
+    return "a barrel keeps its five diamonds; a smoker cooks twice as fast as a furnace"
+
+
+@proof("blocs 1.13+ : chacun est posé et vu par un client 1.21.1")
+def every_block():
+    table = [line.split() for line in (ROOT / "src" / "newer.txt").read_text().split("\n") if line]
+    with Arena(size=64) as w:
+        a = w.a
+        a.tp(32.5, Y + 4, 32.5)
+        wanted = {}
+        for n, f in enumerate(table):
+            x, z = 2 + 2 * (n % 30), 2 + 2 * (n // 30)
+            meta, state = f[12].split(",")[0].split("=")
+            wanted[(x, Y, z)] = (f[1], int(state))
+            a.setblock(x, Y, z, int(f[0]), int(meta))
+        m = bob(w, (32, 32))
+        for x in range(0, 64, 16):
+            for z in range(0, 64, 16):
+                show(m, a, x + 8, z + 8)
+        a.tp(32.5, Y + 4, 32.5)
+
+        def wrong():
+            # fences and walls pick their state from their neighbours, a door
+            # from its other half
+            return [(name, at, m.block(*at), state) for at, (name, state) in wanted.items()
+                    if m.block(*at) != state and not name.endswith(("_fence", "_wall", "_door"))]
+        m.wait(lambda: not wrong(), 10)
+        bad = wrong()
+        a.setblock(1, Y, 1, 118, 3)                 # a full cauldron is its own block in 1.21
+        check(m.wait(lambda: m.block(1, Y, 1) == 7401, 5), f"full cauldron: {m.block(1, Y, 1)}")
+        check(not bad, f"{len(bad)} of {len(wanted)} wrong: {bad[:6]}")
+        m.close()
+    return f"{len(table)} blocks placed, each with its own 1.21.1 state"
 
 
 if __name__ == "__main__":

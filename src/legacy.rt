@@ -49,7 +49,12 @@ pub fn item(id: i16, damage: i16) -> (i16, i16) {
         let state = crate::newer::old_state(block << 4);
         // Une porte se tient en main sous son propre numero d'objet.
         if matches!(state >> 4, 193..=197) { return (427 + (state >> 4) as i16 - 193, 0); }
-        return ((state >> 4) as i16, (state & 15) as i16);
+        // Les blocs sans objet du meme numero en 1.8.
+        let shown = match state >> 4 {
+            63 | 68 => 323, 26 => 355, 176 | 177 => 425, 144 => 397, 140 => 390, 92 => 354, 59 => 295,
+            8 | 9 => 326, 118 => 380, 0 | 51 => 339, other => other as i16,
+        };
+        return (shown, if shown == (state >> 4) as i16 { (state & 15) as i16 } else { 0 });
     }
     if let Some(new) = crate::newer::item(id) {
         // L'usure a l'echelle de l'objet montre.

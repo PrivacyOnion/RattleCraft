@@ -185,8 +185,8 @@ potions work. The block and item numbers come from
 [minecraft-data](https://github.com/PrismarineJS/minecraft-data) (`tools/gen_modern.py`).
 
 Newer content is added version by version. The blocks of 1.9 to 1.12 are in (`src/legacy.rt` gives 1.8.9
-players a look-alike), and so is 1.9 combat with the off hand, for modern players. Elytra, shulker boxes, observers, 304 blocks and 210 items of 1.13 to 1.21 too (netherite included).
-Next: signs and the other function blocks, then mobs, world generation and the world height.
+players a look-alike), and so is 1.9 combat with the off hand, for modern players. Elytra, shulker boxes, observers, every block and item of 1.13 to 1.21 too (netherite included).
+Next: what the new function blocks and items do, then mobs, world generation and the world height.
 
 Still to do: a test with the official client, more entity details, and the worlds from -64 to 319 that the
 modern game expects.

@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Builds src/newer.txt, newer_items.txt and newer_recipes.txt: 1.13 to 1.21.
 
-Their ids start at 256, past the last 1.12 block, and each block's item is its
-id + 744. An id never changes once written: worlds and inventories keep it.
+Their ids start at 256, past the last 1.12 block. A block's item is its id + 744
+below block 756 and id + 1244 from there on (1500 up to 1709 are the other
+items). An id never changes once written: worlds and inventories keep it.
 Run tools/gen_modern.py first, then:
 
     python3 tools/gen_newer.py node_modules/minecraft-data/minecraft-data/data
@@ -11,8 +12,9 @@ One block per line, fields separated by spaces:
 
     <id> <name> <kind> <hardness> <resistance> <material> <level> <sound>
     <light> <1.8 state shown to 1.8.9> <drop id:meta:min:max or ->
-    <1.21.1 item id> <meta=1.21.1 state,...>
-    [fences and walls: the 16 linked states]
+    <1.21.1 item id, 0 when the block has none> <meta=1.21.1 state,...>
+    <fences and walls: the 16 linked states, else -> <link: the wall form of a
+    sign or banner, or the plant of a pot (id:meta), else 0>
 """
 import bisect
 import json
@@ -85,6 +87,310 @@ def kind_of(block):
         if props in ([], ["lit"], ["bloom"]):
             return "cube"
     return None
+
+
+# Blocks whose meta carries a state: kind, then (property, values) with the first
+# property in the low bits. Every other property keeps its default.
+SIDES = ["south", "west", "north", "east"]
+FACING6 = ["down", "up", "north", "south", "west", "east"]
+BOOL = ["false", "true"]
+CORALS = ("tube", "brain", "bubble", "fire", "horn")
+
+# Never blocks of their own: air, and the water cauldron (a level of 1.8's).
+SKIPPED = ("air", "cave_air", "void_air", "water_cauldron")
+# The wall form that shares its block with the standing one, and the one that needs its own.
+MERGED_WALL = {"soul_torch": "soul_wall_torch"}
+MERGED_WALL.update({f"{m}_head": f"{m}_wall_head" for m in ("zombie", "player", "creeper", "dragon", "piglin")})
+MERGED_WALL["wither_skeleton_skull"] = "wither_skeleton_wall_skull"
+for _dead in ("", "dead_"):
+    MERGED_WALL.update({f"{_dead}{c}_coral_fan": f"{_dead}{c}_coral_wall_fan" for c in CORALS})
+
+
+def wall_of(name):
+    """The separate wall block of a sign or banner."""
+    for ending, wall in (("_hanging_sign", "_wall_hanging_sign"), ("_sign", "_wall_sign"),
+                         ("_banner", "_wall_banner")):
+        if name.endswith(ending) and "wall" not in name:
+            return name[: -len(ending)] + wall
+    return None
+
+
+def second_kind(name):
+    if "wall_sign" in name or "wall_hanging_sign" in name:
+        return "wallsign"
+    if "wall_banner" in name:
+        return "wallbanner"
+    for ending, kind in (("_sign", "sign"), ("_banner", "banner"), ("_button", "button"),
+                         ("_pressure_plate", "plate"), ("_bed", "bed"), ("_head", "head"), ("_skull", "head"),
+                         ("_coral_fan", "coralfan"), ("_coral", "waterplant"), ("candle_cake", "cake"),
+                         ("candle", "candle"), ("lantern", "lantern"), ("campfire", "campfire"),
+                         ("_bud", "rod"), ("_cluster", "rod")):
+        if name.endswith(ending) and name != "shroomlight":
+            return kind
+    if name.startswith("potted_"):
+        return "pot"
+    if name in ("soul_torch",):
+        return "torch"
+    if name == "barrel":
+        return "barrel"
+    if name in ("smoker", "blast_furnace"):
+        return "furnace"
+    if name in ("loom", "stonecutter"):
+        return "spin"
+    if name == "lightning_rod":
+        return "rod"
+    if name == "chain":
+        return "chain"
+    if name in ("moss_carpet",):
+        return "layer"
+    if name in ("torchflower", "cornflower", "wither_rose", "lily_of_the_valley", "cherry_sapling"):
+        return "flower"
+    if name == "pitcher_plant":
+        return "tall"
+    if name in ("seagrass", "tall_seagrass", "kelp", "kelp_plant"):
+        return "waterplant"
+    if name in ("torchflower_crop", "pitcher_crop", "sweet_berry_bush", "attached_pumpkin_stem",
+                "attached_melon_stem"):
+        return "crop"
+    if name in ("hanging_roots", "spore_blossom", "cave_vines", "cave_vines_plant", "weeping_vines",
+                "weeping_vines_plant"):
+        return "hang"
+    if name in ("suspicious_sand", "suspicious_gravel", "mangrove_roots", "target", "crafter", "trial_spawner",
+                "vault", "bee_nest", "beehive", "respawn_anchor", "jigsaw", "shulker_box", "chiseled_bookshelf",
+                "honey_block") or name.endswith("copper_bulb"):
+        return "block"
+    if name in ("conduit", "heavy_core", "bamboo", "scaffolding", "grindstone", "lectern", "bell", "composter",
+                "turtle_egg", "sniffer_egg", "sea_pickle", "azalea", "flowering_azalea", "big_dripleaf",
+                "decorated_pot", "pointed_dripstone", "sculk_sensor", "calibrated_sculk_sensor",
+                "sculk_shrieker", "lava_cauldron", "powder_snow_cauldron"):
+        return "shape"
+    return "plant"
+
+
+FACING = ("facing", SIDES)
+ENCODINGS = {
+    "bell": [FACING, ("attachment", ["floor", "ceiling", "single_wall", "double_wall"])],
+    "grindstone": [FACING, ("face", ["floor", "wall", "ceiling"])],
+    "lectern": [FACING, ("has_book", BOOL)],
+    "big_dripleaf": [FACING, ("tilt", ["none", "unstable", "partial", "full"])],
+    "small_dripleaf": [FACING, ("half", ["lower", "upper"])],
+    "big_dripleaf_stem": [FACING],
+    "vault": [FACING, ("vault_state", ["inactive", "active", "unlocking", "ejecting"])],
+    "calibrated_sculk_sensor": [FACING, ("sculk_sensor_phase", ["inactive", "active", "cooldown"])],
+    "sculk_sensor": [("sculk_sensor_phase", ["inactive", "active", "cooldown"])],
+    "sculk_shrieker": [("shrieking", BOOL), ("can_summon", BOOL)],
+    "decorated_pot": [FACING],
+    "pink_petals": [FACING, ("flower_amount", ["1", "2", "3", "4"])],
+    "bee_nest": [FACING, ("honey_level", ["0", "1", "3", "5"])],
+    "beehive": [FACING, ("honey_level", ["0", "1", "3", "5"])],
+    "chiseled_bookshelf": [FACING],
+    "attached_pumpkin_stem": [FACING],
+    "attached_melon_stem": [FACING],
+    "shulker_box": [("facing", FACING6)],
+    "composter": [("level", [str(i) for i in range(9)])],
+    "target": [("power", [str(i) for i in range(16)])],
+    "respawn_anchor": [("charges", [str(i) for i in range(5)])],
+    "light": [("level", [str(15 - i) for i in range(16)])],
+    "pointed_dripstone": [("thickness", ["tip", "tip_merge", "frustum", "middle", "base"]),
+                          ("vertical_direction", ["up", "down"])],
+    "turtle_egg": [("eggs", ["1", "2", "3", "4"]), ("hatch", ["0", "1", "2"])],
+    "sniffer_egg": [("hatch", ["0", "1", "2"])],
+    "sea_pickle": [("pickles", ["1", "2", "3", "4"])],
+    "bamboo": [("age", ["0", "1"]), ("leaves", ["none", "small", "large"])],
+    "scaffolding": [("bottom", BOOL)],
+    "trial_spawner": [("trial_spawner_state", ["inactive", "waiting_for_players", "active",
+                                               "waiting_for_reward_ejection", "ejecting_reward", "cooldown"])],
+    "crafter": [("orientation", ["north_up", "south_up", "west_up", "east_up", "down_north", "down_south",
+                                 "down_west", "down_east", "up_north", "up_south", "up_west", "up_east"])],
+    "jigsaw": [("orientation", ["north_up", "south_up", "west_up", "east_up", "down_north", "down_south",
+                                "down_west", "down_east", "up_north", "up_south", "up_west", "up_east"])],
+    "cave_vines": [("berries", BOOL)],
+    "cave_vines_plant": [("berries", BOOL)],
+    "torchflower_crop": [("age", ["0", "1"])],
+    "pitcher_crop": [("age", ["0", "1", "2", "3", "4"]), ("half", ["lower", "upper"])],
+    "sweet_berry_bush": [("age", ["0", "1", "2", "3"])],
+    "suspicious_sand": [("dusted", ["0", "1", "2", "3"])],
+    "suspicious_gravel": [("dusted", ["0", "1", "2", "3"])],
+    "powder_snow_cauldron": [("level", ["3", "2", "1"])],
+    "cherry_sapling": [("stage", ["0", "1"])],
+    "mangrove_propagule": [("age", ["4", "0", "1", "2", "3"]), ("hanging", BOOL)],
+    "glow_lichen": [("face_of", FACING6)],
+    "sculk_vein": [("face_of", FACING6)],
+}
+WALL_STEPS = {2: "north", 3: "south", 4: "west", 5: "east"}
+TORCH_STEPS = {1: "east", 2: "west", 3: "south", 4: "north"}
+
+
+def fit(block, wanted):
+    """The properties of `wanted` this block has."""
+    names = [p["name"] for p in block["states"]]
+    out = {k: v for k, v in wanted.items() if k in names}
+    if "waterlogged" in names:
+        out.setdefault("waterlogged", "false")
+    return out
+
+
+def second_states(block, kind, by_name):
+    name = block["name"]
+
+    def at(wanted, what=block):
+        return state_of(what, fit(what, wanted))
+
+    wall = by_name.get(MERGED_WALL.get(name, ""))
+    if kind == "sign" or kind == "banner":
+        return [(m, at({"rotation": str(m), "attached": "false"})) for m in range(16)]
+    if kind in ("wallsign", "wallbanner"):
+        return [(m, at({"facing": f})) for m, f in WALL_STEPS.items()]
+    if kind == "button":
+        out = []
+        for powered in (0, 8):
+            word = BOOL[powered // 8]
+            out.append((powered, at({"face": "ceiling", "facing": "north", "powered": word})))
+            out += [(m + powered, at({"face": "wall", "facing": f, "powered": word})) for m, f in TORCH_STEPS.items()]
+            out.append((5 + powered, at({"face": "floor", "facing": "north", "powered": word})))
+        return out
+    if kind == "plate":
+        return [(m, at({"powered": BOOL[m]})) for m in (0, 1)]
+    if kind == "bed":
+        return [(m, at({"facing": SIDES[m & 3], "occupied": BOOL[m >> 2 & 1], "part": "head" if m & 8 else "foot"}))
+                for m in range(16)]
+    if kind == "torch":
+        return [(m, at({"facing": f}, wall)) for m, f in TORCH_STEPS.items()] + [(0, at({})), (5, at({}))]
+    if kind == "head":
+        return [(1, at({"rotation": "0"}))] + [(m, at({"facing": f}, wall)) for m, f in WALL_STEPS.items()]
+    if kind == "coralfan":
+        return [(m, at({"facing": f}, wall)) for m, f in TORCH_STEPS.items()] + [(0, at({})), (5, at({}))]
+    if kind == "tall":
+        return [(m, at({"half": "upper" if m else "lower"})) for m in (0, 8)]
+    if kind == "candle":
+        return [(n | lit << 2, at({"candles": str(n + 1), "lit": BOOL[lit]})) for lit in (0, 1) for n in range(4)]
+    if kind == "cake":
+        return [(m, at({"lit": BOOL[m]})) for m in (0, 1)]
+    if kind == "lantern":
+        return [(m, at({"hanging": BOOL[m]})) for m in (0, 1)]
+    if kind == "barrel":
+        return [(f | o << 3, at({"facing": FACING6[f], "open": BOOL[o]})) for o in (0, 1) for f in range(6)]
+    if kind == "furnace":
+        return [(m | lit << 3, at({"facing": f, "lit": BOOL[lit]})) for lit in (0, 1) for m, f in WALL_STEPS.items()]
+    if kind == "campfire":
+        return [(f | out << 2 | smoke << 3, at({"facing": SIDES[f], "lit": BOOL[1 - out], "signal_fire": BOOL[smoke]}))
+                for smoke in (0, 1) for out in (0, 1) for f in range(4)]
+    if kind == "spin":
+        return [(m, at({"facing": f})) for m, f in WALL_STEPS.items()]
+    if kind == "rod":
+        powers = (0, 1) if "powered" in [p["name"] for p in block["states"]] else (0,)
+        return [(f | on << 3, at({"facing": FACING6[f], "powered": BOOL[on]})) for on in powers for f in range(6)]
+    if kind == "chain":
+        return [(m, at({"axis": a})) for m, a in ((0, "y"), (4, "x"), (8, "z"))]
+    if name == "copper_bulb" or name.endswith("copper_bulb"):
+        return [(m, at({"lit": BOOL[m & 1], "powered": BOOL[m >> 1]})) for m in range(4)]
+    encoding = ENCODINGS.get(name, [])
+    total = 1
+    for _, options in encoding:
+        total *= len(options)
+    out = []
+    for meta in range(min(total, 16)):
+        wanted, rest = {}, meta
+        for prop, options in encoding:
+            value = options[rest % len(options)]
+            rest //= len(options)
+            if prop == "face_of":
+                wanted.update({side: BOOL[side == value] for side in FACING6})
+            else:
+                wanted[prop] = value
+        out.append((meta, at(wanted)))
+    return out
+
+
+# What a 1.8.9 client sees: a 1.8 state, and whether it takes our meta.
+def second_look(name, kind, powered_family):
+    stone = "blackstone" in name
+    if kind == "sign":
+        return old(63)
+    if kind == "wallsign":
+        return old(68)
+    if kind == "button":
+        return old(77 if stone else 143)
+    if kind == "plate":
+        return old(70 if stone else 72)
+    if kind == "bed":
+        return old(26)
+    if kind == "banner":
+        return old(176)
+    if kind == "wallbanner":
+        return old(177)
+    if kind == "torch":
+        return old(50)
+    if kind == "head":
+        return old(144)
+    if kind == "furnace":
+        return old(61)
+    fixed = {"pot": old(140), "candle": old(140), "cake": old(92), "lantern": old(50, 5), "barrel": old(5, 1),
+             "campfire": old(126), "chain": old(101), "layer": old(171, 13), "coralfan": old(31, 2),
+             "rod": old(101), "tall": old(175, 2), "flower": old(38), "crop": old(31, 2), "hang": old(31, 1),
+             "waterplant": old(9), "spin": old(58)}
+    named = {"wither_rose": old(38, 1), "cornflower": old(38, 1), "cherry_sapling": old(6, 2),
+             "stonecutter": old(44), "suspicious_sand": old(12), "suspicious_gravel": old(13),
+             "mangrove_roots": old(18, 4), "target": old(170), "crafter": old(158), "trial_spawner": old(52),
+             "vault": old(52), "bee_nest": old(17, 2), "beehive": old(5, 2), "respawn_anchor": old(49),
+             "jigsaw": old(1), "shulker_box": old(54), "chiseled_bookshelf": old(47), "honey_block": old(165),
+             "conduit": old(20), "heavy_core": old(44), "bamboo": old(83), "scaffolding": old(5, 2),
+             "grindstone": old(44), "lectern": old(47), "bell": old(41), "composter": old(118),
+             "turtle_egg": old(122), "sniffer_egg": old(122), "sea_pickle": old(31, 2), "azalea": old(18, 4),
+             "flowering_azalea": old(18, 4), "big_dripleaf": old(18, 4), "decorated_pot": old(140),
+             "pointed_dripstone": old(101), "sculk_sensor": old(159, 9), "calibrated_sculk_sensor": old(159, 9),
+             "sculk_shrieker": old(159, 9), "lava_cauldron": old(118), "powder_snow_cauldron": old(118),
+             "light": old(0), "soul_fire": old(51), "powder_snow": old(80), "bubble_column": old(9),
+             "frogspawn": old(111), "pink_petals": old(38), "moss_carpet": old(171, 13)}
+    if name in named:
+        return named[name]
+    if name.endswith("copper_bulb"):
+        return old(123)
+    if name.endswith("_coral"):
+        return old(32) if name.startswith("dead_") else old(31, 2)
+    return fixed.get(kind, old(31, 1))
+
+
+def second_drop(name, kind, new_item, old_items):
+    """The drop field: "-" is the block's own item."""
+    def give(item, low=1, high=1, meta=0):
+        return f"{item}:{meta}:{low}:{high}"
+
+    nothing = "0:0:0:0"
+    fixed = {"tall_seagrass": nothing, "soul_fire": nothing, "bubble_column": nothing, "powder_snow": nothing,
+             "lava_cauldron": give(380), "powder_snow_cauldron": give(380),
+             "attached_pumpkin_stem": give(361), "attached_melon_stem": give(362),
+             "torchflower_crop": "torchflower_seeds", "pitcher_crop": "pitcher_pod", "kelp_plant": "kelp",
+             "weeping_vines_plant": "weeping_vines", "twisting_vines_plant": "twisting_vines",
+             "cave_vines": "glow_berries", "cave_vines_plant": "glow_berries",
+             "sweet_berry_bush": "sweet_berries", "bamboo_sapling": "bamboo", "big_dripleaf_stem": "big_dripleaf"}
+    if name in fixed:
+        what = fixed[name]
+        return what if ":" in what else give(new_item(what))
+    if kind == "wallsign":
+        return give(new_item(name.replace("wall_", "")))
+    if kind == "wallbanner":
+        return give(new_item(name.replace("wall_", "")))
+    if kind == "cake":
+        return give(new_item(name.replace("_cake", "")))
+    if name.startswith("dead_") is False and (name.endswith("_coral") or kind == "coralfan"):
+        return nothing
+    return "-"
+
+
+def plant_of(name, new_item, old_items):
+    """The item a potted_x block holds, as id:meta."""
+    plant = {"potted_azalea_bush": "azalea", "potted_flowering_azalea_bush": "flowering_azalea",
+             "potted_bamboo": "bamboo"}.get(name, name[len("potted_"):])
+    if ITEM_IDS[plant] in old_items:
+        item, meta = old_items[ITEM_IDS[plant]]
+    else:
+        item, meta = new_item(plant), 0
+    return f"{item}:{meta}"
+
+
+def item_of(number):
+    return number + (ITEM_OFFSET if number < 756 else 1244)
 
 
 # ------------------------------------------------------------- block states
@@ -357,28 +663,62 @@ def main():
             if line:
                 ids[line.split()[1]] = int(line.split()[0])
     others = items()
-    lines = {}
+    by_name = {b["name"]: b for b in BLOCKS}
+    merged = set(MERGED_WALL.values())
+    first, second = [], []
     for block in BLOCKS:
         name = block["name"]
-        kind = kind_of(block)
-        if known(block) or kind is None or name not in ITEM_IDS:
+        if known(block) or name in SKIPPED or name in merged:
             continue
-        number = ids.get(name)
-        if number is None:
-            number = max(list(ids.values()) + [FIRST - 1]) + 1
-            ids[name] = number
+        if kind_of(block) is not None and name in ITEM_IDS:
+            first.append(block)
+        else:
+            second.append(block)
+    for block in first + second:
+        if block["name"] not in ids:
+            ids[block["name"]] = max(list(ids.values()) + [FIRST - 1]) + 1
+
+    def new_item(name):
+        if name in ids and name in ITEM_IDS:
+            return item_of(ids[name])
+        if name in others:
+            return others[name]
+        return OLD_ITEMS[ITEM_IDS[name]][0]
+
+    lines = {}
+    for block in first + second:
+        name = block["name"]
+        number = ids[name]
         material, level = tool(block)
         hardness = block["hardness"] if block["hardness"] is not None else -1
+        own = ITEM_IDS.get(name, 0)
+        link, joins = "0", "-"
+        if block in first:
+            kind = kind_of(block)
+            shown, drop = looks_like(name, kind), drop_of(name, others)
+            pairs = states(block, kind)
+            if kind in ("fence", "wall"):
+                joins = ",".join(str(joined(block, kind, mask)) for mask in range(16))
+        else:
+            kind = second_kind(name)
+            material = "w" if kind in ("sign", "wallsign", "banner", "wallbanner") else material
+            shown = second_look(name, kind, None)
+            drop = second_drop(name, kind, new_item, OLD_ITEMS)
+            pairs = second_states(block, kind, by_name)
+            if wall_of(name) in ids:
+                link = str(ids[wall_of(name)])
+            if kind == "pot":
+                link = plant_of(name, new_item, OLD_ITEMS)
         lines[number] = " ".join(str(v) for v in (
             number, name, kind, hardness, block["resistance"], material, level, sound(name),
-            block["emitLight"], looks_like(name, kind), drop_of(name, others), ITEM_IDS[name],
-            ",".join(f"{meta}={state}" for meta, state in states(block, kind))))
-        if kind in ("fence", "wall"):
-            lines[number] += " " + ",".join(str(joined(block, kind, mask)) for mask in range(16))
+            block["emitLight"], shown, drop, own, ",".join(f"{meta}={state}" for meta, state in pairs),
+            joins, link))
     gone = [name for name, number in ids.items() if number not in lines]
     assert not gone, f"these ids would be lost: {gone}"
+    assert sorted(lines) == list(range(FIRST, FIRST + len(lines))), "the ids have a hole"
     table.write_text("".join(lines[n] + "\n" for n in sorted(lines)))
-    new = {ITEM_IDS[line.split()[1]]: int(line.split()[0]) + ITEM_OFFSET for line in lines.values()}
+    new = {ITEM_IDS[line.split()[1]]: item_of(int(line.split()[0]))
+           for line in lines.values() if line.split()[1] in ITEM_IDS}
     new.update({ITEM_IDS[name]: number for name, number in others.items()})
     recipes(new)
     print(len(lines), "blocks, up to id", max(lines), "and", len(others), "items")
