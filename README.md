@@ -50,14 +50,14 @@ The target is simple to state and hard to reach: **behave exactly like vanilla 1
 
 ## Size
 
-**91,106 lines** of code and documentation.
+**91,598 lines** of code and documentation.
 
 | Part | Files | Lines |
 |:--|--:|--:|
-| The server, in Rattle | 19 | 58,397 |
-| Tests, tools and benchmark, in Python | 68 | 28,455 |
-| Documentation | 13 | 4,254 |
-| **Total** | **100** | **91,106** |
+| The server, in Rattle | 20 | 58,711 |
+| Tests, tools and benchmark, in Python | 68 | 28,621 |
+| Documentation | 13 | 4,266 |
+| **Total** | **101** | **91,598** |
 
 <sub>Every line of the tracked <code>.rt</code>, <code>.py</code> and <code>.md</code> files, blank lines and comments included. Generated tables, images and saves are not counted.</sub>
 
@@ -122,7 +122,7 @@ A 1.21.1 client plays in the same world as 1.8.9 players. The server translates 
 | Inventory, crafting, chests, furnaces | The −64 to 319 world height |
 | Enchanting, anvil, beacon, brewing potions | Command suggestions and the recipe book |
 | Blocks of 1.9 to 1.12: purpur, end stone bricks, concrete, terracotta, magma, beetroot, paths, shulker box storage, observers… | Dyeing shulker boxes |
-| Every block and item of 1.13 to 1.21 (592 blocks, 210 items): redstone parts, signs, beds, barrels, smokers, netherite | Armour trims, waterlogging, what many new items and function blocks do |
+| Every block and item of 1.13 to 1.21 (592 blocks, 210 items), and deepslate, copper, cherry groves, netherite in new worlds | Armour trims, waterlogging, what many new items and function blocks do |
 | 1.9 combat for 1.21.1 players: cooldown, sweep, shields, totems, off hand, elytra | Eating from the off hand |
 | Villager trading, books, maps | Some mob details |
 | Signs, scoreboards, titles, boss bars | A play-through with the official client |

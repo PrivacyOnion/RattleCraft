@@ -27,6 +27,7 @@ mod modern;
 mod net;
 mod survival;
 mod tags;
+mod worldgen;
 
 // ---------- VarInt protocole (contrat verifiable) ----------
 #[total]
@@ -2130,6 +2131,7 @@ fn base_chunk(world: &World, dim: i32, cx: i32, cz: i32) -> Arc<Vec<u16>> {
         }
     }
     decorate_base(dim, cx, cz, &mut blocks);
+    if worldgen::enabled() && !matches!(WORLD_TYPE.get(), Some(1)) { worldgen::apply(dim, cx, cz, &mut blocks); }
     let mut found: Vec<(i32, i32, i32)> = Vec::new();
     for (at, b) in blocks.iter().enumerate() {
         if *b >> 4 == 52 {
@@ -6165,6 +6167,7 @@ fn save_state(world: &World) -> bool {
         // v15: WORLDGEN 2 = Zoom/FuzzyZoom vanilla exacts ; les edits
         // d'un state v1 restent charges mais le terrain genere change.
         s.push_str("WORLDGEN 3\nSAVEFORMAT 4\nMOBSAVED 1\n");
+        if worldgen::enabled() { s.push_str("GEN 121\n"); }
         s.push_str(&format!("WSPAWN {} {} {}\n", g.world_spawn.0, g.world_spawn.1, g.world_spawn.2));
         if g.dragon_defeated { s.push_str("DRAGON 1\n"); }
         for n in g.seen_credits.iter() { s.push_str(&format!("CREDITS {}\n", n)); }
@@ -6377,6 +6380,8 @@ fn load_state(world: &World) {
     } else {
         ("rattlestone-state.txt", "rattlestone-state.txt.bak", "rattlestone-state.txt.tmp")
     };
+    // Un monde neuf a le terrain de la 1.21 ; un monde d'avant garde le sien.
+    if !has_new && !has_craft && !has_aura { worldgen::enable(); }
     if !has_new && (has_craft || has_aura) {
         println!("[save] ancienne sauvegarde {} lue, la prochaine sera rattlestone-state.txt", main_path);
     }
@@ -6446,6 +6451,8 @@ fn load_state(world: &World) {
             g.settled.insert((num(1) as i32, num(2) as i32));
         } else if kind == "CREDITS" {
             if let Some(nm) = parts.get(1) { g.seen_credits.push(nm.to_string()); }
+        } else if kind == "GEN" && parts.get(1) == Some(&"121") {
+            worldgen::enable();
         } else if kind == "WORLDGEN" || kind == "SAVEFORMAT" || kind == "END_STATE" {
             // v2 = Zoom vanilla exact ; SAVEFORMAT 4 = integrite END_STATE.
         } else if kind == "MOBSAVED" {
@@ -13584,6 +13591,8 @@ fn admin_exec(world: &World, ctx: &CmdCtx,
                                 for p in g.players.iter_mut() {
                                     if p.eid == t.eid {
                                         p.x = dx; p.y = dy; p.z = dz;
+                                        // le fil du joueur prend la nouvelle position
+                                        p.warped = Some((dx, dy, dz));
                                         yaw = p.yaw; pitch = p.pitch;
                                         found = Some(Arc::clone(&p.tx));
                                     }
@@ -24601,6 +24610,7 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
     // Apres un changement de dimension, les paquets de position encore en vol
     // depuis l'ancien endroit sont ignores jusqu'a la confirmation (vanilla).
     let mut arriving: Option<(f64, f64, f64, u32)> = None;
+    let mut departed: (f64, f64, f64) = (0.0, 0.0, 0.0);
     let mut portal_charge: i32 = 0;
     let mut credits_pending: bool = false;
     let mut last_y: f64 = py;
@@ -24747,6 +24757,11 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                 send_offhand(&world, &tx, eid, pdim, off, &off_nbt);
             }
             if let Some((wx, wy, wz)) = inbox.warped {
+                // deja pris si la commande venait de ce joueur : garder son depart
+                if (wx - px).abs() + (wy - py).abs() + (wz - pz).abs() > 0.001 {
+                    departed = (px, py, pz);
+                    arriving = Some((wx, wy, wz, 20));
+                }
                 px = wx; py = wy; pz = wz;
                 last_y = wy; fall_dist = 0.0;
             }
@@ -24865,6 +24880,8 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                         if handled {
                             if let Some((nx, ny, nz, _nd, ngm)) = admin_player_state(&world, eid) {
                                 if (nx - px).abs() > 0.001 || (ny - py).abs() > 0.001 || (nz - pz).abs() > 0.001 {
+                                    departed = (px, py, pz);
+                                    arriving = Some((nx, ny, nz, 20));
                                     px = nx; py = ny; pz = nz;
                                     // admin_exec envoie deja 0x08 pour /tp, /teleport (et /spreadplayers qui delegue a tp).
                                     if cmd != "/tp" && cmd != "/teleport" && cmd != "/spreadplayers" {
@@ -24937,7 +24954,7 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                     } {
                         // refuse par manque de droits op
                     } else if cmd == "/tp" {
-                        arriving = None;
+                        departed = (px, py, pz);
                         px = arg(1).parse::<f64>().unwrap_or(px).clamp(-30000000.0, 30000000.0);
                         py = arg(2).parse::<f64>().unwrap_or(py).clamp(0.0, 255.0);
                         pz = arg(3).parse::<f64>().unwrap_or(pz).clamp(-30000000.0, 30000000.0);
@@ -24949,6 +24966,7 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                         payload.extend_from_slice(&ppitch.to_be_bytes());
                         payload.push(0);
                         let _ = send_packet(&tx, true, 0x08, &payload);
+                        arriving = Some((px, py, pz, 20));
                         broadcast_dim(&world, pdim, eid, 0x18, &teleport_payload(eid, px, py, pz, pyaw, ppitch));
                     } else if cmd == "/give" {
                         // /give [joueur] <objet> [nombre] [donnee]
@@ -25084,6 +25102,7 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                         let _ = send_packet(&tx, true, 0x06, &health_payload(h, f));
                     } else if cmd == "/nether" || cmd == "/overworld" || cmd == "/end" {
                         let target = if cmd == "/nether" { -1 } else if cmd == "/end" { 1 } else { 0 };
+                        departed = (px, py, pz);
                         pdim = target;
                         if target == -1 {
                             px = 8.5; py = 52.0; pz = 8.5;
@@ -25819,11 +25838,27 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                 let on_ground_pkt = read_u8(&body, &mut pos).unwrap_or(1) != 0;
                 if pos_updated {
                     if let Some((ax, ay, az, left)) = arriving {
-                        if (req_x - ax).abs() < 6.0 && (req_y - ay).abs() < 6.0 && (req_z - az).abs() < 6.0 || left == 0 {
+                        let (ox, oy, oz) = departed;
+                        let stale = (req_x - ox).abs() < 6.0 && (req_y - oy).abs() < 6.0 && (req_z - oz).abs() < 6.0;
+                        if (req_x - ax).abs() < 6.0 && (req_y - ay).abs() < 6.0 && (req_z - az).abs() < 6.0 || !stale {
                             arriving = None;
                         } else {
-                            arriving = Some((ax, ay, az, left - 1));
+                            // La position d'avant le voyage n'est jamais acceptee :
+                            // comme vanilla, on renvoie la destination.
                             pos_updated = false;
+                            if left == 0 {
+                                let mut again = Vec::new();
+                                again.extend_from_slice(&ax.to_be_bytes());
+                                again.extend_from_slice(&ay.to_be_bytes());
+                                again.extend_from_slice(&az.to_be_bytes());
+                                again.extend_from_slice(&pyaw.to_be_bytes());
+                                again.extend_from_slice(&ppitch.to_be_bytes());
+                                again.push(0);
+                                let _ = send_packet(&tx, true, 0x08, &again);
+                                arriving = Some((ax, ay, az, 20));
+                            } else {
+                                arriving = Some((ax, ay, az, left - 1));
+                            }
                         }
                     }
                 }
@@ -26019,6 +26054,7 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                             if portal_charge >= need {
                                 portal_charge = 0;
                                 let (target, nx, ny, nz) = v20_portal_travel(&world, pdim, px, py, pz, src_meta);
+                                departed = (px, py, pz);
                                 pdim = target; px = nx; py = ny; pz = nz;
                                 pcx = chunk_coord(px); pcz = chunk_coord(pz);
                                 portal_cool = V20_PORTAL_COOL;
@@ -31306,19 +31342,16 @@ fn v19_spawn_falling_at(world: &World, dim: i32, state: u16,
 // l'entite ; broadcasts hors verrou. Retourne true si chute demarree.
 fn v19_try_start_falling(world: &World, dim: i32, x: i32, y: i32,
                          z: i32) -> bool {
+    // Le terrain tel qu'il est envoye (lacs, geodes, arbres compris) : avec le
+    // seul generateur, un sable pose sur des feuilles retombait sans fin.
+    let _ = base_chunk(world, dim, x.div_euclid(16), z.div_euclid(16));
     let started: Option<(i32, u16)> = {
         let mut g = world.lock();
-        let state = match edits_ref(&g, dim).get(&(x, y, z)) {
-            Some(v) => *v,
-            None => generated_block_dim(dim, x, y, z),
-        };
+        let state = known_block(&g, dim, x, y, z).unwrap_or(0);
         if !v19_falls_id(state >> 4) || y <= 0 {
             None
         } else {
-            let below = match edits_ref(&g, dim).get(&(x, y - 1, z)) {
-                Some(v) => *v,
-                None => generated_block_dim(dim, x, y - 1, z),
-            };
+            let below = known_block(&g, dim, x, y - 1, z).unwrap_or(0);
             if !v19_can_fall_through(below) {
                 None
             } else {

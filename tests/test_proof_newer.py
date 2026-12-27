@@ -9,7 +9,7 @@ import time
 from pathlib import Path
 
 import prooflib
-from test_proof_modern import Modern, show, varint
+from test_proof_modern import Modern, container, read_varint, show, varint
 from test_proof_craft import craft_here
 prooflib.PROOFS.clear()  # that module's proofs are run by its own suite
 from prooflib import *
@@ -441,6 +441,98 @@ def every_block():
         check(not bad, f"{len(bad)} of {len(wanted)} wrong: {bad[:6]}")
         m.close()
     return f"{len(table)} blocks placed, each with its own 1.21.1 state"
+
+
+# 1.21.1 block states made by the terrain (vanilla numbers)
+TERRAIN = {"deepslate": (24904, 24906), "copper_ore": (22942, 22942), "deepslate_copper_ore": (22943, 22943), "cherry_log": (145, 147), "cherry_leaves": (377, 404), "ancient_debris": (19448, 19448), "crimson_nylium": (18608, 18608), "warped_nylium": (18591, 18591), "blackstone": (19460, 19460)}
+
+
+class Anywhere(Modern):
+    """A 1.21.1 client that also reads the Nether's chunks (16 sections from 0)."""
+
+    def _chunk(self, body):
+        cx, cz = struct.unpack_from(">ii", body, 0)
+        at = 8
+        at += 4 + struct.unpack_from(">H", body, at + 2)[0]
+        at += 4 + 8 * struct.unpack_from(">i", body, at)[0] + 1
+        size, at = read_varint(body, at)
+        end, sections = at + size, []
+        while at < end:
+            states, at = container(body, at + 2, 4096, 9)
+            _, at = container(body, at, 64, 4)
+            sections.append(states)
+        base = -4 if len(sections) == 24 else 0
+        for n, states in enumerate(sections):
+            for i, state in enumerate(states):
+                if state:
+                    self.blocks[cx * 16 + (i & 15), (base + n) * 16 + (i >> 8), cz * 16 + (i >> 4 & 15)] = state
+
+
+def found(m, *names, low=0, high=128):
+    """How many blocks of each of these a 1.21.1 client has received."""
+    with m.lock:
+        seen = [(at[1], state) for at, state in m.blocks.items()]
+    return [sum(1 for y, s in seen if low <= y < high and TERRAIN[n][0] <= s <= TERRAIN[n][1]) for n in names]
+
+
+@proof("terrain 1.21 : deepslate, cuivre, cerisiers et netherite dans les mondes neufs seulement")
+def terrain():
+    with Arena(size=4) as w:
+        a = w.a
+        a.tp(56.5, Y, 56.5)
+        m = bob(w, (56, 56))
+        m.wait(lambda: all(found(m, "cherry_log")), 8)
+        deep, copper, deep_copper, logs, leaves = found(m, "deepslate", "copper_ore", "deepslate_copper_ore",
+                                                        "cherry_log", "cherry_leaves")
+        check(deep > 1000 and copper > 20 and logs > 10 and leaves > 100,
+              f"deepslate {deep}, copper {copper}+{deep_copper}, cherry {logs} logs {leaves} leaves")
+        # sand put on a cherry tree stays there: falling must see the same
+        # terrain as everyone else (it used to fall forever, one tick in two)
+        with m.lock:
+            low, high = TERRAIN["cherry_leaves"]
+            top = next(at for at, state in m.blocks.items()
+                       if low <= state <= high and at[1] < 90 and (at[0], at[1] + 1, at[2]) not in m.blocks)
+        a.tp(top[0] + 0.5, Y, top[2] + 0.5, 1.0)
+        fallen = lambda: sum(1 for e in list(a.ents.values()) if e.get("type") == "object" and e.get("kind") == 70)
+        before = fallen()
+        a.setblock(top[0], top[1] + 1, top[2], 12)
+        time.sleep(2.0)
+        check(fallen() == before and a.block(top[0], top[1] + 1, top[2])[0] == 12,
+              f"sand on leaves at {top}: {fallen() - before} falls, now {a.block(top[0], top[1] + 1, top[2])}")
+        a.tp(56.5, Y, 56.5)
+        a.cmd("/nether", 2.0)
+        m.close()
+        m = Anywhere(w.srv.port, "Bob")
+        check(m.wait(lambda: m.pos and m.blocks, 10), "the 1.21.1 player never came back")
+        m.command("gamemode 1")
+        m.command("nether")
+        check(m.wait(lambda: found(m, "ancient_debris")[0] > 0, 12),
+              f"no ancient debris: {found(m, 'ancient_debris', 'crimson_nylium', 'warped_nylium', 'blackstone')}")
+        debris, crimson, warped, black = found(m, "ancient_debris", "crimson_nylium", "warped_nylium", "blackstone")
+        m.close()
+        # a world saved before this keeps its old terrain
+        a.cmd("/overworld", 1.0)
+        a.cmd("/save-all", 1.0)
+        state = Path(w.srv.tmpdir) / "rattlestone-state.txt"
+        for p in w.players:
+            p.close()
+        w.players = []
+        w.srv.stop_keep()
+        text = state.read_text()
+        check("GEN 121\n" in text, "a new world does not note its generator")
+        state.write_text(text.replace("GEN 121\n", ""))
+        for extra in (".bak", ".tmp"):
+            Path(str(state) + extra).unlink(missing_ok=True)
+        w.srv.start()
+        w.a = a = w.player("Anna")
+        a.tp(56.5, Y, 56.5)
+        m = bob(w, (56, 56))
+        time.sleep(1.0)
+        old = found(m, "deepslate", "cherry_log")
+        check(old == [0, 0], f"the old world got {old} deepslate and cherry logs")
+        m.close()
+    return (f"{deep} deepslate, {copper + deep_copper} copper ore, a cherry grove near spawn, "
+            f"{debris} ancient debris; an old world stays as it was")
 
 
 if __name__ == "__main__":

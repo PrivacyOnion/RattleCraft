@@ -258,7 +258,7 @@ class Player(base.MCClient):
     def tp(self, x, y, z, wait=0.35):
         n = len(self.pos_corrections)
         self.chat(f"/tp {self.name} {x} {y} {z}")
-        self.wait_until(lambda c: len(c.pos_corrections) > n, 3)
+        self.wait_until(lambda c: len(c.pos_corrections) > n, 15)    # returns as soon as it answers
         time.sleep(wait)
 
     def setblock(self, x, y, z, bid, meta=0):
@@ -367,7 +367,7 @@ class Player(base.MCClient):
 
     def open(self, pos, kind):
         self.win = None; self.use_on(pos)
-        self.wait_until(lambda c: c.win is not None, 2.0)
+        self.wait_until(lambda c: c.win is not None, 8.0)    # returns as soon as it opens
         check(self.win is not None and kind in self.win[1], f"window {self.win and self.win[1]} instead of {kind}")
         time.sleep(0.1)
         return self.win

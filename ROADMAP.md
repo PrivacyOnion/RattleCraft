@@ -186,7 +186,8 @@ potions work. The block and item numbers come from
 
 Newer content is added version by version. The blocks of 1.9 to 1.12 are in (`src/legacy.rt` gives 1.8.9
 players a look-alike), and so is 1.9 combat with the off hand, for modern players. Elytra, shulker boxes, observers, every block and item of 1.13 to 1.21 too (netherite included).
-Next: what the new function blocks and items do, then mobs, world generation and the world height.
+New worlds get deepslate, copper, geodes, cherry groves, ancient debris and the two Nether forests.
+Next: what the new function blocks and items do, then mobs, more of the 1.18+ terrain and the world height.
 
 Still to do: a test with the official client, more entity details, and the worlds from -64 to 319 that the
 modern game expects.

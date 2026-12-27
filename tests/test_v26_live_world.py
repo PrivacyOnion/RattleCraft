@@ -144,7 +144,7 @@ class IsolatedServer:
         self.log_f = None
         self.proc = None
 
-    def start(self):
+    def start(self, tries=4):
         bin_path = require_server_bin()
         self.log_f = open(self.log_path, "wb")
         cmd = [bin_path]
@@ -159,7 +159,14 @@ class IsolatedServer:
         deadline = time.monotonic() + 12.0
         while time.monotonic() < deadline:
             if self.proc.poll() is not None:
-                raise RuntimeError(f"Server exited early rc={self.proc.returncode}")
+                self.log_f.close()
+                with open(self.log_path, errors="replace") as f:
+                    said = f.read()
+                # Another test took the port between free_port() and the bind.
+                if tries > 1 and f"bind {self.port} impossible" in said:
+                    self.move_to(free_port())
+                    return self.start(tries - 1)
+                raise RuntimeError(f"Server exited early rc={self.proc.returncode}: {said[-300:]}")
             try:
                 s = socket.create_connection((HOST, self.port), timeout=0.3)
                 s.close()
@@ -167,6 +174,15 @@ class IsolatedServer:
             except OSError:
                 time.sleep(0.1)
         raise RuntimeError(f"Server failed to bind port {self.port}")
+
+    def move_to(self, port):
+        """Point server.properties at another port."""
+        path = os.path.join(self.tmpdir, "server.properties")
+        with open(path) as f:
+            text = f.read().replace(f"server-port={self.port}\n", f"server-port={port}\n")
+        with open(path, "w") as f:
+            f.write(text)
+        self.port = port
 
     def stop(self):
         if self.proc is not None and self.proc.poll() is None:

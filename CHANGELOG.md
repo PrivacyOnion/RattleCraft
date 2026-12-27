@@ -5,6 +5,12 @@ called AURA-Rattle, are in [docs/history](docs/history/CHANGELOG-aura-v2-v26.md)
 
 ## Unreleased (v27)
 
+### Fixed
+
+- **Positions sent before a portal or a teleport are no longer taken.** On a lagging server they could move
+  the player back to where they came from, in the new world after a portal, until the client answered.
+  As in vanilla, the server now ignores them, and sends the destination again if the answer does not come.
+
 ### Changed
 
 - **The project is RattleCraft everywhere.** The binary is `target/release/rattlecraft`
@@ -49,6 +55,11 @@ called AURA-Rattle, are in [docs/history](docs/history/CHANGELOG-aura-v2-v26.md)
   in all. Buttons and plates power redstone, signs take text, beds are slept in, barrels store, smokers and
   blast furnaces cook twice as fast, candles stack. Not yet: what the other new function blocks do when
   clicked (stonecutter, grindstone, loom, campfire cooking, composter...), and waterlogging.
+- **New worlds have 1.21 terrain**: deepslate below y=13 (mixed with stone up to 18) with its ores and
+  tuff, copper veins, rare amethyst geodes, cherry groves (one near spawn), and in the Nether ancient
+  debris with crimson forests, warped forests and blackstone flats. Netherite is now obtainable in
+  survival. A world saved before this keeps its terrain unchanged. This is our own placement, not
+  vanilla's: the height stays 0 to 255, and the other 1.13+ biomes and structures are not there.
 - **The smithing table** turns diamond gear into netherite, keeping wear and enchantments. A 1.8.9
   player, whose client has no such screen, gets a hopper-shaped one. Armour trims are not there.
 - **The project is now Rattlestone** (other projects already use RattleCraft). The binary is
