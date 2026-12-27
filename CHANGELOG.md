@@ -28,7 +28,9 @@ called AURA-Rattle, are in [docs/history](docs/history/CHANGELOG-aura-v2-v26.md)
   players too. 1.8.9 players keep 1.8 combat.
 - **The off hand** for 1.21.1 players: the F key, the slot in the inventory, shields, totems, arrows and
   placing blocks from it. Saved with the player. 1.8.9 players do not see it. Not yet: eating from the off
-  hand, shift-clicking a shield into it, and elytra flight.
+  hand and shift-clicking a shield into it.
+- **Elytra** for 1.21.1 players: gliding, gentle landings, wear, hitting a wall, and firework rockets for a
+  boost. Every rocket lasts as long as a one-gunpowder rocket. Right-clicking armour now puts it on.
 - **Minecraft 1.21.1 clients can join** (protocol 767), next to 1.8.9 ones: world, blocks, chat, entities,
   chests, furnaces and inventory. A first version, tested with a protocol client and mineflayer, not yet with
   the official game. Signs, chests and beds are drawn, and scoreboards, titles, boss bars, particles,

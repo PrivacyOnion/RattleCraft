@@ -15,6 +15,7 @@ Y = 101
 SWORD_19, SHIELD_19, TOTEM_19 = 838, 1162, 1163
 DIAMOND_ARMOR_19 = (868, 869, 870, 871)
 TORCH_19 = 291
+ELYTRA_19, ROCKET_19 = 773, 1112
 ATTACK, SWING, USE, LOOK = 0x16, 0x36, 0x39, 0x1C
 
 
@@ -261,6 +262,114 @@ def off_hand_items():
               f"after coming back: off hand {again.slots.get(45)}")
         again.close()
     return "a torch placed from the off hand, the slot filled and emptied by clicks, kept on return"
+
+
+def flags(m, eid):
+    """The last entity flags the client was told for this entity."""
+    last = None
+    for body in m.got(0x58):
+        who, at = read_varint(body, 0)
+        if who == eid and body[at] == 0:
+            last = body[at + 2]
+    return last
+
+
+def wings(m):
+    """Is this client told that it glides?"""
+    return (flags(m, m.eid) or 0) & 0x80 != 0
+
+
+def glide_command(m):
+    m.send(0x25, varint(m.eid) + varint(8) + varint(0))
+
+
+def fly(m, dy, dx=0.0, steps=20):
+    x, y, z = m.air
+    for _ in range(steps):
+        x, y = x + dx, y + dy
+        m.send(0x1A, struct.pack(">ddd?", x, y, z, False))
+        time.sleep(0.05)
+    m.air = (x, y, z)
+
+
+def take_off(w, m, height=40):
+    m.pos = None                         # no more "standing still on the ground"
+    w.a.cmd(f"/tp Bob 3 {Y + height} 12", 0.6)
+    m.pos = None
+    m.air = (3.0, float(Y + height), 12.0)
+    fly(m, -0.2, steps=5)
+    glide_command(m)
+    check(m.wait(lambda: wings(m)), f"not gliding: flags {flags(m, m.eid)}")
+
+
+@proof("élytre : planer, se poser sans mal, s'user, et la fusée")
+def elytra():
+    w, m = arena()
+    with m_closed(w, m):
+        a = w.a
+        give_modern(m, 36, ELYTRA_19)
+        m.send(0x2F, struct.pack(">h", 0))
+        time.sleep(0.2)
+        m.use()                          # a right click puts it on
+        check(m.wait(lambda: m.slots.get(6) == (ELYTRA_19, 1)), f"chest: {m.slots.get(6)}")
+        give_modern(m, 36, ROCKET_19, 3)
+        survive(w, m)
+        heal(w, m)
+        glide_command(m)                 # on the ground: refused
+        time.sleep(0.6)
+        check(not wings(m), "gliding from the ground")
+        take_off(w, m)
+        sets = len(m.got(0x13))
+        fly(m, 0.0, steps=100)           # five seconds without falling: not a cheat
+        check(not m.closed and wings(m), f"kicked or dropped: {m.kicked}")
+        check(len(m.got(0x13)) > sets, "the wings did not wear")
+        before, removed = set(m.ents), len(m.got(0x42))
+        m.use()                          # a rocket
+        check(m.wait(lambda: m.slots.get(36) == (ROCKET_19, 2)), f"rockets: {m.slots.get(36)}")
+        check(m.wait(lambda: set(m.ents) - before, 3), "no rocket entity")
+        fly(m, 0.0, steps=50)            # it burns out after a second or two
+        check(len(m.got(0x42)) > removed, "the rocket was never removed")
+        fly(m, -0.3, dx=0.0, steps=130)  # down to the ground, gently
+        m.send(0x1A, struct.pack(">ddd?", m.air[0], float(Y), m.air[2], True))
+        m.pos = (m.air[0], float(Y), m.air[2])
+        check(m.wait(lambda: not wings(m), 3), "still gliding on the ground")
+        time.sleep(0.5)
+        check(m.health == 20.0, f"a gentle landing took {20 - m.health}")
+        # the same height without wings hurts
+        m.command("gamemode 1")
+        time.sleep(0.3)
+        m.creative(6, ELYTRA_19, 0)
+        time.sleep(0.2)
+        m.pos = None
+        a.cmd(f"/tp Bob 3 {Y + 12} 12", 0.6)
+        m.pos = None
+        a.cmd("/gamemode 0 Bob", 0.3)
+        m.air = (3.0, float(Y + 12), 12.0)
+        glide_command(m)
+        fly(m, -0.4, steps=30)
+        m.send(0x1A, struct.pack(">ddd?", 3.0, float(Y), 12.0, True))
+        m.pos = (3.0, float(Y), 12.0)
+        check(m.wait(lambda: m.health is not None and m.health < 20, 3), "a fall without wings did nothing")
+    return "put on by a click, glides 5 s, wears, boosts with a rocket, lands unhurt"
+
+
+@proof("élytre : foncer dans un mur fait mal")
+def elytra_wall():
+    w, m = arena()
+    with m_closed(w, m):
+        a = w.a
+        give_modern(m, 6, ELYTRA_19)
+        for y in range(Y + 25, Y + 45):
+            a.setblock(14, y, 12, 1)
+        survive(w, m)
+        heal(w, m)
+        take_off(w, m, 36)
+        m.air = (3.6, m.air[1], m.air[2])
+        fly(m, -0.05, dx=1.0, steps=10)  # one block a step, up to the wall at x = 14
+        fly(m, -0.05, dx=0.0, steps=3)   # and stopped dead
+        check(m.wait(lambda: m.health < 20, 3), f"no harm from the wall: {m.health}")
+        check(12.0 <= m.health <= 15.0, f"the wall took {20 - m.health}")
+    return "stopping dead against a wall at one block a tick hurts"
 
 
 class m_closed:

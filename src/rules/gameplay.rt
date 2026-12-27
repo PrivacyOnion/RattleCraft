@@ -256,6 +256,7 @@ pub fn item_max_durability_1to1(id: i16) -> i32 {
     match id {
         268 | 269 | 270 | 271 | 290 => 59,   // wood tools
         298 => 55, 299 => 80, 300 => 75, 301 => 65, // leather armor
+        443 => 432, // elytra
         302 => 165, 303 => 240, 304 => 225, 305 => 195, // chain armor
         272 | 273 | 274 | 275 | 291 => 131,  // stone tools
         256 | 257 | 258 | 267 | 292 => 250,  // iron tools

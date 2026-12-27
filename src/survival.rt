@@ -254,6 +254,7 @@ pub fn broadcast_state(world: &World) {
             if pl.sneaking { flags |= 2; }
             if pl.sprinting { flags |= 8; }
             if pl.blocking || pl.using_item { flags |= 0x10; }
+            if pl.gliding { flags |= 0x80; }
             if v19_effect_get(&pl.effects, 14) >= 0 || pl.gamemode == 3 { flags |= 0x20; }
             if flags as i32 != pl.sent_flags {
                 pl.sent_flags = flags as i32;
@@ -914,6 +915,14 @@ pub fn orb_tick(world: &World) {
 // Ce que le monde depose pour le joueur ; son fil l'applique a l'inventaire.
 #[derive(Drop)]
 pub struct Inbox { pub wear: i32, pub xp: i32, pub warped: Option<(f64, f64, f64)>, pub totem: bool, pub shield: u8, pub gamemode: Option<i32> }
+// Le client dit avoir deploye ses elytres et le serveur refuse : lui redire ses drapeaux.
+pub fn resend_flags(world: &World, eid: i32) {
+    let mut g = world.lock();
+    for pl in g.players.iter_mut() {
+        if pl.eid == eid { pl.sent_flags = -1; }
+    }
+}
+
 pub fn take_inbox(world: &World, eid: i32) -> Inbox {
     let mut g = world.lock();
     for pl in g.players.iter_mut() {

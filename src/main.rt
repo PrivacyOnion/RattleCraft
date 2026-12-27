@@ -1719,6 +1719,7 @@ struct PlayerInfo {
     sent_food: i32,
     sent_starving: bool,
     sent_flags: i32,
+    gliding: bool,
     // Client 1.21.1 : il a le combat 1.9.
     modern: bool,
     // Bouclier leve depuis ce tick (0 = baisse), et desarme jusqu'a.
@@ -5149,6 +5150,24 @@ fn harden(world: &World, dim: i32, x: i32, y: i32, z: i32, state: u16) {
             if there >> 4 == 252 { set_block_dim(world, dim, x + dx, y + dy, z + dz, (251 << 4) | (there & 15)); }
         }
     }
+}
+
+// Allume une fusee accrochee a un joueur en vol : (entite, tick ou elle s'eteint).
+fn light_rocket(world: &World, rider: i32, dim: i32, at: (f64, f64, f64)) -> (i32, u64) {
+    let (eid, now, watchers) = {
+        let mut g = world.lock();
+        let eid = g.next_eid;
+        g.next_eid = g.next_eid.wrapping_add(1);
+        let watchers: Vec<Arc<net::Link>> = g.players.iter().filter(|p| p.modern && p.dim == dim).map(|p| Arc::clone(&p.tx)).collect();
+        (eid, g.tick, watchers)
+    };
+    let mut p = Vec::new();
+    write_string(&mut p, "RC|Rocket");
+    p.extend_from_slice(&eid.to_be_bytes());
+    p.extend_from_slice(&rider.to_be_bytes());
+    for v in [at.0, at.1, at.2] { p.extend_from_slice(&v.to_be_bytes()); }
+    for tx in watchers.iter() { let _ = send_packet(tx, true, 0x3F, &p); }
+    (eid, now + 20 + hash2i(eid, now as i32, 0x401) as u64 % 12)
 }
 
 fn swap_hands(inventory: &mut Vec<(i16, u8, i16, i32)>, nbts: &mut Vec<Vec<u8>>, slot: usize,
@@ -23892,7 +23911,7 @@ fn v23_solid(id: u16) -> bool {
 // ---------- v23 Click Window helpers ----------
 fn v23_armor_slot(item: i16) -> i32 {
     if ench_is_helmet(item) { 5 }
-    else if ench_is_chest(item) { 6 }
+    else if ench_is_chest(item) || item == 443 { 6 }
     else if ench_is_legs(item) { 7 }
     else if ench_is_boots(item) { 8 }
     else { -1 }
@@ -24303,7 +24322,7 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
             skin_parts: 0x7F,
             last_hurt: 0.0, hurt_shown: false, using_item: false,
             armor_wear: 0, xp_gain: 0, warped: None,
-            sent_health: -1.0, sent_food: -1, sent_starving: false, sent_flags: 0,
+            sent_health: -1.0, sent_food: -1, sent_starving: false, sent_flags: 0, gliding: false,
             modern: modern_client, shield_since: 0, shield_off_until: 0, hit_from: None,
             totem_used: false, shield_note: 0, new_gamemode: None,
             off: join_state.off, off_nbt: join_state.off_nbt.clone(),
@@ -24488,6 +24507,11 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
     let mut off_nbt: Vec<u8> = join_state.off_nbt.clone();
     // Pose depuis la main secondaire : les mains sont echangees le temps du paquet.
     let mut hands_swapped = false;
+    // Elytres : en vol, derniere usure, vitesse au sol du pas precedent, fusees allumees.
+    let mut gliding = false;
+    let mut glide_wear: u64 = 0;
+    let mut glide_speed: f64 = 0.0;
+    let mut rockets: Vec<(i32, u64)> = Vec::new();
     if modern_client { send_offhand(&world, &tx, eid, join_dim, off, &off_nbt); }
     let mut held: usize = join_state.held.clamp(0, 8) as usize;
     let mut keepalive_id: u32 = 0;
@@ -24649,6 +24673,26 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
             if hp_now > 0.0 { dead_handled = false; }
             let inbox = survival::take_inbox(&world, eid);
             if let Some(mode) = inbox.gamemode { gamemode = mode; fall_dist = 0.0; }
+            if gliding || !rockets.is_empty() {
+                let now = world.lock().tick;
+                let wings = inventory.get(6).map(|s| s.0 == 443 && (s.2 as i32) < 431).unwrap_or(false);
+                let health = { let g = world.lock(); g.players.iter().find(|p| p.eid == eid).map(|p| p.health).unwrap_or(0.0) };
+                if gliding && (!wings || gamemode == 3 || health <= 0.0) { gliding = false; }
+                // Une elytre s'use d'un point par seconde de vol, sans jamais casser.
+                if gliding && gamemode != 1 && now >= glide_wear + 20 {
+                    glide_wear = now;
+                    let nbt = inv_nbt.get(6).cloned().unwrap_or_default();
+                    if let Some(slot) = inventory.get_mut(6) {
+                        ench_wear(slot, &nbt, 1, false, now ^ (eid as u64) << 20);
+                    }
+                    let _ = send_packet(&tx, true, 0x30, &window_items_payload_nbt(&inventory, &inv_nbt));
+                }
+                let gone: Vec<i32> = rockets.iter().filter(|r| now >= r.1).map(|r| r.0).collect();
+                if !gone.is_empty() {
+                    rockets.retain(|r| now < r.1);
+                    for id in gone.iter() { broadcast_dim(&world, pdim, -1, 0x13, &destroy_payload(*id)); }
+                }
+            }
             if hands_swapped {
                 hands_swapped = false;
                 swap_hands(&mut inventory, &mut inv_nbt, 36 + held, &mut off, &mut off_nbt);
@@ -25755,7 +25799,7 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                             ((req_y - 0.55).floor() as i32..=(req_y + 1.8).floor() as i32)
                                 .any(|y| block_at_dim(&world, pdim, x, y, z) >> 4 != 0))));
                     let verdict = bridge::entities::movement_anticheat_step(
-                        &mut ac_state, req_x, req_y, req_z, on_ground_pkt, held_up, false, gamemode,
+                        &mut ac_state, req_x, req_y, req_z, on_ground_pkt, held_up, gliding, gamemode,
                     );
                     if verdict.kick {
                         let _ = send_packet(&tx, true, 0x40, &chat_payload(&verdict.reason));
@@ -25829,11 +25873,35 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                         }
                     }
                     // v26: Degats de chute 1:1 (rules::world::fall_damage_1to1)
+                    let landing_id = block_at_dim(&world, pdim, block_coord(px), block_coord(py - 0.1), block_coord(pz)) >> 4;
+                    let feet_id = block_at_dim(&world, pdim, block_coord(px), block_coord(py), block_coord(pz)) >> 4;
                     if py < last_y {
                         fall_dist += last_y - py;
                     }
-                    let landing_id = block_at_dim(&world, pdim, block_coord(px), block_coord(py - 0.1), block_coord(pz)) >> 4;
-                    let feet_id = block_at_dim(&world, pdim, block_coord(px), block_coord(py), block_coord(pz)) >> 4;
+                    if gliding {
+                        // Descendre doucement ne compte pas comme une chute.
+                        if last_y - py < 0.5 { fall_dist = fall_dist.min(1.0); }
+                        let (dx, dz) = (px - ox_mv, pz - oz_mv);
+                        let speed = (dx * dx + dz * dz).sqrt();
+                        // Arret brutal : le choc fait mal selon la vitesse perdue.
+                        let lost = glide_speed - speed;
+                        if lost * 10.0 > 3.0 && survival::mortal(gamemode) {
+                            let touching = (block_coord(px - 0.45)..=block_coord(px + 0.45)).any(|x|
+                                (block_coord(pz - 0.45)..=block_coord(pz + 0.45)).any(|z|
+                                    is_solid_id(block_at_dim(&world, pdim, x, block_coord(py + 0.5), z) >> 4)));
+                            if touching {
+                                let mut g = world.lock();
+                                let tick = g.tick;
+                                for pl in g.players.iter_mut() {
+                                    if pl.eid == eid {
+                                        let _ = survival::player_hurt(pl, (lost * 10.0 - 3.0) as f32, survival::HURT_FALL, true, tick);
+                                    }
+                                }
+                            }
+                        }
+                        glide_speed = speed;
+                        if on_ground_pkt || feet_id == 8 || feet_id == 9 { gliding = false; }
+                    }
                     if feet_id == 8 || feet_id == 9 || feet_id == 30 || feet_id == 65 || feet_id == 106 {
                         fall_dist = 0.0;
                     } else if on_ground_pkt && fall_dist > 0.0 {
@@ -26217,6 +26285,23 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                                 let _ = send_packet(&tx, true, 0x30, &window_items_payload_nbt(&inventory, &inv_nbt));
                             }
                         }
+                    } else if face == 255 && item == 401 && gliding {
+                        rockets.push(light_rocket(&world, eid, pdim, (px, py, pz)));
+                        if gamemode != 1 {
+                            if let Some(slot) = inventory.get_mut(36 + held) {
+                                slot.1 = slot.1.saturating_sub(1);
+                                if slot.1 == 0 { *slot = (-1, 0, 0, 0); }
+                            }
+                            let _ = send_packet(&tx, true, 0x30, &window_items_payload_nbt(&inventory, &inv_nbt));
+                        }
+                    } else if face == 255 && v23_armor_slot(item) > 0 {
+                        // Clic droit en l'air : enfiler. La 1.21 echange avec la piece portee.
+                        let worn = v23_armor_slot(item) as usize;
+                        if modern_client || inventory.get(worn).map(|s| s.0 <= 0).unwrap_or(false) {
+                            inventory.swap(36 + held, worn);
+                            inv_nbt.swap(36 + held, worn);
+                        }
+                        let _ = send_packet(&tx, true, 0x30, &window_items_payload_nbt(&inventory, &inv_nbt));
                     } else if face == 255 {
                         let held_meta_pre = held_slot.2;
                         if item == 395 {
@@ -28584,7 +28669,25 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                         let _ = send_packet(&tx, true, 0x30, &window_items_payload_nbt(&inventory, &inv_nbt));
                         send_offhand(&world, &tx, eid, pdim, off, &off_nbt);
                         let _ = send_packet(&tx, true, 0x2F, &set_slot_payload_nbt(255, -1, cursor, &cursor_nbt));
+                    } else if modern_client && channel == "RC|Glide" {
+                        let wings = inventory.get(6).map(|s| s.0 == 443 && (s.2 as i32) < 431).unwrap_or(false);
+                        let feet = block_at_dim(&world, pdim, block_coord(px), block_coord(py), block_coord(pz)) >> 4;
+                        if wings && !on_ground && !matches!(feet, 8 | 9) && gamemode != 3 && !gliding {
+                            gliding = true;
+                            glide_speed = 0.0;
+                            glide_wear = world.lock().tick;
+                        } else if !gliding {
+                            survival::resend_flags(&world, eid);
+                        }
                     } else if modern_client && channel == "RC|Use2" {
+                        if off.0 == 401 && gliding {
+                            rockets.push(light_rocket(&world, eid, pdim, (px, py, pz)));
+                            if gamemode != 1 {
+                                off.1 = off.1.saturating_sub(1);
+                                if off.1 == 0 { off = (-1, 0, 0, 0); }
+                                send_offhand(&world, &tx, eid, pdim, off, &off_nbt);
+                            }
+                        }
                         if off.0 == 442 {
                             let now = { let g = world.lock(); g.tick };
                             using = Some((442, off.2, OFF_HAND, now));
@@ -28686,6 +28789,7 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                     pl.inventory = inventory.clone();
                     pl.inv_nbt = inv_nbt.clone();
                     pl.off = off;
+                    pl.gliding = gliding;
                     pl.off_nbt = off_nbt.clone();
                     pl.cursor = cursor;
                     pl.cursor_nbt = cursor_nbt.clone();
@@ -28712,6 +28816,7 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
             g.dirty = true; g.dirty_seq = g.dirty_seq.wrapping_add(1);
         }
     }
+    for r in rockets.iter() { broadcast_dim(&world, pdim, eid, 0x13, &destroy_payload(r.0)); }
     cleanup(&world, eid, &uuid, &queue, &name);
 }
 
