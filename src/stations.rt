@@ -1,0 +1,472 @@
+// Les blocs a fonction de 1.14 a 1.21 : composteur, feu de camp, cloche,
+// buissons a baies, ancre de reapparition, outils sur le bois et le cuivre,
+// meule et tailleur de pierre.
+use super::*;
+use std::sync::OnceLock;
+
+pub type Slot = (i16, u8, i16, i32);
+const EMPTY: Slot = (-1, 0, 0, 0);
+
+/// Fenetres : meule, tailleur de pierre (1.21.1), tailleur vu par un client
+/// 1.8.9 qui n'a pas cet ecran (un coffre dont le bas offre les pieces).
+pub const GRINDSTONE: i32 = 16;
+pub const STONECUTTER: i32 = 17;
+pub const STONECHEST: i32 = 18;
+
+#[derive(Clone, Copy)]
+pub enum Use { No, Done, Spawn }
+
+fn block_name(state: u16) -> &'static str { newer::get(state >> 4).map(|b| b.name).unwrap_or("") }
+
+/// Le nom 1.21 d'un objet de 1.13 ou plus, vide pour un objet 1.8.
+fn item_name(item: i16) -> &'static str {
+    match newer::item(item) {
+        Some(i) => i.name,
+        None => newer::item_block(item).and_then(newer::get).map(|b| b.name).unwrap_or(""),
+    }
+}
+
+fn id_of(name: &str) -> u16 { newer::item_id(name).and_then(newer::item_block).unwrap_or(0) }
+
+/// Les blocs dont les objets sont ranges comme dans un coffre.
+pub fn holds_items(id: u16) -> bool {
+    matches!(newer::get(id).map(|b| b.name).unwrap_or(""), "campfire" | "soul_campfire")
+}
+
+fn sound(world: &World, dim: i32, at: (i32, i32, i32), name: &str, pitch: u8) {
+    broadcast_dim(world, dim, -1, 0x29, &sound_payload(name, at.0 as f64 + 0.5, at.1 as f64 + 0.5, at.2 as f64 + 0.5, 0.8, pitch));
+}
+
+fn drop_at(world: &World, dim: i32, at: (i32, i32, i32), item: Slot, up: f64) {
+    spawn_drop_stack(world, item.0, item.2, item.1 as i32, item.3,
+        at.0 as f64 + 0.5, at.1 as f64 + up, at.2 as f64 + 0.5, dim, 10, 0.0, 0.2, 0.0);
+}
+
+fn roll(world: &World, at: (i32, i32, i32), salt: u64) -> u32 {
+    let tick = world.lock().tick;
+    (hash2i(at.0 ^ (at.1 << 8), at.2, tick ^ salt) % 100) as u32
+}
+
+/// Un objet de moins dans la main.
+fn spend(inventory: &mut Vec<Slot>, nbts: &mut Vec<Vec<u8>>, held: usize) {
+    if let Some(s) = inventory.get_mut(36 + held) {
+        s.1 = s.1.saturating_sub(1);
+        if s.1 == 0 {
+            *s = EMPTY;
+            if let Some(n) = nbts.get_mut(36 + held) { *n = Vec::new(); }
+        }
+    }
+}
+
+/// Use de l'outil tenu.
+fn wear(inventory: &mut Vec<Slot>, nbts: &mut Vec<Vec<u8>>, held: usize, seed: u64) {
+    let tag = nbts.get(36 + held).cloned().unwrap_or_default();
+    let broke = match inventory.get_mut(36 + held) { Some(s) => ench_wear(s, &tag, 1, false, seed), None => false };
+    if broke {
+        if let Some(s) = inventory.get_mut(36 + held) { *s = EMPTY; }
+        if let Some(n) = nbts.get_mut(36 + held) { *n = Vec::new(); }
+    }
+}
+
+// ---- Composteur ----
+
+/// Chance (en %) qu'un objet fasse monter le compost ; 0 : refuse.
+fn compost_chance(item: i16, meta: i16) -> u32 {
+    match item {
+        295 | 361 | 362 | 435 | 6 | 18 | 161 => 30,
+        31 => if meta == 2 { 65 } else { 30 },
+        81 | 106 | 338 | 360 => 50,
+        175 => if meta == 2 || meta == 3 { 50 } else { 65 },
+        37 | 38 | 39 | 40 | 86 | 103 | 111 | 260 | 296 | 372 | 391 | 392 | 434 => 65,
+        351 => if meta == 3 { 65 } else { 0 },
+        99 | 100 | 170 | 214 | 297 | 357 | 393 => 85,
+        354 | 400 => 100,
+        _ => match item_name(item) {
+            "dried_kelp" | "kelp" | "seagrass" | "sweet_berries" | "glow_berries" | "moss_carpet" | "small_dripleaf"
+            | "hanging_roots" | "mangrove_roots" | "mangrove_leaves" | "cherry_leaves" | "azalea_leaves" | "pink_petals"
+            | "torchflower_seeds" | "pitcher_pod" | "mangrove_propagule" | "beetroot_seeds" => 30,
+            "dried_kelp_block" | "glow_lichen" | "nether_sprouts" | "twisting_vines" | "weeping_vines"
+            | "flowering_azalea_leaves" => 50,
+            "moss_block" | "sea_pickle" | "spore_blossom" | "crimson_roots" | "warped_roots" | "crimson_fungus"
+            | "warped_fungus" | "azalea" | "shroomlight" | "big_dripleaf" | "torchflower" | "cornflower"
+            | "lily_of_the_valley" | "wither_rose" => 65,
+            "flowering_azalea" | "warped_wart_block" => 85,
+            _ => 0,
+        },
+    }
+}
+
+// ---- Feu de camp ----
+
+/// Ce que devient un aliment cru sur le feu.
+fn cooked(item: i16, meta: i16) -> Option<(i16, i16)> {
+    let r = rules::gameplay::furnace_recipe_1to1(item, meta)?;
+    if machines::is_food(r.out_id) { Some((r.out_id, r.out_meta)) } else { None }
+}
+
+// ---- Bois et cuivre ----
+
+const WOODS: [&str; 6] = ["oak", "spruce", "birch", "jungle", "acacia", "dark_oak"];
+
+/// Le bloc qu'une hache fait d'un tronc : ecorce en moins.
+fn stripped(state: u16) -> Option<u16> {
+    let (id, meta) = (state >> 4, state & 15);
+    if id == 17 || id == 162 {
+        let wood = WOODS.get((if id == 17 { meta & 3 } else { 4 + (meta & 1) }) as usize)?;
+        let bark = meta & 12 == 12;
+        let new = id_of(&format!("stripped_{}_{}", wood, if bark { "wood" } else { "log" }));
+        return if new > 0 { Some(new << 4 | if bark { 0 } else { meta & 12 }) } else { None };
+    }
+    let name = block_name(state);
+    if name.starts_with("stripped_") || !(name.ends_with("_log") || name.ends_with("_wood") || name.ends_with("_stem")
+        || name.ends_with("_hyphae") || name == "bamboo_block") { return None; }
+    let new = id_of(&format!("stripped_{}", name));
+    if new > 0 { Some(new << 4 | meta) } else { None }
+}
+
+/// Le cuivre apres un coup de hache : sans cire, ou d'un cran moins oxyde.
+fn scraped(state: u16) -> Option<u16> {
+    let name = block_name(state);
+    if !name.contains("copper") { return None; }
+    let next: String = if let Some(rest) = name.strip_prefix("waxed_") {
+        rest.to_string()
+    } else if let Some(rest) = name.strip_prefix("oxidized_") {
+        format!("weathered_{}", rest)
+    } else if let Some(rest) = name.strip_prefix("weathered_") {
+        format!("exposed_{}", rest)
+    } else if let Some(rest) = name.strip_prefix("exposed_") {
+        if rest == "copper" { "copper_block".to_string() } else { rest.to_string() }
+    } else { return None };
+    let new = id_of(&next);
+    if new > 0 { Some(new << 4 | (state & 15)) } else { None }
+}
+
+fn waxed(state: u16) -> Option<u16> {
+    let name = block_name(state);
+    if !name.contains("copper") || name.starts_with("waxed_") { return None; }
+    let new = id_of(&format!("waxed_{}", name));
+    if new > 0 { Some(new << 4 | (state & 15)) } else { None }
+}
+
+fn is_axe(item: i16) -> bool { matches!(newer::like_item(item), 258 | 271 | 275 | 279 | 286) }
+fn is_shovel(item: i16) -> bool { matches!(newer::like_item(item), 256 | 269 | 273 | 277 | 284) }
+
+/// Le clic droit sur un de ces blocs. `sneaking` avec un objet en main : le
+/// bloc n'agit pas, l'objet oui, comme vanilla.
+pub fn use_on(world: &World, dim: i32, at: (i32, i32, i32), sneaking: bool, inventory: &mut Vec<Slot>,
+              nbts: &mut Vec<Vec<u8>>, held: usize, creative: bool) -> Use {
+    let state = block_at_dim(world, dim, at.0, at.1, at.2);
+    let (id, meta) = (state >> 4, state & 15);
+    let hand = inventory.get(36 + held).copied().unwrap_or(EMPTY);
+    let (item, data) = if hand.0 > 0 && hand.1 > 0 { (hand.0, hand.2) } else { (-1, 0) };
+    let name = block_name(state);
+    let seed = at.0 as u64 ^ (at.1 as u64) << 20 ^ (at.2 as u64) << 40;
+    // L'objet d'abord : hache, pelle, briquet, rayon de miel.
+    let changed = if is_axe(item) {
+        stripped(state).map(|s| (s, "dig.wood")).or_else(|| scraped(state).map(|s| (s, "dig.stone")))
+    } else if item_name(item) == "honeycomb" {
+        waxed(state).map(|s| (s, "dig.stone"))
+    } else if holds_items(id) && is_shovel(item) && meta & 4 == 0 {
+        Some((state | 4, "random.fizz"))
+    } else if holds_items(id) && item == 259 && meta & 4 != 0 {
+        Some((state & !4, "fire.ignite"))
+    } else { None };
+    if let Some((new, noise)) = changed {
+        set_block_dim(world, dim, at.0, at.1, at.2, new);
+        sound(world, dim, at, noise, 63);
+        if !creative {
+            if item_name(item) == "honeycomb" { spend(inventory, nbts, held); } else { wear(inventory, nbts, held, seed); }
+        }
+        return Use::Done;
+    }
+    if sneaking && item > 0 { return Use::No; }
+    match name {
+        "composter" => {
+            if meta >= 8 {
+                set_block_dim(world, dim, at.0, at.1, at.2, id << 4);
+                drop_at(world, dim, at, (351, 1, 15, 0), 1.0);
+                sound(world, dim, at, "dig.gravel", 63);
+                return Use::Done;
+            }
+            let chance = if item > 0 { compost_chance(item, data) } else { 0 };
+            if chance == 0 || meta >= 7 { return if chance > 0 { Use::Done } else { Use::No }; }
+            // Le premier objet dans un composteur vide prend toujours.
+            if meta == 0 || roll(world, at, item as u64) < chance {
+                set_block_dim(world, dim, at.0, at.1, at.2, id << 4 | (meta + 1));
+                sound(world, dim, at, "dig.grass", 70);
+                if meta + 1 == 7 {
+                    world.lock().furnace_state.insert((at.0, at.1, at.2, dim), (20, 0, 0, 0));
+                }
+            } else {
+                sound(world, dim, at, "dig.grass", 45);
+            }
+            if !creative { spend(inventory, nbts, held); }
+            Use::Done
+        }
+        "campfire" | "soul_campfire" => {
+            if item <= 0 || meta & 4 != 0 || cooked(item, data).is_none() { return Use::No; }
+            let _tiles = containers().lock();
+            let mut g = world.lock();
+            let key = (at.0, at.1, at.2, dim);
+            let slots = g.chests.entry(key).or_insert_with(|| vec![EMPTY; 4]);
+            if slots.len() < 4 { slots.resize(4, EMPTY); }
+            let Some(free) = (0..4usize).find(|i| slots.get(*i).is_some_and(|s| s.0 <= 0)) else { return Use::Done };
+            if let Some(s) = slots.get_mut(free) { *s = (item, 1, data, hand.3); }
+            let mut timers = g.furnace_state.get(&key).copied().unwrap_or((0, 0, 0, 0));
+            match free { 0 => timers.0 = 0, 1 => timers.1 = 0, 2 => timers.2 = 0, _ => timers.3 = 0 }
+            g.furnace_state.insert(key, timers);
+            g.dirty = true; g.dirty_seq = g.dirty_seq.wrapping_add(1);
+            drop(g);
+            if !creative { spend(inventory, nbts, held); }
+            sound(world, dim, at, "random.pop", 90);
+            Use::Done
+        }
+        "bell" => {
+            sound(world, dim, at, "block.bell.use", 63);
+            Use::Done
+        }
+        "sweet_berry_bush" if meta >= 2 => {
+            let n = (if meta >= 3 { 2 } else { 1 }) + (roll(world, at, 7) % 2) as u8;
+            set_block_dim(world, dim, at.0, at.1, at.2, id << 4 | 1);
+            if let Some(berry) = newer::item_id("sweet_berries") { drop_at(world, dim, at, (berry, n, 0, 0), 0.5); }
+            sound(world, dim, at, "dig.grass", 63);
+            Use::Done
+        }
+        "cave_vines" | "cave_vines_plant" if meta & 1 != 0 => {
+            set_block_dim(world, dim, at.0, at.1, at.2, id << 4);
+            if let Some(berry) = newer::item_id("glow_berries") { drop_at(world, dim, at, (berry, 1, 0, 0), 0.2); }
+            sound(world, dim, at, "dig.grass", 63);
+            Use::Done
+        }
+        "respawn_anchor" => {
+            if item == 89 && meta < 4 {
+                set_block_dim(world, dim, at.0, at.1, at.2, id << 4 | (meta + 1));
+                sound(world, dim, at, "random.orb", 63);
+                if !creative { spend(inventory, nbts, held); }
+                Use::Done
+            } else if meta == 0 {
+                Use::No
+            } else if dim == -1 {
+                sound(world, dim, at, "random.levelup", 63);
+                Use::Spawn
+            } else {
+                set_block_dim(world, dim, at.0, at.1, at.2, 0);
+                explode_with_power(world, dim, at.0, at.1, at.2, 5.0, true);
+                Use::Done
+            }
+        }
+        _ => Use::No,
+    }
+}
+
+/// Feux de camp et composteurs : un pas par tick.
+pub fn tick(world: &World) {
+    let keys: Vec<(i32, i32, i32, i32)> = {
+        let g = world.lock();
+        g.furnace_state.keys().filter(|k| !g.furnaces.contains_key(k)).copied().collect()
+    };
+    for key in keys.iter() {
+        let at = (key.0, key.1, key.2);
+        let dim = key.3;
+        let state = block_at_dim(world, dim, at.0, at.1, at.2);
+        let (id, meta) = (state >> 4, state & 15);
+        let name = block_name(state);
+        if name == "composter" {
+            if meta != 7 { world.lock().furnace_state.remove(key); continue; }
+            let ready = {
+                let mut g = world.lock();
+                match g.furnace_state.get_mut(key) { Some(v) => { v.0 -= 1; v.0 <= 0 } None => false }
+            };
+            if ready {
+                world.lock().furnace_state.remove(key);
+                set_block_dim(world, dim, at.0, at.1, at.2, id << 4 | 8);
+                sound(world, dim, at, "random.orb", 90);
+            }
+            continue;
+        }
+        if !holds_items(id) || meta & 4 != 0 { continue; }
+        let mut done: Vec<Slot> = Vec::new();
+        {
+            let _tiles = containers().lock();
+            let mut g = world.lock();
+            let mut slots = g.chests.get(key).cloned().unwrap_or_default();
+            let timers = g.furnace_state.get(key).copied().unwrap_or((0, 0, 0, 0));
+            let mut t = [timers.0, timers.1, timers.2, timers.3];
+            for i in 0..4usize {
+                let s = slots.get(i).copied().unwrap_or(EMPTY);
+                if s.0 <= 0 { continue; }
+                t[i] += 1;
+                // 600 ticks : 30 secondes, comme vanilla.
+                if t[i] < 600 { continue; }
+                t[i] = 0;
+                if let Some((out, m)) = cooked(s.0, s.2) { done.push((out, 1, m, 0)); }
+                if let Some(d) = slots.get_mut(i) { *d = EMPTY; }
+            }
+            if slots.iter().any(|s| s.0 > 0) || !done.is_empty() {
+                g.chests.insert(*key, slots);
+                g.furnace_state.insert(*key, (t[0], t[1], t[2], t[3]));
+                if !done.is_empty() { g.dirty = true; g.dirty_seq = g.dirty_seq.wrapping_add(1); }
+            }
+        }
+        for item in done.iter() { drop_at(world, dim, at, *item, 1.0); }
+    }
+}
+
+// ---- Tailleur de pierre ----
+
+pub struct Cut { pub from: (i16, i16), pub out: (i16, i16), pub count: u8, pub name: &'static str }
+
+fn token(word: &str) -> (i16, i16) {
+    match word.split_once(':') {
+        Some((id, meta)) => (id.parse().unwrap_or(-1), meta.parse().unwrap_or(0)),
+        None => (newer::item_id(word).unwrap_or(-1), 0),
+    }
+}
+
+/// Toutes les tailles, les choix d'une meme pierre dans l'ordre du client
+/// officiel (celui des noms).
+pub fn cuts() -> &'static Vec<Cut> {
+    static CUTS: OnceLock<Vec<Cut>> = OnceLock::new();
+    CUTS.get_or_init(|| {
+        let mut all: Vec<Cut> = Vec::new();
+        for line in include_str!("stonecut.txt").lines() {
+            let f: Vec<&'static str> = line.split(' ').collect();
+            let word = |i: usize| f.get(i).copied().unwrap_or("");
+            let (from, out) = (token(word(0)), token(word(1)));
+            if from.0 > 0 && out.0 > 0 {
+                all.push(Cut { from, out, count: word(2).parse().unwrap_or(1), name: word(3) });
+            }
+        }
+        all.sort_by(|a, b| (a.from, a.name).cmp(&(b.from, b.name)));
+        all
+    })
+}
+
+fn options(item: Slot) -> Vec<Slot> {
+    if item.0 <= 0 || item.1 == 0 { return Vec::new(); }
+    cuts().iter().filter(|c| c.from == (item.0, item.2)).map(|c| (c.out.0, c.count, c.out.1, 0)).collect()
+}
+
+// ---- Fenetres ----
+
+/// (fenetre, ecran, titre, cases) du bloc, selon la version du joueur.
+pub fn window(id: u16, modern: bool) -> Option<(i32, &'static str, &'static str, u8)> {
+    match newer::get(id)?.name {
+        "grindstone" => Some((GRINDSTONE, if modern { "minecraft:grindstone" } else { "minecraft:anvil" }, "Meule", 3)),
+        "stonecutter" => Some(if modern { (STONECUTTER, "minecraft:stonecutter", "Tailleur de pierre", 2) }
+                              else { (STONECHEST, "minecraft:chest", "Tailleur de pierre", 27) }),
+        _ => None,
+    }
+}
+
+pub fn is_station(kind: i32) -> bool { matches!(kind, GRINDSTONE..=STONECHEST) }
+
+/// Les cases que le joueur remplit : rendues a la fermeture.
+pub fn inputs(kind: i32) -> usize { if kind == GRINDSTONE { 2 } else { 1 } }
+
+pub fn is_output(kind: i32, idx: usize) -> bool {
+    match kind {
+        GRINDSTONE => idx == 2,
+        STONECUTTER => idx == 1,
+        STONECHEST => idx >= 9 && idx < 27,
+        _ => false,
+    }
+}
+
+pub fn can_place(kind: i32, idx: usize, item: i16, meta: i16) -> bool {
+    match kind {
+        GRINDSTONE => idx < 2 && (max_durability(item) > 0 || item == 403),
+        _ => idx == 0 && cuts().iter().any(|c| c.from == (item, meta)),
+    }
+}
+
+/// Le cout minimal d'un enchantement, dont la meule rend une partie en XP.
+fn ench_worth(id: i16, lvl: i32) -> i32 {
+    let l = lvl - 1;
+    match id {
+        0 => 1 + l * 11, 1 => 10 + l * 8, 2 => 5 + l * 6, 3 => 5 + l * 8, 4 => 3 + l * 6, 5 => 10 * lvl,
+        6 => 1, 7 => 10 + l * 20, 8 => 10 * lvl, 16 => 1 + l * 11, 17 | 18 => 5 + l * 8, 19 => 5 + l * 20,
+        20 => 10 + l * 20, 21 | 35 | 61 | 62 => 15 + l * 9, 32 => 1 + l * 10, 33 => 15, 34 => 5 + l * 8,
+        48 => 1 + l * 10, 49 => 12 + l * 20, 50 | 51 => 20,
+        _ => 5 + l * 5,
+    }
+}
+fn is_curse(id: i16) -> bool { id == 10 || id == 71 }
+
+/// Ce que la meule fait de ses deux cases, et l'XP rendue (points).
+fn ground(a: Slot, a_tag: &[u8], b: Slot, b_tag: &[u8]) -> Option<(Slot, Vec<u8>, i32)> {
+    let full = |s: &Slot| s.0 > 0 && s.1 > 0;
+    let (base, tag, other) = match (full(&a), full(&b)) {
+        (true, false) => (a, a_tag, None),
+        (false, true) => (b, b_tag, None),
+        (true, true) => {
+            if a.0 != b.0 || max_durability(a.0) <= 0 || a.1 != 1 || b.1 != 1 { return None; }
+            (a, a_tag, Some((b, b_tag)))
+        }
+        _ => return None,
+    };
+    if base.1 != 1 { return None; }
+    let mut enchants = ench_list_of(base, tag);
+    if let Some((s, t)) = other { enchants.extend(ench_list_of(s, t)); }
+    let worth: i32 = enchants.iter().filter(|e| !is_curse(e.0)).map(|e| ench_worth(e.0, e.1 as i32)).sum();
+    // Seule, une piece sans enchantement n'a rien a perdre.
+    if other.is_none() && worth == 0 { return None; }
+    let curses: Vec<(i16, i16)> = enchants.iter().filter(|e| is_curse(e.0)).copied().collect();
+    let mut out = if base.0 == 403 { (340, 1, 0, 0) } else { (base.0, 1, base.2, 0) };
+    if let Some((s, _)) = other {
+        // Les usures restantes s'ajoutent, avec 5 % en prime.
+        let max = max_durability(base.0);
+        let left = (max - base.2 as i32) + (max - s.2 as i32) + max * 5 / 100;
+        out.2 = (max - left).max(0) as i16;
+    }
+    let mut kept: Vec<u8> = Vec::new();
+    if !curses.is_empty() { ench_set_list(&mut out, &mut kept, &curses); }
+    Some((out, kept, (worth + 1) / 2))
+}
+
+/// Recalcule les cases resultat de la fenetre.
+pub fn show(kind: i32, slots: &mut Vec<Slot>, nbts: &mut Vec<Vec<u8>>, choice: i32) {
+    let at = |v: &Vec<Slot>, i: usize| v.get(i).copied().unwrap_or(EMPTY);
+    let tag = |v: &Vec<Vec<u8>>, i: usize| v.get(i).cloned().unwrap_or_default();
+    let mut put = |slots: &mut Vec<Slot>, nbts: &mut Vec<Vec<u8>>, i: usize, s: Slot, n: Vec<u8>| {
+        if let Some(d) = slots.get_mut(i) { *d = s; }
+        if let Some(d) = nbts.get_mut(i) { *d = n; }
+    };
+    match kind {
+        GRINDSTONE => {
+            let made = ground(at(slots, 0), &tag(nbts, 0), at(slots, 1), &tag(nbts, 1));
+            let (s, n) = made.map(|m| (m.0, m.1)).unwrap_or((EMPTY, Vec::new()));
+            put(slots, nbts, 2, s, n);
+        }
+        STONECUTTER => {
+            let out = options(at(slots, 0)).get(choice.max(-1) as usize).copied().filter(|_| choice >= 0);
+            put(slots, nbts, 1, out.unwrap_or(EMPTY), Vec::new());
+        }
+        STONECHEST => {
+            let list = options(at(slots, 0));
+            for i in 9..27usize { put(slots, nbts, i, list.get(i - 9).copied().unwrap_or(EMPTY), Vec::new()); }
+        }
+        _ => {}
+    }
+}
+
+/// Prendre le resultat : les cases d'entree paient. Rend l'XP a lacher.
+pub fn take(kind: i32, slots: &mut Vec<Slot>, nbts: &mut Vec<Vec<u8>>) -> i32 {
+    let at = |v: &Vec<Slot>, i: usize| v.get(i).copied().unwrap_or(EMPTY);
+    if kind == GRINDSTONE {
+        let tags: Vec<Vec<u8>> = (0..2usize).map(|i| nbts.get(i).cloned().unwrap_or_default()).collect();
+        let empty = Vec::new();
+        let xp = ground(at(slots, 0), tags.get(0).unwrap_or(&empty), at(slots, 1), tags.get(1).unwrap_or(&empty))
+            .map(|m| m.2).unwrap_or(0);
+        for i in 0..2usize {
+            if let Some(s) = slots.get_mut(i) { *s = EMPTY; }
+            if let Some(n) = nbts.get_mut(i) { *n = Vec::new(); }
+        }
+        return xp;
+    }
+    if let Some(s) = slots.get_mut(0) {
+        s.1 = s.1.saturating_sub(1);
+        if s.1 == 0 { *s = EMPTY; }
+    }
+    0
+}

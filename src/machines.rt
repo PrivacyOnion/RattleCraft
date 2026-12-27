@@ -30,7 +30,7 @@ pub fn smelt_points(xp: f32, count: i32, roll: f32) -> i32 {
 }
 
 // Ce qu'un fumoir cuit : porc, poisson, boeuf, poulet, patate, lapin, mouton.
-fn is_food(made: i16) -> bool { matches!(made, 320 | 350 | 364 | 366 | 393 | 412 | 424) }
+pub fn is_food(made: i16) -> bool { matches!(made, 320 | 350 | 364 | 366 | 393 | 412 | 424) }
 
 // TileEntityFurnace.update : 200 ticks par objet, le combustible ne part
 // que si l'objet peut cuire.

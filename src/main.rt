@@ -22,6 +22,7 @@ mod craft;
 mod machines;
 mod legacy;
 mod newer;
+mod stations;
 mod combat;
 mod modern;
 mod net;
@@ -10215,6 +10216,7 @@ fn world_tick(world: World, queue: LogQueue) {
             }
         }
         machines::furnace_tick(&world);
+        stations::tick(&world);
         if counter % 8 == 0 { machines::hopper_tick(&world); }
         machines::brewing_tick(&world);
         crystal_projectile_check(&world);
@@ -23982,6 +23984,7 @@ fn v23_is_output(open_kind: i32, idx: usize) -> bool {
         || (open_kind == 7 && idx == 2)
         || (open_kind == 8 && idx == 2)
         || (open_kind == 15 && idx == 3)
+        || stations::is_output(open_kind, idx)
 }
 fn v23_is_fuel(item: i16) -> bool {
     matches!(item, 263 | 173 | 5 | 17 | 162 | 280 | 327 | 369
@@ -24011,6 +24014,7 @@ fn v23_can_place(open_kind: i32, idx: usize, container_len: usize,
         7 => idx < 2,
         8 => idx < 2,
         9 => matches!(item, 265 | 266 | 264 | 388),
+        16..=18 => stations::can_place(open_kind, idx, item, meta),
         15 => match idx {
             0 => newer::item(item).is_some_and(|i| i.name == "netherite_upgrade_smithing_template"),
             1 => matches!(item, 276..=279 | 293 | 310..=313),
@@ -24654,6 +24658,9 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
     let mut on_ground = true;
     let mut win_watch = machines::watch();
     let mut anvil_name: String = String::new();
+    // Tailleur de pierre : la coupe choisie et la pierre pour laquelle.
+    let mut station_choice: i32 = -1;
+    let mut station_input: (i16, i16) = (-1, 0);
     loop {
         let (status, mut body) = read_packet(&mut stream, true);
         if net::closed(&tx) { break; }
@@ -26679,6 +26686,22 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                         for (prop, val) in rules::gameplay::furnace_window_props(fst.0, fst.2, fst.1).iter() {
                             send_window_property(&tx, 2, *prop, *val);
                         }
+                    } else if face != 255 && matches!(stations::use_on(&world, pdim, (x, y, z), sneaking,
+                            &mut inventory, &mut inv_nbt, held, gamemode == 1), stations::Use::Done | stations::Use::Spawn) {
+                        if pdim == -1 && block_at_dim(&world, pdim, x, y, z) >> 4 == newer::block_id("respawn_anchor") && item != 89 {
+                            spawn_dim = -1; spawn_x = x; spawn_y = y; spawn_z = z; spawn_forced = false; has_spawnpoint = true;
+                            let _ = send_packet(&tx, true, 0x02, &chat_payload("Point de reapparition defini"));
+                        }
+                        let _ = send_packet(&tx, true, 0x30, &window_items_payload_nbt(&inventory, &inv_nbt));
+                    } else if let Some((kind, screen, title, size)) = stations::window(use_id, modern_client) {
+                        open_kind = kind;
+                        open_pos = (x, y, z);
+                        anvil_slots = vec![(-1, 0, 0, 0); size as usize];
+                        anvil_nbt = vec![Vec::new(); size as usize];
+                        station_choice = -1;
+                        station_input = (-1, 0);
+                        let _ = send_packet(&tx, true, 0x2D, &open_window_payload(kind as u8, screen, title, size));
+                        let _ = send_packet(&tx, true, 0x30, &window_items_generic(kind as u8, &anvil_slots, size as usize));
                     } else if use_id == 58 {
                         open_kind = 3;
                         open_pos = (x, y, z);
@@ -27116,7 +27139,7 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                 let expected_window: u8 = match open_kind {
                     1 => 1, 2 => 2, 3 => 3, 4 => 4, 5 => 5,
                     7 => 6, 8 => 8, 9 => 9, 10 => 10,
-                    11 => 11, 12 => 12, 13 => 13, 14 => 14, 15 => 15, _ => 0,
+                    11 => 11, 12 => 12, 13 => 13, 14 => 14, 15 => 15, 16 => 16, 17 => 17, 18 => 18, _ => 0,
                 };
                 let mut accepted = window == expected_window && mode <= 6;
                 // Construire la vue unifiee de la fenetre.
@@ -27125,7 +27148,7 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                     7 => 3, 8 => 3, 9 => 1, 10 => 27,
                     11 => 54, 12 => 9, 13 => 5,
                     14 => world.lock().cart_inv.get(&open_pos.0).map(|v| v.len()).unwrap_or(2),
-                    15 => anvil_slots.len(),
+                    15..=18 => anvil_slots.len(),
                     _ => 0,
                 };
                 // Coffres, four, alambic, entonnoir, wagonnets : partages.
@@ -27176,7 +27199,7 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                                     .clone()
                             }
                             7 => trade_slots.clone(),
-                            8 | 15 => anvil_slots.clone(),
+                            8 | 15..=18 => anvil_slots.clone(),
                             9 => beacon_slots.clone(),
                             10 => {
                                 let mut g = world.lock();
@@ -27220,7 +27243,7 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                             4 => match ench_nbt.get(i) {
                                 Some(v) => v.clone(), None => Vec::new(),
                             },
-                            8 | 15 => match anvil_nbt.get(i) {
+                            8 | 15..=18 => match anvil_nbt.get(i) {
                                 Some(v) => v.clone(), None => Vec::new(),
                             },
                             _ => tag,
@@ -27578,6 +27601,12 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                                         if left > 0 || r.0 != result.0 || r.2 != result.2 { break; }
                                         result = r;
                                         result_nbt = n;
+                                    } else if open_kind == stations::STONECUTTER || open_kind == stations::STONECHEST {
+                                        stations::take(open_kind, &mut slots, &mut nbts);
+                                        stations::show(open_kind, &mut slots, &mut nbts, station_choice);
+                                        let next = slots.get(idx).copied().unwrap_or((-1, 0, 0, 0));
+                                        if left > 0 || next.0 != result.0 || next.2 != result.2 { break; }
+                                        result = next;
                                     } else {
                                         break;
                                     }
@@ -27600,6 +27629,15 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                             if taken {
                                 if open_kind == 0 || open_kind == 3 {
                                     if mode == 0 { craft::consume(open_kind == 0, &mut slots, &mut nbts); }
+                                } else if stations::is_station(open_kind) {
+                                    // Au shift, le tailleur a deja paye dans la boucle.
+                                    if mode == 0 || open_kind == stations::GRINDSTONE {
+                                        let xp = stations::take(open_kind, &mut slots, &mut nbts);
+                                        if xp > 0 {
+                                            survival::xp_orbs(&world, pdim, open_pos.0 as f64 + 0.5,
+                                                open_pos.1 as f64 + 1.0, open_pos.2 as f64 + 0.5, xp);
+                                        }
+                                    }
                                 } else if open_kind == 2 {
                                     if let Some(s) = slots.get_mut(2) {
                                         *s = (-1, 0, 0, 0);
@@ -27775,6 +27813,9 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                                         7 => vec![(0, 2)],
                                         8 => vec![(0, 2)],
                                         15 => vec![(0, 3)],
+                                        16..=18 => if stations::can_place(open_kind, 0, cur.0, cur.2) {
+                                            vec![(0, stations::inputs(open_kind))]
+                                        } else { Vec::new() },
                                         9 => if matches!(cur.0,
                                             265 | 266 | 264 | 388) {
                                             vec![(0, 1)]
@@ -27924,6 +27965,16 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                     if let Some(s) = slots.get_mut(3) { *s = made.map(|id| (id, 1, worn, 0)).unwrap_or((-1, 0, 0, 0)); }
                     if let Some(n) = nbts.get_mut(3) { *n = if made.is_some() { kept } else { Vec::new() }; }
                 }
+                if stations::is_station(open_kind) {
+                    // Une autre pierre : la coupe est a rechoisir.
+                    let now = slots.get(0).map(|s| if s.0 > 0 && s.1 > 0 { (s.0, s.2) } else { (-1, 0) }).unwrap_or((-1, 0));
+                    if now != station_input {
+                        station_input = now;
+                        station_choice = -1;
+                        if open_kind == stations::STONECUTTER { send_window_property(&tx, open_kind as u8, 0, -1); }
+                    }
+                    stations::show(open_kind, &mut slots, &mut nbts, station_choice);
+                }
                 // Pas de boite de shulker dans une boite de shulker.
                 if open_kind == 1 && open_pos.1 != -999
                     && matches!(block_at_dim(&world, pdim, open_pos.0, open_pos.1, open_pos.2) >> 4, 219..=234) {
@@ -27963,7 +28014,7 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                     }
                     let container_now: Vec<(i16, u8, i16, i32)> =
                         slots.iter().take(container_len).enumerate().map(|(i, v)| {
-                            if open_kind == 4 || open_kind == 8 || open_kind == 15 { *v } else {
+                            if open_kind == 4 || open_kind == 8 || open_kind >= 15 { *v } else {
                                 match nbts.get(i) { Some(n) => tags::pack(*v, n), None => *v }
                             }
                         }).collect();
@@ -28054,7 +28105,7 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                             g.dirty = true; g.dirty_seq = g.dirty_seq.wrapping_add(1);
                         }
                         7 => { trade_slots = container_now; }
-                        8 | 15 => {
+                        8 | 15..=18 => {
                             anvil_nbt = nbts.iter().take(container_now.len())
                                 .cloned().collect();
                             anvil_slots = container_now;
@@ -28537,7 +28588,12 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                     let bed_ok = has_spawnpoint && !spawn_forced
                         && spawn_dim == 0
                         && newer::like(block_at_dim(&world, 0, spawn_x, spawn_y, spawn_z) >> 4) == 26;
-                    if has_spawnpoint && (spawn_forced || bed_ok) {
+                    // L'ancre du Nether depense une charge a chaque retour.
+                    let anchor = block_at_dim(&world, -1, spawn_x, spawn_y, spawn_z);
+                    let anchor_ok = has_spawnpoint && !spawn_forced && spawn_dim == -1
+                        && anchor >> 4 == newer::block_id("respawn_anchor") && anchor & 15 > 0;
+                    if anchor_ok { set_block_dim(&world, -1, spawn_x, spawn_y, spawn_z, anchor - 1); }
+                    if has_spawnpoint && (spawn_forced || bed_ok || anchor_ok) {
                         pdim = spawn_dim;
                         px = spawn_x as f64 + 0.5;
                         py = spawn_y as f64 + 1.0;
@@ -28614,6 +28670,13 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                         px, py, pz, pdim);
                     ench_slots = vec![(-1, 0, 0, 0); 2];
                     ench_nbt = vec![Vec::new(); 2];
+                } else if stations::is_station(open_kind) {
+                    let n = stations::inputs(open_kind);
+                    let items: Vec<(i16, u8, i16, i32)> = anvil_slots.iter().take(n).cloned().collect();
+                    let item_nbts: Vec<Vec<u8>> = anvil_nbt.iter().take(n).cloned().collect();
+                    v23_return_items(&world, &mut inventory, &mut inv_nbt, &items, &item_nbts, px, py, pz, pdim);
+                    anvil_slots = vec![(-1, 0, 0, 0); 3];
+                    anvil_nbt = vec![Vec::new(); 3];
                 } else if open_kind == 15 {
                     let items: Vec<(i16, u8, i16, i32)> = anvil_slots.iter().take(3).cloned().collect();
                     let item_nbts: Vec<Vec<u8>> = anvil_nbt.iter().take(3).cloned().collect();
@@ -28724,7 +28787,15 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                 // multi-enchant, creatif gratuit, seed reroll).
                 let wid = read_u8(&body, &mut pos).unwrap_or(0);
                 let button = read_u8(&body, &mut pos).unwrap_or(255) as usize;
-                if wid == 4 && open_kind == 4 && button < 3 {
+                if wid as i32 == stations::STONECUTTER && open_kind == stations::STONECUTTER {
+                    station_choice = button as i32;
+                    stations::show(open_kind, &mut anvil_slots, &mut anvil_nbt, station_choice);
+                    let mut payload = vec![wid];
+                    payload.extend_from_slice(&1i16.to_be_bytes());
+                    slot_bytes(&mut payload, anvil_slots.get(1).copied().unwrap_or((-1, 0, 0, 0)));
+                    let _ = send_packet(&tx, true, 0x2F, &payload);
+                    send_window_property(&tx, wid, 0, button as i16);
+                } else if wid == 4 && open_kind == 4 && button < 3 {
                     let books = ench_count_books(&world, pdim,
                         open_pos.0, open_pos.1, open_pos.2);
                     let item0 = match ench_slots.get(0) { Some(v) => *v, None => (-1, 0, 0, 0) };

@@ -459,7 +459,7 @@ pub fn spill_tile(world: &World, dim: i32, x: i32, y: i32, z: i32, state: u16) -
     {
         let mut g = world.lock();
         match id {
-            _ if matches!(id, 54 | 146 | 23 | 158 | 154) || crate::newer::is_barrel(id) => match g.chests.remove(&key) {
+            _ if matches!(id, 54 | 146 | 23 | 158 | 154) || crate::newer::is_barrel(id) || crate::stations::holds_items(id) => match g.chests.remove(&key) {
                 Some(v) => lost = v,
                 None => if table >= 0 { lost = chest_loot_v5(table, hash2i(x, z, (y as u64).wrapping_add(424242))); }
             },
@@ -680,7 +680,7 @@ pub fn break_block(world: &World, dim: i32, x: i32, y: i32, z: i32, eid: i32,
 pub fn forget(world: &World, x: i32, y: i32, z: i32, dim: i32, id: u16) {
     let key = (x, y, z, dim);
     let mut g = world.lock();
-    if !matches!(id, 54 | 146 | 23 | 158 | 154 | 219..=234) && !crate::newer::is_barrel(id) { g.chests.remove(&key); }
+    if !matches!(id, 54 | 146 | 23 | 158 | 154 | 219..=234) && !crate::newer::is_barrel(id) && !crate::stations::holds_items(id) { g.chests.remove(&key); }
     if !matches!(crate::newer::like(id), 61 | 62) { g.furnaces.remove(&key); g.furnace_state.remove(&key); }
     if id != 117 { g.brewing.remove(&key); g.brew_timer.remove(&key); }
     if !matches!(crate::newer::like(id), 63 | 68) { g.signs.remove(&key); }
