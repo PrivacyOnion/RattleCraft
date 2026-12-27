@@ -10,7 +10,7 @@ pub type Slot = (i16, u8, i16, i32);
 const EMPTY: Slot = (-1, 0, 0, 0);
 
 #[derive(Drop)]
-struct Recipe { shaped: bool, w: usize, h: usize, cells: Vec<(i16, i16)>, out: Slot }
+pub struct Recipe { pub shaped: bool, pub w: usize, pub h: usize, pub cells: Vec<(i16, i16)>, pub out: Slot }
 
 static TABLE: OnceLock<Vec<Recipe>> = OnceLock::new();
 
@@ -21,7 +21,7 @@ fn cell(s: &str) -> (i16, i16) {
     let meta = match p.next() { Some(v) => v.parse::<i16>().unwrap_or(-1), None => -1 };
     (id, meta)
 }
-fn table() -> &'static Vec<Recipe> {
+pub fn table() -> &'static Vec<Recipe> {
     TABLE.get_or_init(|| {
         let mut all = Vec::new();
         for line in include_str!("recipes.txt").lines().chain(include_str!("newer_recipes.txt").lines()) {
@@ -128,4 +128,70 @@ pub fn consume(small: bool, slots: &mut Vec<Slot>, nbts: &mut Vec<Vec<u8>>) {
             }
         }
     }
+}
+
+/// Le livre de recettes : range la grille puis y pose la recette choisie avec
+/// ce que le joueur a (tout ce qu'il peut si `all`). Rien ne bouge s'il
+/// manque un ingredient ou de la place. `grid` : 4 ou 9 cases.
+pub fn place_recipe(index: usize, grid: &mut Vec<Slot>, grid_nbt: &mut Vec<Vec<u8>>, inventory: &mut Vec<Slot>,
+                    nbts: &mut Vec<Vec<u8>>, all: bool) -> bool {
+    let Some(recipe) = table().get(index) else { return false };
+    let side = if grid.len() == 4 { 2usize } else { 3 };
+    if recipe.shaped && (recipe.w > side || recipe.h > side) || !recipe.shaped && recipe.cells.len() > grid.len() {
+        return false;
+    }
+    let mut inv = inventory.clone();
+    let mut inv_tags = nbts.clone();
+    // La grille d'abord revient dans l'inventaire.
+    for i in 0..grid.len() {
+        let s = grid.get(i).copied().unwrap_or(EMPTY);
+        if s.0 <= 0 || s.1 == 0 { continue; }
+        let tag = grid_nbt.get(i).cloned().unwrap_or_default();
+        if v23_insert_ranges(&mut inv, &mut inv_tags, &[(9, 45)], s, &tag) > 0 { return false; }
+    }
+    // Ou va chaque case de la recette.
+    let cells: Vec<(usize, (i16, i16))> = if recipe.shaped {
+        let mut v = Vec::new();
+        for y in 0..recipe.h { for x in 0..recipe.w {
+            let want = recipe.cells.get(y * recipe.w + x).copied().unwrap_or((-1, 0));
+            if want.0 > 0 { v.push((y * side + x, want)); }
+        } }
+        v
+    } else {
+        recipe.cells.iter().copied().enumerate().collect()
+    };
+    let mut placed: Vec<Slot> = vec![EMPTY; grid.len()];
+    let mut rounds = 0;
+    while rounds < 64 {
+        let mut next = placed.clone();
+        let mut left = inv.clone();
+        let mut complete = true;
+        for (at, want) in cells.iter() {
+            let held = next.get(*at).copied().unwrap_or(EMPTY);
+            if held.0 > 0 && held.1 >= stack_limit(held.0) { complete = false; break; }
+            // Seuls des objets ordinaires, sans nom ni enchantement.
+            let found = (9..45usize).find(|i| {
+                let s = left.get(*i).copied().unwrap_or(EMPTY);
+                s.1 > 0 && s.3 == 0 && inv_tags.get(*i).map(|t| t.is_empty()).unwrap_or(true) && fits(*want, &s)
+                    && (held.0 <= 0 || (held.0 == s.0 && held.2 == s.2))
+            });
+            let Some(i) = found else { complete = false; break };
+            if let Some(s) = left.get_mut(i) {
+                if let Some(d) = next.get_mut(*at) { *d = (s.0, held.1.max(0) + 1, s.2, 0); }
+                s.1 -= 1;
+                if s.1 == 0 { *s = EMPTY; }
+            }
+        }
+        if !complete { break; }
+        placed = next;
+        inv = left;
+        rounds += 1;
+        if !all { break; }
+    }
+    if rounds == 0 { return false; }
+    *inventory = inv;
+    *nbts = inv_tags;
+    *grid = placed;
+    *grid_nbt = vec![Vec::new(); grid.len()];
+    true
 }

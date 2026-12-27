@@ -4,11 +4,12 @@
 from __future__ import annotations
 
 import os
+import struct
 import time
 
 import prooflib
 from prooflib import FLOOR, Arena, EMPTY, check, main, proof
-from test_proof_modern import join
+from test_proof_modern import click, join, open_at, read_varint, stack, varint
 
 # only this file's proofs are run here, not the ones the import brought along
 prooflib.PROOFS.clear()
@@ -210,6 +211,110 @@ def stonecutter_old():
         check(total(a, 98, 0) == 20 and total(a, STONE, 0) == 0,
               f"20 stone became {total(a, 98, 0)} bricks and {total(a, STONE, 0)} stone")
     return "20 stone cut into 20 stone bricks, one by one then all at once"
+
+
+# vanilla 1.21.1 item ids, written by hand
+M_STONE, M_OAK_PLANKS, M_OAK_LOG, M_STONE_BRICKS = 1, 36, 132, 340
+
+
+def read_recipes(body):
+    """Declare Recipes, read to its last byte: (name, serializer, ingredients, result)."""
+    def num():
+        nonlocal at
+        v, at = read_varint(body, at)
+        return v
+
+    def text():
+        nonlocal at
+        n = num()
+        at += n
+        return body[at - n:at].decode()
+
+    def item():
+        count = num()
+        if not count:
+            return None
+        got = num()
+        check(num() == 0 and num() == 0, "a recipe item with components")
+        return got, count
+
+    def ingredient():
+        return [item()[0] for _ in range(num())]
+
+    at, out = 0, []
+    for _ in range(num()):
+        name, kind = text(), num()
+        if kind == 0:
+            text(); num()
+            w, h = num(), num()
+            parts = [ingredient() for _ in range(w * h)]
+            made = item()
+            at += 1
+        elif kind == 1:
+            text(); num()
+            parts = [ingredient() for _ in range(num())]
+            made = item()
+        elif kind == 20:
+            text()
+            parts = [ingredient()]
+            made = item()
+        else:
+            check(kind == 21, f"unknown recipe serializer {kind}")
+            parts = [ingredient() for _ in range(3)]
+            made = item()
+        out.append((name, kind, parts, made))
+    check(at == len(body), f"{len(body) - at} bytes left after the recipes")
+    return out
+
+
+@proof("1.21.1 : recettes, livre de recettes et tailleur de pierre")
+def recipes():
+    with Arena() as w:
+        a = w.a
+        a.tp(8.5, Y, 8.5)
+        a.setblock(10, Y, 8, STONECUTTER, 2)
+        m = join(w)
+        sees(m, (10, Y, 8), STONECUTTER, 2)
+        check(m.wait(lambda: m.got(0x77) and m.got(0x41), 8), "no recipes sent")
+        known = read_recipes(m.got(0x77)[0])
+        names = {r[0] for r in known}
+        check(len(names) == len(known), "two recipes share a name")
+        kinds = {k: sum(1 for r in known if r[1] == k) for k in (0, 1, 20, 21)}
+        check(kinds[0] > 500 and kinds[1] > 100 and kinds[20] > 200 and kinds[21] > 5, f"recipes by kind: {kinds}")
+        planks = next(r for r in known if r[3] == (M_OAK_PLANKS, 4) and [M_OAK_LOG] in r[2])
+        from_stone = [r[3] for r in known if r[1] == 20 and r[2][0] == [M_STONE]]
+        check((M_STONE_BRICKS, 1) in from_stone, f"stone is cut into {from_stone}")
+
+        # the stonecutter's window, choosing by button as the client does
+        m.command(f"tp Bob 9 {Y} 8")
+        time.sleep(0.6)
+        m.creative(36, M_STONE, 5)
+        time.sleep(0.3)
+        window = open_at(m, 10, Y, 8)
+        click(m, window, 29, [(29, varint(0))], stack(M_STONE, 5))
+        click(m, window, 0, [(0, stack(M_STONE, 5))], varint(0))
+        time.sleep(0.4)
+        # 1.21 sorts the offered cuts by name; the button is the place in that list
+        check(len(from_stone) == 7, f"stone offers {len(from_stone)} cuts")
+        before = len(m.got(0x15))
+        m.send(0x0D, bytes([window, 4]))       # chiseled, slab, stairs, wall, then stone_bricks
+        made = lambda: [p for p in m.got(0x15)[before:] if p[0] == window]
+        check(m.wait(made, 5), "no result after choosing a cut")
+        _, at = read_varint(made()[-1], 1)
+        check(made()[-1][at:] == struct.pack(">h", 1) + stack(M_STONE_BRICKS, 1), f"button 4 gives {made()[-1].hex()}")
+        click(m, window, 1, [(1, varint(0))], stack(M_STONE_BRICKS, 1))
+        m.send(0x0F, bytes([window]))
+        time.sleep(0.4)
+
+        # the recipe book fills the 2x2 grid from the inventory
+        m.command("clear Bob")
+        time.sleep(0.3)
+        m.creative(36, M_OAK_LOG, 3)
+        time.sleep(0.3)
+        m.send(0x22, bytes([0]) + varint(len(planks[0])) + planks[0].encode() + b"\x01")
+        check(m.wait(lambda: m.slots.get(0) == (M_OAK_PLANKS, 4), 6), f"crafting result slot: {m.slots.get(0)}")
+        check([m.slots.get(i) for i in (1, 36)] == [(M_OAK_LOG, 3), None], f"grid and hand: {m.slots.get(1)} {m.slots.get(36)}")
+    return f"{len(known)} recipes read by a 1.21.1 client; one click in the book put 3 logs in the grid"
 
 
 if __name__ == "__main__":

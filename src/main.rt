@@ -28920,6 +28920,46 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                         let shown = if hs.0 > 0 && hs.1 > 0 { bridge::gameplay::entity_equip_nbt_0x04(eid, 0, hs.0, hs.2, hnbt) }
                             else { bridge::gameplay::entity_equip_0x04(eid, 0, -1, 0) };
                         broadcast_dim(&world, pdim, eid, 0x04, &shown);
+                    } else if modern_client && channel == "RC|Recipe" {
+                        let window = read_u8(&body, &mut pos).unwrap_or(0);
+                        let all = read_u8(&body, &mut pos).unwrap_or(0) != 0;
+                        let index = read_i32_be(&body, &mut pos).unwrap_or(-1);
+                        if index >= 0 && window == 0 && open_kind == 0 {
+                            let mut grid: Vec<(i16, u8, i16, i32)> = inventory.iter().skip(1).take(4).copied().collect();
+                            let mut grid_nbt: Vec<Vec<u8>> = inv_nbt.iter().skip(1).take(4).cloned().collect();
+                            if craft::place_recipe(index as usize, &mut grid, &mut grid_nbt, &mut inventory, &mut inv_nbt, all) {
+                                for (i, s) in grid.iter().enumerate() {
+                                    if let Some(d) = inventory.get_mut(1 + i) { *d = *s; }
+                                    if let Some(d) = inv_nbt.get_mut(1 + i) { *d = Vec::new(); }
+                                }
+                            }
+                            let mut view = inventory.clone();
+                            let mut view_nbt = inv_nbt.clone();
+                            craft::show(true, &mut view, &mut view_nbt);
+                            let _ = send_packet(&tx, true, 0x30, &window_items_payload_nbt(&view, &view_nbt));
+                        } else if index >= 0 && window == 3 && open_kind == 3 {
+                            let mut grid = Vec::new();
+                            let mut grid_nbt = Vec::new();
+                            for s in craft_grid.iter() {
+                                let (plain, tag) = tags::unpack(*s);
+                                grid.push(plain);
+                                grid_nbt.push(tag);
+                            }
+                            if craft::place_recipe(index as usize, &mut grid, &mut grid_nbt, &mut inventory, &mut inv_nbt, all) {
+                                craft_grid = grid.clone();
+                            }
+                            let mut view = vec![(-1, 0, 0, 0); 1];
+                            let mut view_nbt = vec![Vec::new(); 1];
+                            for s in craft_grid.iter() {
+                                let (plain, tag) = tags::unpack(*s);
+                                view.push(plain);
+                                view_nbt.push(tag);
+                            }
+                            view.extend(inventory.iter().skip(9).take(36).copied());
+                            view_nbt.extend(inv_nbt.iter().skip(9).take(36).cloned());
+                            craft::show(false, &mut view, &mut view_nbt);
+                            let _ = send_packet(&tx, true, 0x30, &window_items_generic_nbt(3, &view, &view_nbt, view.len()));
+                        }
                     } else if modern_client && channel == "RC|Off" {
                         // Clic sur la case de la main secondaire.
                         let button = read_u8(&body, &mut pos).unwrap_or(0);

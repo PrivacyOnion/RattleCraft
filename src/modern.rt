@@ -698,6 +698,77 @@ pub fn forget(tx: &Arc<Link>) {
     }
 }
 
+/// Une case d'une recette : les objets qu'elle accepte ; None si aucun
+/// n'existe en 1.21.1.
+fn ingredient(w: W, id: i16, meta: i16) -> Option<W> {
+    if id <= 0 { return Some(w.varint(0)); }
+    let t = tables();
+    let mut metas: Vec<i32> = Vec::new();
+    if meta >= 0 {
+        if t.items.contains_key(&(id as i32, meta as i32)) || t.items.contains_key(&(id as i32, 0)) { metas.push(meta as i32); }
+    } else {
+        for m in 0..16i32 {
+            if t.items.contains_key(&(id as i32, m)) { metas.push(m); }
+        }
+    }
+    if metas.is_empty() { return None; }
+    let mut w = w.varint(metas.len() as u32);
+    for m in metas { w = new_slot(w, (id, 1, m as i16)); }
+    Some(w)
+}
+
+/// Declare Recipes et la mise a jour du livre : craft, taille de pierre, forge.
+fn recipe_packets() -> &'static (Vec<u8>, Vec<u8>) {
+    static PACKETS: std::sync::OnceLock<(Vec<u8>, Vec<u8>)> = std::sync::OnceLock::new();
+    PACKETS.get_or_init(|| {
+        let mut all: Vec<Vec<u8>> = Vec::new();
+        let mut book: Vec<String> = Vec::new();
+        'craft: for (n, r) in crate::craft::table().iter().enumerate() {
+            let name = format!("rc:c{}", n);
+            let out = (r.out.0, r.out.1, r.out.2.max(0));
+            if !tables().items.contains_key(&(out.0 as i32, out.2 as i32)) && !tables().items.contains_key(&(out.0 as i32, 0)) { continue; }
+            let mut w = W::new().string(&name);
+            if r.shaped {
+                w = w.varint(0).string("").varint(3).varint(r.w as u32).varint(r.h as u32);
+                for i in 0..r.w * r.h {
+                    let c = r.cells.get(i).copied().unwrap_or((-1, 0));
+                    let Some(next) = ingredient(w, c.0, c.1) else { continue 'craft };
+                    w = next;
+                }
+                w = new_slot(w, out).flag(false);
+            } else {
+                w = w.varint(1).string("").varint(3).varint(r.cells.len() as u32);
+                for c in r.cells.iter() {
+                    let Some(next) = ingredient(w, c.0, c.1) else { continue 'craft };
+                    w = next;
+                }
+                w = new_slot(w, out);
+            }
+            all.push(w.b);
+            book.push(name);
+        }
+        for (n, c) in crate::stations::cuts().iter().enumerate() {
+            let w = W::new().string(&format!("rc:s{}", n)).varint(20).string("");
+            if let Some(w) = ingredient(w, c.from.0, c.from.1) { all.push(new_slot(w, (c.out.0, c.count, c.out.1)).b); }
+        }
+        let template = crate::newer::item_id("netherite_upgrade_smithing_template").unwrap_or(-1);
+        let ingot = crate::newer::item_id("netherite_ingot").unwrap_or(-1);
+        for i in crate::newer::items().iter().filter(|i| i.like != i.id) {
+            let w = W::new().string(&format!("rc:n{}", i.id)).varint(21);
+            let made = ingredient(w, template, 0).and_then(|w| ingredient(w, i.like, 0)).and_then(|w| ingredient(w, ingot, 0));
+            if let Some(w) = made { all.push(new_slot(w, (i.id, 1, 0)).b); }
+        }
+        let mut declare = W::new().varint(all.len() as u32);
+        for r in all.iter() { declare = declare.raw(r); }
+        // Livre : initialisation, rien d'ouvert ni de filtre.
+        let mut unlock = W::new().varint(0);
+        for _ in 0..8 { unlock = unlock.flag(false); }
+        unlock = unlock.varint(book.len() as u32);
+        for name in book.iter() { unlock = unlock.string(name); }
+        (declare.b, unlock.varint(0).b)
+    })
+}
+
 /// Paquets 767 qui remplacent ce paquet 1.8.9, ou None pour un client 1.8.9.
 pub fn outgoing(tx: &Arc<Link>, id: u32, payload: &[u8]) -> Option<Vec<(u32, Vec<u8>)>> {
     if COUNT.load(Ordering::SeqCst) == 0 { return None; }
@@ -1545,6 +1616,11 @@ fn translate_out(conn: &mut Conn, id: u32, payload: &[u8]) -> Vec<(u32, Vec<u8>)
                 .string("minecraft:overworld").string("minecraft:the_nether").string("minecraft:the_end")
                 .varint(max_players as u32).varint(10).varint(10).flag(reduced).flag(true).flag(false);
             out.push((0x2B, spawn_info(w, dim, gamemode).flag(false).b));
+            // Les recettes : le client n'affiche ni le tailleur de pierre, ni
+            // la forge, ni le livre de recettes sans elles.
+            let (declare, unlock) = recipe_packets();
+            out.push((0x77, declare.clone()));
+            out.push((0x41, unlock.clone()));
             out.push((0x0B, W::new().u8(difficulty & 3).flag(false).b));
             out.push((0x22, W::new().u8(13).f32(0.0).b));
         }
@@ -2049,6 +2125,14 @@ pub fn incoming(tx: &Arc<Link>, body: &[u8]) -> (Option<Vec<u8>>, Vec<(u32, Vec<
             }
         }
         0x0D => Some(W::new().u8(0x11).u8(r.u8()).u8(r.varint() as u8)),
+        // Une recette choisie dans le livre : "rc:c<numero>".
+        0x22 => {
+            let window = r.u8();
+            let name = r.string();
+            let all = r.u8();
+            name.strip_prefix("rc:c").and_then(|n| n.parse::<u32>().ok())
+                .map(|n| W::new().u8(0x17).string("RC|Recipe").u8(window).u8(all).i32(n as i32))
+        }
         0x0F => Some(W::new().u8(0x0D).u8(r.u8())),
         0x14 => {
             // Livre ecrit ou signe : le slot 1.8 que la page attendait.

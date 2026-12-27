@@ -33,6 +33,8 @@ called AURA-Rattle, are in [docs/history](docs/history/CHANGELOG-aura-v2-v26.md)
 - **Function blocks of 1.14 to 1.21 work**: composter, campfire cooking (shovel and flint turn it off and on),
   grindstone, stonecutter (a 1.8.9 player gets it as a chest of cuts), sweet berry bushes and cave vines,
   respawn anchor, bell; an axe strips logs and scrapes copper, honeycomb waxes it.
+- **Recipes reach 1.21.1 clients** (crafting, stonecutting, netherite smithing): the recipe book opens filled
+  and one click puts a recipe in the grid; the stonecutter and the smithing table are no longer empty.
 - **Blocks of 1.9 to 1.12**: purpur, end stone bricks, end rods, chorus, beetroots, dirt paths, magma, bone and
   nether wart blocks, red nether bricks, observers, shulker boxes, glazed terracotta, concrete and concrete
   powder, with their recipes and furnace recipes. Powder falls and hardens in water, magma burns, beetroot
