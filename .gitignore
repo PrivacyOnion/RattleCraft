@@ -2,6 +2,7 @@
 *.log
 __pycache__/
 aura-rattle-state*.txt
+rattlestone-state*.txt*
 rattlecraft-state*.txt*
 pid
 server.properties

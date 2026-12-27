@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""RattleCraft v15: interactions entites, commerce par entite,
+"""Rattlestone v15: interactions entites, commerce par entite,
 cache chunks (relogin), persistance M2/VILL apres restart.
 
 Usage:

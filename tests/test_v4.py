@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Faux client Minecraft 1.8.9 (protocole 47) — tests du serveur RattleCraft v3.
+Faux client Minecraft 1.8.9 (protocole 47) — tests du serveur Rattlestone v3.
 
 Usage : python3 test_v3.py [port]        (defaut : 25566)
 

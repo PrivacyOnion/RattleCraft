@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="assets/banner.svg" alt="RattleCraft" width="100%">
+<img src="assets/banner.svg" alt="Rattlestone" width="100%">
 
 <br><br>
 
@@ -26,7 +26,7 @@
 
 ## Why it exists
 
-Rattle is a young, Rust-like language that can prove properties of the code you write. RattleCraft is what happens when you point it at something large and unforgiving: a complete game server, with its own network protocol, physics, world generation and players who know exactly how a piston should behave.
+Rattle is a young, Rust-like language that can prove properties of the code you write. Rattlestone is what happens when you point it at something large and unforgiving: a complete game server, with its own network protocol, physics, world generation and players who know exactly how a piston should behave.
 
 The target is simple to state and hard to reach: **behave exactly like vanilla 1.8.9.**
 
@@ -50,14 +50,14 @@ The target is simple to state and hard to reach: **behave exactly like vanilla 1
 
 ## Size
 
-**90,039 lines** of code and documentation.
+**90,056 lines** of code and documentation.
 
 | Part | Files | Lines |
 |:--|--:|--:|
-| The server, in Rattle | 19 | 58,024 |
-| Tests, tools and benchmark, in Python | 68 | 27,775 |
-| Documentation | 13 | 4,240 |
-| **Total** | **100** | **90,039** |
+| The server, in Rattle | 19 | 58,025 |
+| Tests, tools and benchmark, in Python | 68 | 27,788 |
+| Documentation | 13 | 4,243 |
+| **Total** | **100** | **90,056** |
 
 <sub>Every line of the tracked <code>.rt</code>, <code>.py</code> and <code>.md</code> files, blank lines and comments included. Generated tables, images and saves are not counted.</sub>
 
@@ -136,7 +136,7 @@ You need **Linux x86-64 with AVX2** and **Python 3.11 or newer**.
 
 **1. Install Rattle (`v0.1.0-preview.2`)**
 
-RattleCraft is built and tested against Rattle **`v0.1.0-preview.2`** (`commit af85f4ed9041`, `rattle-foundation/rattle`).
+Rattlestone is built and tested against Rattle **`v0.1.0-preview.2`** (`commit af85f4ed9041`, `rattle-foundation/rattle`).
 
 ```sh
 curl -fsSL https://rattle-foundation.github.io/install.sh | sh -s -- --version v0.1.0-preview.2
@@ -150,7 +150,7 @@ cargo-rattle --version # expected: cargo rattle 0.1.0-preview.2+af85f4ed9041
 git clone https://github.com/PrivacyOnion/RattleCraft.git
 cd RattleCraft
 cargo-rattle build --release
-./target/release/rattlecraft 25565
+./target/release/rattlestone 25565
 ```
 
 **3. Join**
@@ -163,10 +163,10 @@ A fresh server starts with **no operators** — players have level `0` until you
 
 - **Command line** (repeatable, overrides saved level):
   ```sh
-  ./target/release/rattlecraft 25565 --op YourName
-  ./target/release/rattlecraft 25565 --op=Alice:4 --op Bob:2
+  ./target/release/rattlestone 25565 --op YourName
+  ./target/release/rattlestone 25565 --op=Alice:4 --op Bob:2
   ```
-- **`ops.txt`** next to where you start the server (one player per line, optional `:level` from `0` to `4`, default `4`, `#` comments; merged without duplicates and keeps existing operators from `rattlecraft-state.txt`):
+- **`ops.txt`** next to where you start the server (one player per line, optional `:level` from `0` to `4`, default `4`, `#` comments; merged without duplicates and keeps existing operators from `rattlestone-state.txt`):
   ```
   YourName
   Helper:2
@@ -182,7 +182,7 @@ A fresh server starts with **no operators** — players have level `0` until you
   help
   ```
 
-The world is saved in `rattlecraft-state.txt`, in the folder where you start the server. If only an old `aura-rattle-state.txt` is there, it is loaded once and left untouched.
+The world is saved in `rattlestone-state.txt`, in the folder where you start the server. If only an old `rattlecraft-state.txt` or `aura-rattle-state.txt` is there, it is loaded once and left untouched.
 
 > [!NOTE]
 > Online-mode authentication is not implemented yet, so anyone can join under any username. Pair operator rights with the whitelist on any shared network.
@@ -197,7 +197,7 @@ Create a `server.properties` file next to where you start the server.
 | Key | Default | Notes |
 |:--|:--|:--|
 | `server-port` | `25566` | Vanilla uses 25565. A port on the command line wins. |
-| `motd` | `RattleCraft v26 …` | Text in the server list |
+| `motd` | `Rattlestone v26 …` | Text in the server list |
 | `max-players` | `20` | From 1 to 1000 |
 | `view-distance` | `2` | Vanilla uses 10. Streaming is capped at 7. |
 | `level-seed` | `424242` | Positive whole numbers only for now |
@@ -224,7 +224,7 @@ Any other key is ignored without a message. For a server icon, put a 64 × 64 `s
 
 ## Before you host it
 
-RattleCraft is an experiment. It is fun to run with friends on a private network, and not ready for the open internet.
+Rattlestone is an experiment. It is fun to run with friends on a private network, and not ready for the open internet.
 
 - **Names are not verified.** The server runs in offline mode, so anyone can join under any name. Use the whitelist, and put the server behind a VPN or a trusted tunnel.
 - **It has not been played through with the real game client**, in either version. Tests speak the protocol directly.
@@ -239,7 +239,7 @@ flowchart LR
     client(["Minecraft 1.8.9 client"]) <-->|"protocol 47"| main
     modern(["Minecraft 1.21.1 client"]) <-->|"protocol 767"| translate
 
-    subgraph server ["RattleCraft"]
+    subgraph server ["Rattlestone"]
         main["<b>main.rt</b><br>network, tick loop, state"]
         bridges["<b>bridge/</b><br>connect rules to the live server"]
         rules["<b>rules/</b><br>world, gameplay, entities"]
@@ -311,7 +311,7 @@ One rule matters more than the others: a feature turns green only when a live te
 
 ## License
 
-RattleCraft is under the [Apache License 2.0](LICENSE), the same license as Rattle.
+Rattlestone is under the [Apache License 2.0](LICENSE), the same license as Rattle.
 
 <br>
 
@@ -321,6 +321,6 @@ RattleCraft is under the [Apache License 2.0](LICENSE), the same license as Ratt
 
 <br><br>
 
-<sub>RattleCraft is not affiliated with Mojang or Microsoft. Minecraft is a trademark of Mojang AB.</sub>
+<sub>Rattlestone is not affiliated with Mojang or Microsoft. Minecraft is a trademark of Mojang AB.</sub>
 
 </div>

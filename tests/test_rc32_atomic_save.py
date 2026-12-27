@@ -7,7 +7,7 @@ Spawns isolated servers on ephemeral ports (!= 25566) inside fresh tempdirs,
 stops strictly by PID (never pkill).
 
 Usage:
-    RATTLECRAFT_BIN=$PWD/target/release/rattlecraft python3 tests/test_rc32_atomic_save.py
+    RATTLESTONE_BIN=$PWD/target/release/rattlestone python3 tests/test_rc32_atomic_save.py
 """
 
 import json
@@ -26,13 +26,13 @@ import struct
 HOST = "127.0.0.1"
 TIMEOUT = 6.0
 REPO_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-BIN_PATH = os.environ.get("RATTLECRAFT_BIN") or os.path.join(
-    REPO_DIR, "target", "release", "rattlecraft"
+BIN_PATH = os.environ.get("RATTLESTONE_BIN") or os.path.join(
+    REPO_DIR, "target", "release", "rattlestone"
 )
 MAIN_RT = os.path.join(REPO_DIR, "src", "main.rt")
-STATE_NAME = "rattlecraft-state.txt"
-TMP_NAME = "rattlecraft-state.txt.tmp"
-BAK_NAME = "rattlecraft-state.txt.bak"
+STATE_NAME = "rattlestone-state.txt"
+TMP_NAME = "rattlestone-state.txt.tmp"
+BAK_NAME = "rattlestone-state.txt.bak"
 
 results = []
 
@@ -414,8 +414,8 @@ def run_static_checks():
     check(
         "static: load_state falls back to .bak and .tmp",
         m_load is not None
-        and "rattlecraft-state.txt.bak" in m_load.group(1)
-        and "rattlecraft-state.txt.tmp" in m_load.group(1)
+        and "rattlestone-state.txt.bak" in m_load.group(1)
+        and "rattlestone-state.txt.tmp" in m_load.group(1)
         and "save_is_valid(" in m_load.group(1),
     )
 
@@ -589,7 +589,7 @@ def run_live_tests():
             )
             check(
                 "live(c): log reports fallback to .bak",
-                "restaure depuis rattlecraft-state.txt.bak" in log2,
+                "restaure depuis rattlestone-state.txt.bak" in log2,
                 log2[-300:],
             )
             tf = bob.chat("/testforblock 11 70 11 42", 0.6)
@@ -737,7 +737,7 @@ def run_live_tests():
             check(
                 f"live(g/h): rejects {label} and falls back to .bak",
                 "endommage/invalide" in clog
-                and "restaure depuis rattlecraft-state.txt.bak" in clog
+                and "restaure depuis rattlestone-state.txt.bak" in clog
                 and any("reussi" in c and "bloc 41" in c for c in tf),
                 f"msgs={tf} log_tail={clog[-200:]!r}",
             )
@@ -810,7 +810,7 @@ def run_live_tests():
             tf = cl.chat("/testforblock 21 70 21 57", 0.6)
             check(
                 f"live(j): .tmp fallback when {label}",
-                "rattlecraft-state.txt.tmp" in tlog
+                "rattlestone-state.txt.tmp" in tlog
                 and any("reussi" in c and "bloc 57" in c for c in tf),
                 f"msgs={tf} log_tail={tlog[-220:]!r}",
             )

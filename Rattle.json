@@ -1,8 +1,8 @@
 {
-  "name": "rattlecraft",
+  "name": "rattlestone",
   "version": "0.1.0",
   "crates": {
-    "rattlecraft": {
+    "rattlestone": {
       "path": ".",
       "deps": [
         "std"

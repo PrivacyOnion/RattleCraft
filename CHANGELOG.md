@@ -40,6 +40,9 @@ called AURA-Rattle, are in [docs/history](docs/history/CHANGELOG-aura-v2-v26.md)
 - **Their doors, trapdoors, fences, gates and walls** (64 more blocks), plus the other 1.13+ walls and
   trapdoors; they open by hand and by redstone, and link to their neighbours. Not yet: signs, buttons and
   pressure plates of the new woods, the new non-block items (raw metals, netherite ingots) and world generation.
+- **The project is now Rattlestone** (other projects already use RattleCraft). The binary is
+  `target/release/rattlestone`, the save file `rattlestone-state.txt`, the variables `RATTLESTONE_*`.
+  A `rattlecraft-state.txt` world is loaded as it is.
 - **Fence gates open** when clicked (the server ignored the click, oak ones included).
 - **Minecraft 1.21.1 clients can join** (protocol 767), next to 1.8.9 ones: world, blocks, chat, entities,
   chests, furnaces and inventory. A first version, tested with a protocol client and mineflayer, not yet with

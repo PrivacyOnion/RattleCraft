@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""RattleCraft v19 B : cultures 1.8.9, effets joueur serveur, NBT slot.
+"""Rattlestone v19 B : cultures 1.8.9, effets joueur serveur, NBT slot.
 A lancer APRES integration de v19-parts/crops-effects-nbt.txt
 (avant integration : plantation/bonemeal/drops carotte/effets tickes/
 NBT nomme doivent echouer, c'est le but).

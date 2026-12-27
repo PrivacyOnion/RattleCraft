@@ -19,7 +19,7 @@ Live protocol-47 functional regression checks (ephemeral port, temp dir, --op):
      and EntStore authority paths without errors or disconnect.
 
 Usage:
-    RATTLECRAFT_BIN=$PWD/target/release/rattlecraft python3 tests/test_rc41_no_tick_copy.py
+    RATTLESTONE_BIN=$PWD/target/release/rattlestone python3 tests/test_rc41_no_tick_copy.py
 """
 import os
 import re
@@ -35,8 +35,8 @@ import zlib
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 MAIN_RT = os.path.join(REPO_ROOT, "src", "main.rt")
 BIN_PATH = os.environ.get(
-    "RATTLECRAFT_BIN",
-    os.path.join(REPO_ROOT, "target", "release", "rattlecraft"),
+    "RATTLESTONE_BIN",
+    os.path.join(REPO_ROOT, "target", "release", "rattlestone"),
 )
 
 RESULTS = []
@@ -372,7 +372,7 @@ def run_live_checks():
         for dz in range(5):
             state_lines.append(f"E 0 140 80 {140 + dz} 16")
             state_lines.append(f"E 0 140 81 {140 + dz} 16")
-        with open(os.path.join(tmp, "rattlecraft-state.txt"), "w", encoding="utf-8") as f:
+        with open(os.path.join(tmp, "rattlestone-state.txt"), "w", encoding="utf-8") as f:
             f.write("\n".join(state_lines) + "\n")
 
         with open(os.path.join(tmp, "server.properties"), "w", encoding="utf-8") as f:

@@ -13,7 +13,7 @@ Static checks run always against src/main.rt:
 - verifies save_state / load_state keep the legacy `E dim x y z state` format;
 - verifies no direct flat `.edits.iter()` / `edits_ref(...).iter()` scans remain.
 
-Live checks run when RATTLECRAFT_BIN points to a compiled server binary:
+Live checks run when RATTLESTONE_BIN points to a compiled server binary:
 1. Legacy v26 save file with positive, boundary, negative, and far coordinates
    loads unchanged and serves exact block states in real 0x21 chunk packets.
 2. Cross-chunk light halo propagates torches/glowstone across +/-X, +/-Z, and
@@ -25,7 +25,7 @@ Live checks run when RATTLECRAFT_BIN points to a compiled server binary:
 Run static only:
     python3 tests/test_rc42_chunk_edits.py
 Run static + live:
-    RATTLECRAFT_BIN=$PWD/target/release/rattlecraft python3 tests/test_rc42_chunk_edits.py
+    RATTLESTONE_BIN=$PWD/target/release/rattlestone python3 tests/test_rc42_chunk_edits.py
 """
 import os
 import re
@@ -395,7 +395,7 @@ def run_live_legacy_and_light(bin_path):
         print(f"{'PASS' if ok else 'FAIL'} [live]: {name}{suffix}", flush=True)
 
     with tempfile.TemporaryDirectory(prefix="rc42-live-") as tmpdir:
-        state_path = os.path.join(tmpdir, "rattlecraft-state.txt")
+        state_path = os.path.join(tmpdir, "rattlestone-state.txt")
         # Positive, boundary, negative, and far coordinates + cross-chunk light sources.
         block_edits = [
             # (x, y, z, state)
@@ -509,14 +509,14 @@ def run_live_legacy_and_light(bin_path):
 def main():
     static_fail, static_total = run_static_checks()
     live_fail = live_total = 0
-    bin_path = os.environ.get("RATTLECRAFT_BIN")
+    bin_path = os.environ.get("RATTLESTONE_BIN")
     if bin_path:
         if not os.path.isfile(bin_path):
-            print(f"FAIL: RATTLECRAFT_BIN not found: {bin_path}")
+            print(f"FAIL: RATTLESTONE_BIN not found: {bin_path}")
             return 1
         live_fail, live_total = run_live_legacy_and_light(bin_path)
     else:
-        print("INFO: RATTLECRAFT_BIN not set; live checks skipped.")
+        print("INFO: RATTLESTONE_BIN not set; live checks skipped.")
 
     total_fail = static_fail + live_fail
     total = static_total + live_total

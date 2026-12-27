@@ -4,7 +4,7 @@
 test_v5, test_v8 and test_v9 use welcome, home, economy and kit as an operator.
 This suite covers a normal player: the protected spawn, and coins earned by mining.
 
-    RATTLECRAFT_BIN=$PWD/target/release/rattlecraft python3 tests/test_rc54_plugins.py
+    RATTLESTONE_BIN=$PWD/target/release/rattlestone python3 tests/test_rc54_plugins.py
 """
 import glob
 import os

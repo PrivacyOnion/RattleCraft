@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""Reproducible protocol-47 benchmark harness for RattleCraft (RC-40).
+"""Reproducible protocol-47 benchmark harness for Rattlestone (RC-40).
 
 Uses Python 3 stdlib only. Spawns the server on an ephemeral localhost port
 inside a temporary directory, optionally generates a deterministic
-`rattlecraft-state.txt` with N distinct block edits, connects offline
+`rattlestone-state.txt` with N distinct block edits, connects offline
 protocol-47 bot clients, measures tick times (via opt-in server telemetry
-`RATTLECRAFT_BENCH_TICKS=1`), memory (VmRSS / VmHWM), login latency, chunk
+`RATTLESTONE_BENCH_TICKS=1`), memory (VmRSS / VmHWM), login latency, chunk
 delivery, and wire bandwidth.
 
 Example:
@@ -512,7 +512,7 @@ def collect_metadata(repo_root: Path, binary_path: Path) -> Dict[str, Any]:
 
 
 def generate_edits_state_file(state_path: Path, edit_count: int) -> Dict[str, Any]:
-    """Deterministically generate `rattlecraft-state.txt` matching `load_state`.
+    """Deterministically generate `rattlestone-state.txt` matching `load_state`.
 
     Format verified against `src/main.rt` (`load_state`):
         E <dim> <x> <y> <z> <state>
@@ -656,7 +656,7 @@ def run_scenario(
         (tmp_path / "server.properties").write_text(props, encoding="utf-8")
 
         gen_t0 = time.monotonic()
-        state_gen = generate_edits_state_file(tmp_path / "rattlecraft-state.txt", edits)
+        state_gen = generate_edits_state_file(tmp_path / "rattlestone-state.txt", edits)
         gen_s = time.monotonic() - gen_t0
         if edits > 0:
             print(
@@ -666,8 +666,8 @@ def run_scenario(
             )
 
         env = os.environ.copy()
-        env["RATTLECRAFT_BENCH_TICKS"] = "1"
-        env["RATTLECRAFT_BENCH_LOG"] = str(tick_log)
+        env["RATTLESTONE_BENCH_TICKS"] = "1"
+        env["RATTLESTONE_BENCH_LOG"] = str(tick_log)
 
         proc: Optional[subprocess.Popen[str]] = None
         stderr_lines: List[str] = []
@@ -917,7 +917,7 @@ def render_markdown(report: Dict[str, Any]) -> str:
     meta = report["metadata"]
     cfg = report["config"]
     lines: List[str] = []
-    lines.append("# RattleCraft v26 Benchmark Baseline (RC-40)")
+    lines.append("# Rattlestone v26 Benchmark Baseline (RC-40)")
     lines.append("")
     lines.append(f"- **Commit**: `{meta['git_commit']}` (dirty: `{meta['git_dirty']}`)")
     lines.append(f"- **Timestamp (UTC)**: `{meta['timestamp_utc']}`")
@@ -992,8 +992,8 @@ def render_markdown(report: Dict[str, Any]) -> str:
     lines.append("")
     lines.append("## Methodology Notes")
     lines.append("")
-    lines.append("- **Tick timing**: Opt-in telemetry inside `world_tick` enabled via `RATTLECRAFT_BENCH_TICKS=1` and written to `RATTLECRAFT_BENCH_LOG`. Measures full tick body before the 50 ms sleep (`tick_start.elapsed().as_micros()`). Table shows steady-state window ticks (after login burst). Full run including login burst is stored under `tick_ms_all` in JSON.")
-    lines.append("- **Edits generation**: Deterministic `rattlecraft-state.txt` (`E 0 x y z state`) with 500 edits near spawn (`y=80..84`) and remaining edits spread across `-2000..1980` (`step=20`, `y=60..62`) using benign solid blocks (stone, cobblestone, planks, gold, bricks). Verified end-to-end via `[bench_state] edits_ow=<n>` logged immediately after `load_state`.")
+    lines.append("- **Tick timing**: Opt-in telemetry inside `world_tick` enabled via `RATTLESTONE_BENCH_TICKS=1` and written to `RATTLESTONE_BENCH_LOG`. Measures full tick body before the 50 ms sleep (`tick_start.elapsed().as_micros()`). Table shows steady-state window ticks (after login burst). Full run including login burst is stored under `tick_ms_all` in JSON.")
+    lines.append("- **Edits generation**: Deterministic `rattlestone-state.txt` (`E 0 x y z state`) with 500 edits near spawn (`y=80..84`) and remaining edits spread across `-2000..1980` (`step=20`, `y=60..62`) using benign solid blocks (stone, cobblestone, planks, gold, bricks). Verified end-to-end via `[bench_state] edits_ow=<n>` logged immediately after `load_state`.")
     lines.append("- **Login latency**: Measured from TCP connect start to receipt of `0x08` Player Position And Look (after `0x01` Join Game and the initial 5×5 chunk burst at `view-distance=2`). Bots respond to `0x00` Keep Alive and confirm `0x08` with `0x06`.")
     lines.append("- **Bandwidth**: Real TCP wire bytes (including VarInt framing and zlib compression). Steady-state columns cover the quiet post-login window; `Login Burst S2C kbps` covers the login + initial chunk burst window.")
     lines.append("- **Memory**: `VmRSS` (end of steady state) and `VmHWM` (kernel peak RSS) from `/proc/<pid>/status`.")
@@ -1016,11 +1016,11 @@ def parse_int_list(raw: str) -> List[int]:
 
 def main() -> int:
     repo_root = Path(__file__).resolve().parent.parent
-    parser = argparse.ArgumentParser(description="RattleCraft protocol-47 benchmark harness (RC-40)")
+    parser = argparse.ArgumentParser(description="Rattlestone protocol-47 benchmark harness (RC-40)")
     parser.add_argument(
         "--bin",
-        default=os.environ.get("RATTLECRAFT_BIN", str(repo_root / "target/release/rattlecraft")),
-        help="Path to rattlecraft server binary",
+        default=os.environ.get("RATTLESTONE_BIN", str(repo_root / "target/release/rattlestone")),
+        help="Path to rattlestone server binary",
     )
     parser.add_argument("--players", default=None, help="Comma-separated player counts (default: 1,25,50,100)")
     parser.add_argument("--edits", default=None, help="Comma-separated edit counts (default: 0,100000)")
@@ -1049,7 +1049,7 @@ def main() -> int:
 
     metadata = collect_metadata(repo_root, binary_path)
     print(
-        f"RattleCraft Benchmark (commit={metadata['git_commit_short']}, "
+        f"Rattlestone Benchmark (commit={metadata['git_commit_short']}, "
         f"cpu={metadata['cpu_model']}, cores={metadata['logical_cores']}, ram={metadata['total_ram_mb']} MiB)",
         flush=True,
     )

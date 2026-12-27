@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""RattleCraft v17: Q/drop, PvP, ender chest, enclume, lait/pomme,
+"""Rattlestone v17: Q/drop, PvP, ender chest, enclume, lait/pomme,
 peche, mort/respawn, sprint, aventure, random tick (canne).
 Serveur frais requis. Usage: python3 test_v17.py <port>"""
 import os, struct, sys, time

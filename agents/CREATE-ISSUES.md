@@ -4,7 +4,7 @@
 
 # Issue playbook
 
-**Instructions for the agent that fills the RattleCraft tracker.**<br>
+**Instructions for the agent that fills the Rattlestone tracker.**<br>
 52 issues, 6 milestones, 1 script. Safe to run twice.
 
 </div>
@@ -57,7 +57,7 @@ python3 /tmp/create_issues.py agents/CREATE-ISSUES.md --apply
 import json, re, subprocess, sys, time
 
 REPO = "PrivacyOnion/RattleCraft"
-MARK = "<!-- rattlecraft-children -->"
+MARK = "<!-- rattlestone-children -->"
 LABELS = {
     "P0": ("FF4F64", "Blocks the milestone"),
     "P1": ("FFB81C", "Needed for the milestone"),
@@ -199,7 +199,7 @@ This part is for whoever picks one up, human or agent.
 **Why.** The tests moved into `tests/`, but the three v26 matrices still look for the binary next to themselves, in `tests/target/release/aura_rattle`. See `test_v26_live_world.py:27`, `test_v26_live_gameplay.py:30` and `test_v26_live_entities.py:32`. Several other suites use `sys.path.insert(0, ".")`, so they only work when started from inside `tests/`.
 
 **Do**
-- Resolve the binary in one shared helper: the `RATTLECRAFT_BIN` variable first, then the repository root.
+- Resolve the binary in one shared helper: the `RATTLESTONE_BIN` variable first, then the repository root.
 - Make every suite import its siblings from its own folder.
 
 **Done when**
@@ -245,13 +245,13 @@ This part is for whoever picks one up, human or agent.
 **Done when**
 - [ ] `LICENSE` exists and the README names it
 
-#### RC-06 Finish the rename from AURA-Rattle to RattleCraft
+#### RC-06 Finish the rename from AURA-Rattle to Rattlestone
 `labels: refactor, P1` `parent: none`
 
 **Why.** The old name is still in the binary (`aura_rattle`), the startup line, the default server-list text, the save file (`aura-rattle-state.txt`), the docs and the tests.
 
 **Do**
-- Rename the binary to `rattlecraft` and update visible text, docs and tests.
+- Rename the binary to `rattlestone` and update visible text, docs and tests.
 - Rename the save file. On start, if only the old file exists, load it and write the new one. Keep the old file untouched.
 - Keep the `.aura` plugin extension working.
 

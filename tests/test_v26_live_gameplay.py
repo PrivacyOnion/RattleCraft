@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""RattleCraft v26: Live TCP Protocol 47 Gameplay Proof Suite.
+"""Rattlestone v26: Live TCP Protocol 47 Gameplay Proof Suite.
 
 Covers EVERY yellow (🟡) row in Categories 6, 7, 8, 9, 10, 11, 12, 18, 19 of
 FEATURES-RATTLE.md (75 rows total; Category 10 already has 0 yellow rows and
 red 1.9+ rows Meule / Bouclier are intentionally excluded).
 
 Isolation:
-  - Spawns `./target/release/rattlecraft` on an ephemeral free port (never 25566)
+  - Spawns `./target/release/rattlestone` on an ephemeral free port (never 25566)
     inside a fresh temporary working directory.
   - Cleans up strictly via child PID termination (terminate -> wait -> kill).
   - Writes `/tmp/v26_proof_gameplay.json` mapping each EXACT French row name
@@ -323,7 +323,7 @@ def main():
     binary = require_server_bin()
 
     port = find_free_port()
-    tmpdir = tempfile.mkdtemp(prefix="rattlecraft_v26_gameplay_")
+    tmpdir = tempfile.mkdtemp(prefix="rattlestone_v26_gameplay_")
     props_path = os.path.join(tmpdir, "server.properties")
     with open(props_path, "w", encoding="utf-8") as f:
         f.write(

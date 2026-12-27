@@ -1,7 +1,7 @@
-# RattleCraft — tableau des fonctionnalités
+# Rattlestone — tableau des fonctionnalités
 
 > Checklist de suivi **Minecraft Java 1.8.9 (protocole 47)** pour le serveur
-> RattleCraft (nommé AURA-Rattle avant la v27), reprenant la structure et les 329 fonctionnalités de
+> Rattlestone (nommé AURA-Rattle avant la v27), reprenant la structure et les 329 fonctionnalités de
 > `~/workspace/minecraft-custom/FEATURES.md` (serveur Rust AURA).
 > **Colonne v2 : état honnête au 24 décembre 2026**, vérifié dans
 > `src/main.rt` (~1 515 lignes), `README.md` et `test_v2.py` (17/17 faux clients).

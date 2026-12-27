@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
-"""RC-06: a world saved under the old name (aura-rattle-state.txt) opens without loss.
+"""RC-06: a world saved under an old name (aura-rattle- or rattlecraft-state.txt) opens without loss.
 
 Checks, on a real server:
-  a) the old save is loaded, and the next save writes rattlecraft-state.txt
+  a) the old save is loaded, and the next save writes rattlestone-state.txt
      with the same block, while the old file keeps every byte;
   b) once the new save exists, the old one is ignored;
-  c) a damaged old save falls back to its own .bak.
+  c) a damaged old save falls back to its own .bak;
+  d) a rattlecraft-state.txt save is loaded, wins over an aura-rattle one, and stays untouched.
 
-    RATTLECRAFT_BIN=$PWD/target/release/rattlecraft python3 tests/test_rc06_migration.py
+    RATTLESTONE_BIN=$PWD/target/release/rattlestone python3 tests/test_rc06_migration.py
 """
 import os
 import shutil
@@ -18,7 +19,8 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from _server_bin import require_server_bin
 import test_rc32_atomic_save as rc32
 
-OLD, NEW = "aura-rattle-state.txt", "rattlecraft-state.txt"
+OLD, NEW = "aura-rattle-state.txt", "rattlestone-state.txt"
+CRAFT = "rattlecraft-state.txt"  # the name used from the first rename to the second
 POS = "20 70 20"
 IRON, GOLD = 42, 41
 RESULTS = []
@@ -87,6 +89,16 @@ def main():
         write(d, OLD + ".bak", save(GOLD))
         ok, seen = block_there(d, GOLD)
         check("c) damaged old save falls back to its .bak", ok, seen)
+
+        d = tempfile.mkdtemp(prefix="rc06_")
+        dirs.append(d)
+        write(d, OLD, save(GOLD))
+        write(d, CRAFT, save(IRON))
+        ok, seen = block_there(d, IRON, then_save=True)
+        check("d) the later old name wins", ok, seen)
+        new = read(d, NEW)
+        check("d) it is saved under the new name", new is not None and f"E 0 {POS} {IRON << 4}\n" in new, (new or "")[:200])
+        check("d) old files are untouched", read(d, CRAFT) == save(IRON) and read(d, OLD) == save(GOLD))
     finally:
         for d in dirs:
             shutil.rmtree(d, ignore_errors=True)

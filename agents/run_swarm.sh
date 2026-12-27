@@ -35,7 +35,7 @@ declare -a TASKS=(
 for entry in "${TASKS[@]}"; do
   name="${entry%%|*}"; task="${entry#*|}"
   (
-    timeout 1800 vibe --model mistral-5-nano --auto-approve -p "Tu es un agent Mistral du swarm RattleCraft (serveur Minecraft 1.8.9 protocole 47 offline en Rattle Foundation, environ 51 200 lignes, 177/329 verts stricts, repo courant). Mission: $task Lis les fichiers concernes avant de conclure. Ecris ton rapport complet dans agents/reports/$name.md (diagnostic, preuves fichier:ligne, correctifs exacts, tests de preuve live a lancer). Ne modifie AUCUN fichier src/ ni FEATURES.md: rapport seulement. Sois precis, zero faux vert." > "agents/reports/$name.log" 2>&1
+    timeout 1800 vibe --model mistral-5-nano --auto-approve -p "Tu es un agent Mistral du swarm Rattlestone (serveur Minecraft 1.8.9 protocole 47 offline en Rattle Foundation, environ 51 200 lignes, 177/329 verts stricts, repo courant). Mission: $task Lis les fichiers concernes avant de conclure. Ecris ton rapport complet dans agents/reports/$name.md (diagnostic, preuves fichier:ligne, correctifs exacts, tests de preuve live a lancer). Ne modifie AUCUN fichier src/ ni FEATURES.md: rapport seulement. Sois precis, zero faux vert." > "agents/reports/$name.log" 2>&1
     echo "$name done $?" >> agents/reports/_done.txt
   ) &
 done

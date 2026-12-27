@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """
-RattleCraft v26 — Live World Physics Proof Suite (Protocol 47, Minecraft 1.8.9).
+Rattlestone v26 — Live World Physics Proof Suite (Protocol 47, Minecraft 1.8.9).
 
-Spawns isolated ./target/release/rattlecraft instances on ephemeral ports inside
+Spawns isolated ./target/release/rattlestone instances on ephemeral ports inside
 fresh /tmp directories (NEVER touches port 25566, NEVER uses pkill -f).
 
 Tests all 100 yellow rows in Categories 1, 2, 3, 4, 5, and 21 of FEATURES-RATTLE.md
@@ -132,7 +132,7 @@ def free_port():
 class IsolatedServer:
     def __init__(self, properties=None, ops=None):
         self.port = free_port()
-        self.tmpdir = tempfile.mkdtemp(prefix="rattlecraft-v26-world-")
+        self.tmpdir = tempfile.mkdtemp(prefix="rattlestone-v26-world-")
         self.ops = list(ops) if ops else []
         props = {"server-port": str(self.port), "max-players": "10"}
         if properties:

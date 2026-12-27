@@ -2,8 +2,8 @@
 """Unit test for RC-02 (issue #9): shared server binary resolution & sibling imports.
 
 No server needed. Tests:
-  - resolve_server_bin() priority: RATTLECRAFT_BIN > target/release/rattlecraft
-    > <repo_root>/target/release/rattlecraft
+  - resolve_server_bin() priority: RATTLESTONE_BIN > target/release/rattlestone
+    > <repo_root>/target/release/rattlestone
   - require_server_bin() exits with code 2 and prints a single clear message on
     stderr when the binary is missing or not executable
   - clean import of the 12 updated suites and the 3 v26 live suites from both
@@ -62,20 +62,20 @@ def _make_file(path, executable=False):
 def test_resolve_and_require():
     checks = []
     orig_root = sb.REPO_ROOT
-    orig_env = os.environ.get("RATTLECRAFT_BIN")
+    orig_env = os.environ.get("RATTLESTONE_BIN")
     try:
         with tempfile.TemporaryDirectory(prefix="rc02-paths-") as tmp:
             sb.REPO_ROOT = tmp
-            os.environ.pop("RATTLECRAFT_BIN", None)
+            os.environ.pop("RATTLESTONE_BIN", None)
 
-            # 1. Nothing exists -> default rattlecraft fallback
-            expected_default = os.path.join(tmp, "target", "release", "rattlecraft")
+            # 1. Nothing exists -> default rattlestone fallback
+            expected_default = os.path.join(tmp, "target", "release", "rattlestone")
             got = sb.resolve_server_bin()
-            checks.append(("default fallback is rattlecraft", got == expected_default))
+            checks.append(("default fallback is rattlestone", got == expected_default))
 
-            # 2. Only rattlecraft exists
+            # 2. Only rattlestone exists
             _make_file(expected_default, executable=False)
-            checks.append(("finds rattlecraft when present",
+            checks.append(("finds rattlestone when present",
                            sb.resolve_server_bin() == expected_default))
 
             # 3. A binary with the name from before RC-06 is never picked up
@@ -85,26 +85,26 @@ def test_resolve_and_require():
             checks.append(("ignores the old aura_rattle binary",
                            sb.resolve_server_bin() == rc_bin))
 
-            # 4. Empty or whitespace-only RATTLECRAFT_BIN is ignored
-            os.environ["RATTLECRAFT_BIN"] = ""
-            checks.append(("empty RATTLECRAFT_BIN ignored",
+            # 4. Empty or whitespace-only RATTLESTONE_BIN is ignored
+            os.environ["RATTLESTONE_BIN"] = ""
+            checks.append(("empty RATTLESTONE_BIN ignored",
                            sb.resolve_server_bin() == rc_bin))
-            os.environ["RATTLECRAFT_BIN"] = "   \t  "
-            checks.append(("whitespace-only RATTLECRAFT_BIN ignored",
+            os.environ["RATTLESTONE_BIN"] = "   \t  "
+            checks.append(("whitespace-only RATTLESTONE_BIN ignored",
                            sb.resolve_server_bin() == rc_bin))
 
-            # 4b. Relative RATTLECRAFT_BIN resolves to an absolute path
-            rel_bin = os.path.join(".", "target", "release", "rattlecraft")
-            os.environ["RATTLECRAFT_BIN"] = rel_bin
+            # 4b. Relative RATTLESTONE_BIN resolves to an absolute path
+            rel_bin = os.path.join(".", "target", "release", "rattlestone")
+            os.environ["RATTLESTONE_BIN"] = rel_bin
             rel_resolved = sb.resolve_server_bin()
-            checks.append(("relative RATTLECRAFT_BIN resolves to abspath",
+            checks.append(("relative RATTLESTONE_BIN resolves to abspath",
                            os.path.isabs(rel_resolved)
                            and rel_resolved == os.path.abspath(rel_bin)))
 
-            # 5. Non-empty RATTLECRAFT_BIN overrides everything
+            # 5. Non-empty RATTLESTONE_BIN overrides everything
             custom_bin = os.path.join(tmp, "custom", "my_server")
-            os.environ["RATTLECRAFT_BIN"] = custom_bin
-            checks.append(("RATTLECRAFT_BIN overrides candidates",
+            os.environ["RATTLESTONE_BIN"] = custom_bin
+            checks.append(("RATTLESTONE_BIN overrides candidates",
                            sb.resolve_server_bin() == custom_bin))
 
             # 6. require_server_bin() with missing file -> clear msg + exit 2
@@ -123,7 +123,7 @@ def test_resolve_and_require():
             checks.append(("require_server_bin missing names path and hints",
                            custom_bin in err
                            and "cargo-rattle build --release" in err
-                           and "RATTLECRAFT_BIN=/path/to/binary" in err))
+                           and "RATTLESTONE_BIN=/path/to/binary" in err))
 
             # 7. require_server_bin() with non-executable file -> exit 2
             _make_file(custom_bin, executable=False)
@@ -144,9 +144,9 @@ def test_resolve_and_require():
     finally:
         sb.REPO_ROOT = orig_root
         if orig_env is None:
-            os.environ.pop("RATTLECRAFT_BIN", None)
+            os.environ.pop("RATTLESTONE_BIN", None)
         else:
-            os.environ["RATTLECRAFT_BIN"] = orig_env
+            os.environ["RATTLESTONE_BIN"] = orig_env
 
     return checks
 
@@ -191,7 +191,7 @@ def test_v26_missing_binary_message():
     with tempfile.TemporaryDirectory(prefix="rc02-missing-") as tmp:
         missing = os.path.join(tmp, "does_not_exist")
         env = dict(os.environ)
-        env["RATTLECRAFT_BIN"] = missing
+        env["RATTLESTONE_BIN"] = missing
         env.pop("PYTHONPATH", None)
 
         for mod in V26_LIVE_MODULES:
@@ -209,7 +209,7 @@ def test_v26_missing_binary_message():
                 and len(err_lines) == 1
                 and missing in proc.stderr
                 and "cargo-rattle build --release" in proc.stderr
-                and "RATTLECRAFT_BIN=/path/to/binary" in proc.stderr
+                and "RATTLESTONE_BIN=/path/to/binary" in proc.stderr
                 and "Traceback" not in proc.stderr
             )
             detail = (
@@ -227,9 +227,9 @@ def test_teleport_confirm_scenarios():
     # Run test_teleport_confirm.py in isolated temp repo copies so we never
     # leave dummy binaries inside the real repository target/ directory.
     scenarios = [
-        ("rattlecraft candidate", "rattlecraft", None),
-        ("relative RATTLECRAFT_BIN", None, "./target/release/rattlecraft"),
-        ("relative custom RATTLECRAFT_BIN", None, "rel/dir/custom_srv"),
+        ("rattlestone candidate", "rattlestone", None),
+        ("relative RATTLESTONE_BIN", None, "./target/release/rattlestone"),
+        ("relative custom RATTLESTONE_BIN", None, "rel/dir/custom_srv"),
     ]
     for label, candidate_name, env_override in scenarios:
         with tempfile.TemporaryDirectory(prefix="rc02-tp-") as tmp:
@@ -247,9 +247,9 @@ def test_teleport_confirm_scenarios():
             env = dict(os.environ)
             env.pop("PYTHONPATH", None)
             if env_override is None:
-                env.pop("RATTLECRAFT_BIN", None)
+                env.pop("RATTLESTONE_BIN", None)
             else:
-                env["RATTLECRAFT_BIN"] = env_override
+                env["RATTLESTONE_BIN"] = env_override
             proc = subprocess.run(
                 [sys.executable, os.path.join(tmp_tests, "test_teleport_confirm.py")],
                 cwd=tmp,

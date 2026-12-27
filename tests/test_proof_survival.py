@@ -333,7 +333,7 @@ def save_on_stop():
 @proof("Autosave périodique si modifications")
 def autosave():
     with Arena() as w:
-        w.a.setblock(9, FLOOR + 3, 9, 57); path = os.path.join(w.srv.tmpdir, "rattlecraft-state.txt")
+        w.a.setblock(9, FLOOR + 3, 9, 57); path = os.path.join(w.srv.tmpdir, "rattlestone-state.txt")
         want = f"9 {FLOOR + 3} 9 {57 << 4}"; t = time.monotonic(); text = ""
         while time.monotonic() - t < 75 and want not in text:
             time.sleep(1); text = open(path).read() if os.path.exists(path) else ""

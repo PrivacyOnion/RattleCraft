@@ -1,4 +1,4 @@
-// RattleCraft : clients Minecraft 1.21.1 (protocole 767).
+// Rattlestone : clients Minecraft 1.21.1 (protocole 767).
 //
 // Le jeu parle 1.8.9 (protocole 47) partout ; ce module traduit a la
 // frontiere : `outgoing` reecrit chaque paquet envoye a un client moderne,

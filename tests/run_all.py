@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Unified test runner for RattleCraft (RC-03).
+"""Unified test runner for Rattlestone (RC-03).
 
 Runs offline unit/selftest suites and live Protocol 47 suites in isolation:
 each live suite receives a fresh temporary working directory (clean world)
@@ -32,7 +32,7 @@ from typing import Callable, Dict, List, Optional, Tuple
 
 TESTS_DIR = Path(__file__).resolve().parent
 REPO_ROOT = TESTS_DIR.parent
-DEFAULT_JSON = "/tmp/rattlecraft_test_results.json"
+DEFAULT_JSON = "/tmp/rattlestone_test_results.json"
 PROTECTED_PORT = 25566
 DEFAULT_SUITE_TIMEOUT = 180
 DEFAULT_HEAVY_TIMEOUT = 600
@@ -112,7 +112,7 @@ SUITES: Tuple[SuiteSpec, ...] = (
         name="test_rc31_neg_coords.py:static",
         file="test_rc31_neg_coords.py",
         kind="unit",
-        notes="static negative-coordinate check (RC-31); clears RATTLECRAFT_BIN so live phase is skipped",
+        notes="static negative-coordinate check (RC-31); clears RATTLESTONE_BIN so live phase is skipped",
     ),
     SuiteSpec(
         name="test_teleport_confirm.py",
@@ -249,7 +249,7 @@ SUITES: Tuple[SuiteSpec, ...] = (
         name="test_rc30_ops_closed.py",
         file="test_rc30_ops_closed.py",
         kind="self_managed",
-        notes="static + self-managed RC-30 op-access checks; receives RATTLECRAFT_BIN (excluded by --fast)",
+        notes="static + self-managed RC-30 op-access checks; receives RATTLESTONE_BIN (excluded by --fast)",
     ),
     SuiteSpec(
         name="test_rc19_fluids.py",
@@ -261,13 +261,13 @@ SUITES: Tuple[SuiteSpec, ...] = (
         name="test_rc31_neg_coords.py",
         file="test_rc31_neg_coords.py",
         kind="self_managed",
-        notes="static + self-managed RC-31 4-quadrant live checks; receives RATTLECRAFT_BIN (excluded by --fast)",
+        notes="static + self-managed RC-31 4-quadrant live checks; receives RATTLESTONE_BIN (excluded by --fast)",
     ),
     SuiteSpec(
         name="test_rc33_fuzz_packets.py",
         file="test_rc33_fuzz_packets.py",
         kind="self_managed",
-        notes="self-managed RC-33 malformed-packet regressions + fuzzer; receives RATTLECRAFT_BIN (excluded by --fast)",
+        notes="self-managed RC-33 malformed-packet regressions + fuzzer; receives RATTLESTONE_BIN (excluded by --fast)",
     ),
     SuiteSpec(
         name="test_rc06_migration.py",
@@ -425,19 +425,19 @@ SUITES: Tuple[SuiteSpec, ...] = (
         name="test_v26_live_world.py",
         file="test_v26_live_world.py",
         kind="self_managed",
-        notes="self-managed server; receives RATTLECRAFT_BIN (excluded by --fast)",
+        notes="self-managed server; receives RATTLESTONE_BIN (excluded by --fast)",
     ),
     SuiteSpec(
         name="test_v26_live_gameplay.py",
         file="test_v26_live_gameplay.py",
         kind="self_managed",
-        notes="self-managed server; receives RATTLECRAFT_BIN (excluded by --fast)",
+        notes="self-managed server; receives RATTLESTONE_BIN (excluded by --fast)",
     ),
     SuiteSpec(
         name="test_v26_live_entities.py",
         file="test_v26_live_entities.py",
         kind="self_managed",
-        notes="self-managed server; receives RATTLECRAFT_BIN (excluded by --fast)",
+        notes="self-managed server; receives RATTLESTONE_BIN (excluded by --fast)",
     ),
 )
 
@@ -447,10 +447,10 @@ def _available_suites() -> List[SuiteSpec]:
 
 
 def _resolve_binary(cli_bin: Optional[str]) -> Tuple[Optional[Path], str]:
-    """Resolve server binary path: --bin > RATTLECRAFT_BIN > release defaults."""
+    """Resolve server binary path: --bin > RATTLESTONE_BIN > release defaults."""
     explicit_sources = [
         ("--bin", cli_bin),
-        ("RATTLECRAFT_BIN", os.environ.get("RATTLECRAFT_BIN")),
+        ("RATTLESTONE_BIN", os.environ.get("RATTLESTONE_BIN")),
     ]
     for source, value in explicit_sources:
         if value:
@@ -461,7 +461,7 @@ def _resolve_binary(cli_bin: Optional[str]) -> Tuple[Optional[Path], str]:
             return None, f"{source} points to {value!r}, which is {reason}"
 
     defaults = [
-        REPO_ROOT / "target" / "release" / "rattlecraft",
+        REPO_ROOT / "target" / "release" / "rattlestone",
     ]
     for p in defaults:
         if p.is_file() and os.access(p, os.X_OK):
@@ -469,7 +469,7 @@ def _resolve_binary(cli_bin: Optional[str]) -> Tuple[Optional[Path], str]:
 
     tried = ", ".join(str(p) for p in defaults)
     return None, (
-        "No server binary found. Checked --bin, RATTLECRAFT_BIN, and defaults: "
+        "No server binary found. Checked --bin, RATTLESTONE_BIN, and defaults: "
         f"{tried}"
     )
 
@@ -555,11 +555,11 @@ def _build_env(
     tests_str = str(TESTS_DIR)
     env["PYTHONPATH"] = f"{tests_str}:{existing_pp}" if existing_pp else tests_str
     env["PYTHONUNBUFFERED"] = "1"
-    env.setdefault("RATTLECRAFT_TEST_SUFFIX", TEST_SUFFIX)
+    env.setdefault("RATTLESTONE_TEST_SUFFIX", TEST_SUFFIX)
     if clear_bin:
-        env.pop("RATTLECRAFT_BIN", None)
+        env.pop("RATTLESTONE_BIN", None)
     elif bin_path is not None:
-        env["RATTLECRAFT_BIN"] = str(bin_path)
+        env["RATTLESTONE_BIN"] = str(bin_path)
     if extra:
         env.update(extra)
     return env
@@ -656,7 +656,7 @@ def _run_live_suite(
     any_timeout = False
     last_port: Optional[int] = None
 
-    with tempfile.TemporaryDirectory(prefix=f"rattlecraft-{suite.file}-") as raw_tmp:
+    with tempfile.TemporaryDirectory(prefix=f"rattlestone-{suite.file}-") as raw_tmp:
         tmpdir = Path(raw_tmp)
         for phase_idx, (phase_name, phase_args, phase_env) in enumerate(phases_spec):
             port = _find_free_port(exclude=used_ports)
@@ -795,7 +795,7 @@ def _write_json(path: Path, payload: Dict) -> None:
 
 def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Run RattleCraft test suites with isolated clean worlds and JSON reporting."
+        description="Run Rattlestone test suites with isolated clean worlds and JSON reporting."
     )
     parser.add_argument("--list", action="store_true", help="List available suites and exit.")
     parser.add_argument(
@@ -849,7 +849,7 @@ def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
         "--bin",
         dest="bin_path",
         default=None,
-        help="Path to the RattleCraft server binary (overrides RATTLECRAFT_BIN).",
+        help="Path to the Rattlestone server binary (overrides RATTLESTONE_BIN).",
     )
     parser.add_argument(
         "--op",

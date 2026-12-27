@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """RC-33 (#36): Deterministic malformed-packet fuzzer + regression suite.
 
-Stdlib only. Launches an isolated RattleCraft server in a temporary working
+Stdlib only. Launches an isolated Rattlestone server in a temporary working
 directory on an ephemeral port (!= 25566), keeps a Bystander client connected
 throughout the entire run (answering KeepAlives and periodically sending
 movement + `/list` and verifying responses), runs permanent crash regressions
@@ -185,20 +185,20 @@ def pick_ephemeral_port() -> int:
 
 
 def resolve_binary() -> str:
-    env_bin = os.environ.get("RATTLECRAFT_BIN")
+    env_bin = os.environ.get("RATTLESTONE_BIN")
     if env_bin:
         if not os.path.isfile(env_bin):
-            raise FileNotFoundError(f"RATTLECRAFT_BIN not found: {env_bin}")
+            raise FileNotFoundError(f"RATTLESTONE_BIN not found: {env_bin}")
         return env_bin
     repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     candidates = [
-        os.path.join(repo_root, "target", "release", "rattlecraft"),
+        os.path.join(repo_root, "target", "release", "rattlestone"),
     ]
     for c in candidates:
         if os.path.isfile(c):
             return c
     raise FileNotFoundError(
-        "No RattleCraft binary found. Set RATTLECRAFT_BIN or build target/release/rattlecraft."
+        "No Rattlestone binary found. Set RATTLESTONE_BIN or build target/release/rattlestone."
     )
 
 

@@ -5,7 +5,7 @@ Every scene is built on a flat world and read from Block Change packets:
 the shape and timing of a spread, the way to the nearest drop, infinite water,
 drying up, hardening with lava, and a source left in mid-air.
 
-    RATTLECRAFT_BIN=$PWD/target/release/rattlecraft python3 tests/test_rc19_fluids.py
+    RATTLESTONE_BIN=$PWD/target/release/rattlestone python3 tests/test_rc19_fluids.py
 """
 import os
 import re

@@ -1,4 +1,4 @@
-// RattleCraft v2: serveur Minecraft 1.8.9 (protocole 47) en Rattle Foundation uniquement.
+// Rattlestone v2: serveur Minecraft 1.8.9 (protocole 47) en Rattle Foundation uniquement.
 // Handshake + statut/ping + compression zlib maison + login offline + Join Game +
 // vraie generation de chunks (worldgen w3) + streaming + mouvement diffuse +
 // chat broadcast + pose/casse de blocs diffusees + inventaire creatif +
@@ -6149,10 +6149,10 @@ fn write_file_synced(path: &str, data: &[u8]) -> Result<(), String> {
 
 #[unconfined]
 fn save_state(world: &World) -> bool {
-    let main_path = "rattlecraft-state.txt";
-    let tmp_path = "rattlecraft-state.txt.tmp";
-    let bak_path = "rattlecraft-state.txt.bak";
-    let bak_tmp_path = "rattlecraft-state.txt.bak.tmp";
+    let main_path = "rattlestone-state.txt";
+    let tmp_path = "rattlestone-state.txt.tmp";
+    let bak_path = "rattlestone-state.txt.bak";
+    let bak_tmp_path = "rattlestone-state.txt.bak.tmp";
     let save_lock = {
         let g = world.lock();
         Arc::clone(&g.save_lock)
@@ -6364,20 +6364,21 @@ fn load_mob_locked(g: &mut Shared, kind: i32, variant: i32,
 
 #[unconfined]
 fn load_state(world: &World) {
-    // RC-06: a world saved before the rename is read from its old files, which are
-    // never written or removed. The next save writes the new name.
-    let has_new = ["rattlecraft-state.txt", "rattlecraft-state.txt.bak", "rattlecraft-state.txt.tmp"]
-        .iter().any(|p| std::fs::metadata(p).is_ok());
-    let has_old = ["aura-rattle-state.txt", "aura-rattle-state.txt.bak", "aura-rattle-state.txt.tmp"]
-        .iter().any(|p| std::fs::metadata(p).is_ok());
-    let migrating = !has_new && has_old;
-    let (main_path, bak_path, tmp_path) = if migrating {
+    // RC-06: a world saved under an earlier name is read from its old files, which
+    // are never written or removed. The next save writes the new name.
+    let found = |paths: [&str; 3]| paths.iter().any(|p| std::fs::metadata(p).is_ok());
+    let has_new = found(["rattlestone-state.txt", "rattlestone-state.txt.bak", "rattlestone-state.txt.tmp"]);
+    let has_craft = found(["rattlecraft-state.txt", "rattlecraft-state.txt.bak", "rattlecraft-state.txt.tmp"]);
+    let has_aura = found(["aura-rattle-state.txt", "aura-rattle-state.txt.bak", "aura-rattle-state.txt.tmp"]);
+    let (main_path, bak_path, tmp_path) = if !has_new && has_craft {
+        ("rattlecraft-state.txt", "rattlecraft-state.txt.bak", "rattlecraft-state.txt.tmp")
+    } else if !has_new && has_aura {
         ("aura-rattle-state.txt", "aura-rattle-state.txt.bak", "aura-rattle-state.txt.tmp")
     } else {
-        ("rattlecraft-state.txt", "rattlecraft-state.txt.bak", "rattlecraft-state.txt.tmp")
+        ("rattlestone-state.txt", "rattlestone-state.txt.bak", "rattlestone-state.txt.tmp")
     };
-    if migrating {
-        println!("[save] ancienne sauvegarde {} lue, la prochaine sera rattlecraft-state.txt", main_path);
+    if !has_new && (has_craft || has_aura) {
+        println!("[save] ancienne sauvegarde {} lue, la prochaine sera rattlestone-state.txt", main_path);
     }
     let mut loaded_text: Option<String> = None;
     let main_exists = std::fs::metadata(main_path).is_ok();
@@ -10048,14 +10049,14 @@ fn rc24_hostile_spawn_tick(world: &World, _counter: u64) {
 
 #[unconfined]
 fn bench_tick_config() -> (bool, Option<String>) {
-    let enabled = match std::env::var("RATTLECRAFT_BENCH_TICKS") {
+    let enabled = match std::env::var("RATTLESTONE_BENCH_TICKS") {
         Ok(v) => v == "1",
         Err(_) => false,
     };
     if !enabled {
         return (false, None);
     }
-    let path = match std::env::var("RATTLECRAFT_BENCH_LOG") {
+    let path = match std::env::var("RATTLESTONE_BENCH_LOG") {
         Ok(v) if !v.is_empty() => Some(v),
         _ => None,
     };
@@ -11633,7 +11634,7 @@ fn admin_send_admin_state(tx: &Arc<net::Link>, world: &World, eid: i32, name: &s
     }
 }
 
-// ---------- Persistance (lignes du fichier rattlecraft-state.txt) ----------
+// ---------- Persistance (lignes du fichier rattlestone-state.txt) ----------
 fn admin_save_lines(g: &Shared) -> String {
     let mut lines: Vec<String> = Vec::new();
     for e in g.ops.iter() {
@@ -13405,7 +13406,7 @@ fn admin_exec(world: &World, ctx: &CmdCtx,
             (names.len() as i32, format!("Joueurs ({}): {}",
                 names.len(), names.join(", ")))
         }
-        "seed" => (1, format!("Seed: {} (RattleCraft)", world_seed())),
+        "seed" => (1, format!("Seed: {} (Rattlestone)", world_seed())),
         "save-all" => {
             if save_state(world) {
                 (1, "Monde sauvegarde".to_string())
@@ -15932,7 +15933,7 @@ fn gamerule_bool(world: &World, name: &str, default: bool) -> bool {
 
 // ===== v11 integration genlayer (voir v11-parts/genlayer.rt.txt) =====
 // ============================================================================
-// RattleCraft v11 — GenLayer / Perlin / worms / structures (module w18)
+// Rattlestone v11 — GenLayer / Perlin / worms / structures (module w18)
 // Code pret a coller dans src/main.rt v10 (12194 lignes). NE PAS coller
 // tel quel sans les edits ci-dessous: sans eux, biome_at par bloc =
 // ~0,08-0,15 ms x 131072 appels generated_block par chunk_payload
@@ -16114,7 +16115,7 @@ fn gamerule_bool(world: &World, name: &str, default: bool) -> bool {
 //   Map vs requete isolee: 0 divergence / 1024 colonnes (coords neg.).
 // ============================================================================
 
-// RattleCraft w18: generation vanilla 1.8.9 recherche + implementation
+// Rattlestone w18: generation vanilla 1.8.9 recherche + implementation
 // Chaine GenLayer (island->zoom->snow/edge->deep ocean->biome->edge->hills->
 // rare->shore->smooth, branche riviere, river mix, voronoi), GlPerlin Improved
 // Noise + octaves (Java Random exact), grottes worms MapGenCaves, placement
@@ -17019,7 +17020,7 @@ fn gl_dungeon_attempts() -> i32 { 8 }
 
 // ===== v11 integration entities (voir v11-parts/entities.rt.txt) =====
 // ============================================================================
-// RattleCraft v11 partie ENTITES : integration du module w19-entities
+// Rattlestone v11 partie ENTITES : integration du module w19-entities
 // (32 kinds vanilla 1.8.9, stats/drops/XP/IA/commerce villageois).
 // Code pret a coller dans src/main.rt. Protocole 47, zero dependance,
 // anti-panic, memes conventions que main.rt v10 (snapshot analyse :
@@ -17439,7 +17440,7 @@ fn gl_dungeon_attempts() -> i32 { 8 }
 //   l'integrateur tranche par tranche.
 // ============================================================================
 
-// RattleCraft fidelite B : entites / IA vanilla 1.8.9 exacte (au plus pres
+// Rattlestone fidelite B : entites / IA vanilla 1.8.9 exacte (au plus pres
 // mesurable), Rattle Foundation uniquement, zero dependance, anti-panic total.
 // Module autonome testable, pense pour integration : copier les
 // types/fonctions hors main de test, un EntStore dans Shared, tick 20x/s,
@@ -19452,7 +19453,7 @@ fn ent_kind_from_lower_name(name: &str) -> (i32, i32) {
 
 // ===== v11 integration mechanics (voir v11-parts/mechanics.rt.txt) =====
 // =====================================================================
-// RattleCraft v11 — mechanics.rt.txt : mecaniques vanilla 1.8.9 (w20)
+// Rattlestone v11 — mechanics.rt.txt : mecaniques vanilla 1.8.9 (w20)
 // =====================================================================
 // Provenance : ~/workspace/rattle-exp/w20-mechanics/src/main.rt
 // (1554 lignes, 47/47 tests, voir REPORT-w20.md), copie ci-dessous
@@ -20887,7 +20888,7 @@ fn mech_note_pitch_byte(note: u8) -> u8 {
 
 // ===== v11 integration protocol (voir v11-parts/protocol.rt.txt) =====
 // =====================================================================
-// RattleCraft v11 — protocol.rt.txt : integration du module w21-protocol
+// Rattlestone v11 — protocol.rt.txt : integration du module w21-protocol
 // (auth Mojang online-mode 1.8.9, skins, achievements 34, stats,
 // gamerules 16, worldborder, commandes execute/spreadplayers/trigger/
 // blockdata/entitydata/defaultgamemode/debug/publish/testforblock(s)/
@@ -25151,7 +25152,7 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                         off_nbt = Vec::new();
                         if modern_client { send_offhand(&world, &tx, eid, pdim, off, &off_nbt); }
                     } else if cmd == "/seed" {
-                        let _ = send_packet(&tx, true, 0x02, &chat_payload(&format!("Seed: {} (RattleCraft)", world_seed())));
+                        let _ = send_packet(&tx, true, 0x02, &chat_payload(&format!("Seed: {} (Rattlestone)", world_seed())));
                     } else if cmd == "/list" {
                         let names = {
                             let g = world.lock();
@@ -29139,7 +29140,7 @@ fn parse_op_spec(raw: &str, default_level: i32) -> Option<(String, i32)> {
 fn load_ops_file(world: &World) {
     // ops.txt (un pseudo par ligne, optionnellement Pseudo:niveau, defaut 4,
     // # = commentaire) fusionne dans ops au boot sans doublon (insensible a
-    // la casse). Preserve les ops deja charges depuis rattlecraft-state.txt.
+    // la casse). Preserve les ops deja charges depuis rattlestone-state.txt.
     if let Ok(text) = std::fs::read_to_string("ops.txt") {
         let mut g = world.lock();
         let mut added = 0;
@@ -29322,7 +29323,7 @@ fn main() {
         base_chunk_cache: HashMap::new(),
         gen_spawners: HashMap::new(),
         settled: HashSet::new(), arrivals: Vec::new(),
-        motd: "RattleCraft v26 (Rattle Foundation)".to_string(),
+        motd: "Rattlestone v26 (Rattle Foundation)".to_string(),
         max_players: 20, favicon_b64: String::new(),
         ender_chests: HashMap::new(), resource_pack_url: String::new(),
         resource_pack_hash: String::new(), pvp_on: true, hardcore: false,
@@ -29377,7 +29378,7 @@ fn main() {
             return;
         }
     };
-    println!("RattleCraft v26 ecoute sur 0.0.0.0:{} (protocole 47, offline, compression maison, seed {})", port, world_seed());
+    println!("Rattlestone v26 ecoute sur 0.0.0.0:{} (protocole 47, offline, compression maison, seed {})", port, world_seed());
     load_state(&world);
     if bench_tick_config().0 {
         let g = world.lock();
@@ -34157,7 +34158,7 @@ fn v20_level_dat(world: &World, now_ms: i64) -> Vec<u8> {
     v20_nbt_long(&mut out, "SizeOnDisk", 0);
     v20_nbt_byte(&mut out, "allowCommands", 1);
     v20_nbt_byte(&mut out, "hardcore", if hardcore { 1 } else { 0 });
-    v20_nbt_int(&mut out, "GameType", 1); // defaut RattleCraft au login : creatif
+    v20_nbt_int(&mut out, "GameType", 1); // defaut Rattlestone au login : creatif
     v20_nbt_byte(&mut out, "Difficulty", difficulty);
     v20_nbt_byte(&mut out, "DifficultyLocked", 0);
     v20_nbt_long(&mut out, "Time", time);
@@ -34182,7 +34183,7 @@ fn v20_level_dat(world: &World, now_ms: i64) -> Vec<u8> {
     v20_nbt_compound_head(&mut out, "GameRules");
     for r in rules.iter() { v20_nbt_string(&mut out, &r.0, &r.1); }
     out.push(0);
-    // Tags RattleCraft (ignores par vanilla) : aller-retour fidele.
+    // Tags Rattlestone (ignores par vanilla) : aller-retour fidele.
     v20_nbt_byte(&mut out, "AURA_DragonDefeated", if dragon { 1 } else { 0 });
     v20_nbt_int(&mut out, "AURA_Weather", weather);
     v20_nbt_string(&mut out, "AURA_Version", "v20-anvil-partiel");
@@ -34190,7 +34191,7 @@ fn v20_level_dat(world: &World, now_ms: i64) -> Vec<u8> {
     out.push(0); // fin racine
     v20_gzip(&out)
 }
-// inventory : slots RattleCraft 45 (peut etre vide = inventaire inconnu,
+// inventory : slots Rattlestone 45 (peut etre vide = inventaire inconnu,
 // voir §1/§2.4) ; ender : 27 slots coffre du Nether.
 fn v20_player_dat(uuid: &str, x: f64, y: f64, z: f64, yaw: f32,
                   pitch: f32, dim: i32, health: f32, food: i32,
@@ -34214,7 +34215,7 @@ fn v20_player_dat_full(uuid: &str, x: f64, y: f64, z: f64, yaw: f32,
     for (i, slot) in inventory.iter().enumerate() {
         if slot.0 <= 0 || slot.1 == 0 { continue; }
         let vanilla_slot: i32 = if i >= 36 && i <= 44 {
-            (i - 36) as i32          // hotbar RattleCraft -> 0..8
+            (i - 36) as i32          // hotbar Rattlestone -> 0..8
         } else if i >= 9 && i <= 35 {
             i as i32                 // principal -> 9..35
         } else if i >= 5 && i <= 8 {
@@ -34515,7 +34516,7 @@ fn v20_import_chunk(world: &World, dim: i32, nbt: &[u8],
                 let state = (id << 4) | meta;
                 let x = cx.wrapping_mul(16).wrapping_add(lx);
                 let z = cz.wrapping_mul(16).wrapping_add(lz);
-                // Delta seulement : un bloc egal au terrain genere RattleCraft
+                // Delta seulement : un bloc egal au terrain genere Rattlestone
                 // n'a pas besoin d'edit (garde le state texte leger).
                 let generated = generated_block_dim_map(dim, x, y, z,
                     if dim == 0 { Some(&biome_map) } else { None });
@@ -34582,7 +34583,7 @@ fn v20_import_chunk(world: &World, dim: i32, nbt: &[u8],
                     g.cmdblocks.insert((dim, x, y, z), cmd);
                     tiles_added = tiles_added.wrapping_add(1);
                 }
-                _ => {} // Sign, MobSpawner, Beacon... non stockes RattleCraft
+                _ => {} // Sign, MobSpawner, Beacon... non stockes Rattlestone
             }
             g.dirty = true; g.dirty_seq = g.dirty_seq.wrapping_add(1);
         }
@@ -34959,10 +34960,10 @@ fn v20_end_exit(world: &World, tx: &Arc<net::Link>, eid: i32,
 //   exporte s'ouvre dans vanilla 1.8.9 (a verifier vrai client) mais
 //   le terrain hors chunks exportes y sera regenere differemment.
 // - Import partiel : sections y>=128 perdues (comptees), biomes
-//   importes ignores (recalcules RattleCraft), lumiere importee ignoree
+//   importes ignores (recalcules Rattlestone), lumiere importee ignoree
 //   (recalculee halo), NBT d'item en conteneur reduit au 1er enchant,
 //   entites Item/XPOrb/projectiles ignorees, playerdata seulement si
-//   nom connu + UUID RattleCraft. Monde >1.12 (palette, DataVersion) :
+//   nom connu + UUID Rattlestone. Monde >1.12 (palette, DataVersion) :
 //   Sections sans Blocks -> chunk sans blocs (pas de crash, edits=0) ;
 //   ne pas promettre l'import moderne.
 // - Cout : export = 1 grid + 1 halo lumiere par chunk, comme un

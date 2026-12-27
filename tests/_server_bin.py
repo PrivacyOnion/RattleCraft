@@ -1,20 +1,20 @@
-"""Shared server binary resolution helper for RattleCraft live test suites."""
+"""Shared server binary resolution helper for Rattlestone live test suites."""
 import os
 import sys
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-BIN_NAME = "rattlecraft"
+BIN_NAME = "rattlestone"
 
 
 def resolve_server_bin() -> str:
     """Return the server binary path.
 
     Priority:
-      1. ``RATTLECRAFT_BIN`` environment variable (if set and non-blank),
+      1. ``RATTLESTONE_BIN`` environment variable (if set and non-blank),
          normalized with ``os.path.abspath``.
-      2. ``<repo_root>/target/release/rattlecraft``.
+      2. ``<repo_root>/target/release/rattlestone``.
     """
-    override = os.environ.get("RATTLECRAFT_BIN", "").strip()
+    override = os.environ.get("RATTLESTONE_BIN", "").strip()
     if override:
         return os.path.abspath(override)
 
@@ -32,7 +32,7 @@ def require_server_bin() -> str:
         print(
             f"ERROR: server binary not found or not executable: {path}. "
             "Build it with `cargo-rattle build --release` or set "
-            "`RATTLECRAFT_BIN=/path/to/binary`.",
+            "`RATTLESTONE_BIN=/path/to/binary`.",
             file=sys.stderr,
         )
         sys.exit(2)
