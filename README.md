@@ -50,14 +50,14 @@ The target is simple to state and hard to reach: **behave exactly like vanilla 1
 
 ## Size
 
-**99,688 lines** of code and documentation.
+**99,690 lines** of code and documentation.
 
 | Part | Files | Lines |
 |:--|--:|--:|
 | The server, in Rattle | 32 | 63,612 |
 | Tests, tools and benchmark, in Python | 81 | 31,702 |
-| Documentation | 14 | 4,374 |
-| **Total** | **127** | **99,688** |
+| Documentation | 14 | 4,376 |
+| **Total** | **127** | **99,690** |
 
 <sub>Every line of the tracked <code>.rt</code>, <code>.py</code> and <code>.md</code> files, blank lines and comments included. Generated tables, images and saves are not counted.</sub>
 
@@ -103,6 +103,17 @@ The vanilla command set with selectors and tab completion, scoreboards, teams an
 </td>
 <td valign="top">
 
+### Plugins
+Small sandboxed text scripts that reload when you save the file. They have no file or network access. [Five examples](plugins/) are included.
+
+</td>
+</tr>
+</table>
+
+Worlds can be exported to and imported from the vanilla Anvil format.
+
+### Building and performance tools
+
 Building tools, for operators:
 
 | Command | What it does |
@@ -117,15 +128,6 @@ Building tools, for operators:
 | `/loopspawn <mob> <count>` | Spawn many mobs, ten a tick |
 
 Blocks placed by `//` commands stay as they are: sand does not fall and water does not flow until touched.
-
-### Plugins
-Small sandboxed text scripts that reload when you save the file. They have no file or network access. [Five examples](plugins/) are included.
-
-</td>
-</tr>
-</table>
-
-Worlds can be exported to and imported from the vanilla Anvil format.
 
 ### Minecraft 1.9 to 1.12.2
 
