@@ -1,0 +1,216 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Rattlestone</title>
+<style>
+:root { --bg:#12151b; --card:#1b1f28; --line:#2b3140; --text:#e6e9ef; --dim:#8b93a7; --green:#3fb971; --red:#e25563; --blue:#4c8dff; --amber:#e0a84a; }
+* { box-sizing:border-box; }
+body { margin:0; background:var(--bg); color:var(--text); font:14px/1.5 system-ui,sans-serif; }
+[hidden] { display:none !important; }
+header { display:flex; gap:12px; align-items:center; padding:14px 20px; border-bottom:1px solid var(--line); flex-wrap:wrap; }
+h1 { font-size:18px; margin:0; }
+h2 { font-size:12px; margin:0 0 10px; color:var(--dim); text-transform:uppercase; letter-spacing:.06em; }
+main { max-width:1100px; margin:0 auto; padding:20px; display:grid; gap:16px; }
+.card { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:16px; min-width:0; }
+.dot { width:10px; height:10px; border-radius:50%; background:var(--red); display:inline-block; }
+.dot.on { background:var(--green); } .dot.wait { background:var(--amber); }
+.stats { display:grid; grid-template-columns:repeat(auto-fit,minmax(150px,1fr)); gap:12px; }
+.stat b { display:block; font-size:22px; }
+.stat span { color:var(--dim); }
+button { background:var(--line); color:var(--text); border:0; border-radius:6px; padding:8px 14px; cursor:pointer; font:inherit; }
+button:hover { filter:brightness(1.2); }
+button.go { background:var(--green); color:#06210f; } button.stop { background:var(--red); color:#240408; } button.main { background:var(--blue); color:#041330; }
+input, textarea, select { background:var(--bg); color:var(--text); border:1px solid var(--line); border-radius:6px; padding:8px 10px; font:inherit; }
+.row { display:flex; gap:8px; flex-wrap:wrap; align-items:center; }
+.grow { flex:1; min-width:0; }
+pre, textarea { font:12px/1.45 ui-monospace,Menlo,Consolas,monospace; }
+pre { background:#0b0d11; border-radius:8px; padding:12px; height:360px; overflow:auto; white-space:pre-wrap; word-break:break-word; margin:0 0 10px; }
+textarea { width:100%; height:180px; resize:vertical; margin:8px 0; }
+table { width:100%; border-collapse:collapse; margin-top:10px; }
+td { padding:6px 0; border-top:1px solid var(--line); }
+td:last-child { text-align:right; white-space:nowrap; }
+a { color:var(--blue); }
+#login { max-width:320px; margin:15vh auto; display:grid; gap:10px; }
+#note { color:var(--amber); }
+.players { color:var(--dim); margin-top:10px; }
+</style>
+</head>
+<body>
+<form id="login" class="card" hidden>
+  <h1>Rattlestone</h1>
+  <input id="user" placeholder="Utilisateur" autocomplete="username" required>
+  <input id="password" type="password" placeholder="Mot de passe" autocomplete="current-password" required>
+  <button class="main">Se connecter</button>
+  <div id="refused" style="color:var(--red)"></div>
+</form>
+
+<div id="app" hidden>
+<header>
+  <span class="dot" id="dot"></span><h1>Rattlestone</h1><span id="state"></span>
+  <span class="grow" id="note"></span>
+  <button class="go" data-act="start">Démarrer</button>
+  <button data-act="restart">Redémarrer</button>
+  <button class="stop" data-act="stop">Arrêter</button>
+  <button data-act="kill" data-ask="Tuer le serveur sans sauvegarder ?">Tuer</button>
+  <button id="logout">Quitter</button>
+</header>
+<main>
+  <section class="card">
+    <div class="stats">
+      <div class="stat"><span>Joueurs</span><b id="players">–</b></div>
+      <div class="stat"><span>Processeur</span><b id="cpu">–</b></div>
+      <div class="stat"><span>Mémoire</span><b id="ram">–</b></div>
+      <div class="stat"><span>En ligne depuis</span><b id="uptime">–</b></div>
+      <div class="stat"><span>Adresse dans le jeu</span><b id="address">–</b></div>
+    </div>
+    <div class="players" id="names"></div>
+  </section>
+
+  <section class="card">
+    <h2>Console</h2>
+    <pre id="console"></pre>
+    <form class="row" id="send">
+      <input class="grow" id="command" placeholder="op Pseudo, list, save-all, help…" autocomplete="off">
+      <button class="main">Envoyer</button>
+    </form>
+  </section>
+
+  <section class="card">
+    <h2>Réglages</h2>
+    <div class="row">
+      <select id="file"><option>server.properties</option><option>ops.txt</option></select>
+      <button class="main" id="savefile">Enregistrer</button>
+    </div>
+    <textarea id="text" spellcheck="false"></textarea>
+  </section>
+
+  <section class="card">
+    <h2>Sauvegardes et mise à jour</h2>
+    <div class="row">
+      <button class="main" data-act="backup">Sauvegarder maintenant</button>
+      <button data-act="update" data-ask="Télécharger la dernière version, compiler et redémarrer ?">Mettre à jour le serveur</button>
+    </div>
+    <table id="backups"></table>
+  </section>
+</main>
+</div>
+
+<script>
+const $ = id => document.getElementById(id);
+let seen = 0, timer = null;
+
+async function api(path, body) {
+  const options = body === undefined ? {} :
+    {method: "POST", headers: {"X-Panel": "1", "Content-Type": "application/json"}, body: JSON.stringify(body)};
+  const reply = await fetch(path, options);
+  const data = await reply.json();
+  if (reply.status === 401 && path !== "/api/login") { show(false); throw new Error("connexion"); }
+  if (!reply.ok) throw new Error(data.error);
+  return data;
+}
+
+function show(inside) {
+  $("app").hidden = !inside;
+  $("login").hidden = inside;
+  clearTimeout(timer);
+  if (inside) { seen = 0; $("console").textContent = ""; refresh(); files(); backups(); }
+}
+
+// Player names and chat end up here: always as text, never as HTML.
+function note(text) { $("note").textContent = text || ""; }
+
+function duration(s) {
+  if (!s) return "–";
+  const h = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60);
+  return h ? h + " h " + m + " min" : m ? m + " min " + s % 60 + " s" : s + " s";
+}
+
+async function refresh() {
+  clearTimeout(timer);
+  try {
+    const s = await api("/api/status");
+    $("dot").className = "dot" + (s.online ? " on" : s.running || s.updating ? " wait" : "");
+    $("state").textContent = s.updating ? "mise à jour en cours" : s.online ? "en ligne" : s.running ? "démarrage…" : "arrêté";
+    $("players").textContent = s.online ? s.players + " / " + s.max : "–";
+    $("cpu").textContent = s.running ? s.cpu + " %" : "–";
+    $("ram").textContent = s.running ? s.ram + " Mo" : "–";
+    $("uptime").textContent = duration(s.uptime);
+    $("address").textContent = location.hostname + ":" + s.port;
+    $("names").textContent = s.names.length ? "Connectés : " + s.names.join(", ") : "";
+    const c = await api("/api/console?since=" + seen);
+    if (c.count < seen) $("console").textContent = "";
+    if (c.lines.length) {
+      const box = $("console");
+      const bottom = box.scrollHeight - box.scrollTop - box.clientHeight < 40;
+      box.textContent = (box.textContent + c.lines.join("\n") + "\n").split("\n").slice(-2001).join("\n");
+      if (bottom) box.scrollTop = box.scrollHeight;
+    }
+    seen = c.count;
+  } catch (e) {
+    if (e.message === "connexion") return;
+    $("dot").className = "dot";
+    $("state").textContent = "panneau injoignable";
+  }
+  timer = setTimeout(refresh, 1500);
+}
+
+async function files() { $("text").value = (await api("/api/file?name=" + $("file").value)).text; }
+
+async function backups() {
+  const list = await api("/api/backups");
+  $("backups").replaceChildren(...list.map(b => {
+    const row = document.createElement("tr");
+    const name = document.createElement("td");
+    name.textContent = b.name + " (" + Math.ceil(b.size / 1024) + " Ko)";
+    const acts = document.createElement("td");
+    const get = document.createElement("a");
+    get.href = "/api/download?name=" + encodeURIComponent(b.name);
+    get.textContent = "Télécharger ";
+    const back = document.createElement("button");
+    back.textContent = "Restaurer";
+    back.onclick = async () => {
+      if (confirm("Remplacer le monde actuel par " + b.name + " ?")) {
+        note((await api("/api/restore", {name: b.name})).message);
+        backups();
+      }
+    };
+    acts.append(get, back);
+    row.append(name, acts);
+    return row;
+  }));
+}
+
+document.querySelectorAll("[data-act]").forEach(button => button.onclick = async () => {
+  if (button.dataset.ask && !confirm(button.dataset.ask)) return;
+  note("…");
+  note((await api("/api/" + button.dataset.act, {})).message);
+  backups();
+  refresh();
+});
+$("send").onsubmit = async e => {
+  e.preventDefault();
+  const command = $("command").value;
+  if (!command) return;
+  $("command").value = "";
+  await api("/api/command", {command});
+  refresh();
+};
+$("file").onchange = files;
+$("savefile").onclick = async () => note((await api("/api/file", {name: $("file").value, text: $("text").value})).message);
+$("logout").onclick = async () => { await api("/api/logout", {}); show(false); };
+$("login").onsubmit = async e => {
+  e.preventDefault();
+  try {
+    await api("/api/login", {user: $("user").value, password: $("password").value});
+    $("password").value = "";
+    $("refused").textContent = "";
+    show(true);
+  } catch (error) { $("refused").textContent = error.message; }
+};
+
+api("/api/status").then(() => show(true)).catch(() => show(false));
+</script>
+</body>
+</html>

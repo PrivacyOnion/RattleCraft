@@ -1,0 +1,492 @@
+#!/usr/bin/env python3
+"""A small web panel for one Rattlestone server. Python 3.8+, standard library only.
+
+    panel.py --dir ~/rattlestone --set-password      choose the login
+    panel.py --dir ~/rattlestone [--port 8080]       serve the panel
+
+Layout of --dir: server/ (binary, server.properties, ops.txt, world),
+backups/, source/ (the git clone, used by "update"), panel.json (the login).
+"""
+
+from __future__ import annotations
+
+import argparse
+import collections
+import getpass
+import hashlib
+import hmac
+import http.server
+import json
+import os
+import pathlib
+import secrets
+import shutil
+import signal
+import socket
+import struct
+import subprocess
+import sys
+import threading
+import time
+import urllib.parse
+
+PAGE = (pathlib.Path(__file__).with_name("page.html")).read_bytes()
+STATE_FILE = "rattlestone-state.txt"
+EDITABLE = ("server.properties", "ops.txt")
+SESSION_SECONDS = 7 * 24 * 3600
+
+
+def hash_password(password: str, salt: bytes) -> str:
+    return hashlib.pbkdf2_hmac("sha256", password.encode(), salt, 200_000).hex()
+
+
+class Server:
+    """The one game server: a child process, its console, and what we know of it."""
+
+    def __init__(self, home: pathlib.Path):
+        self.home = home
+        self.dir = home / "server"
+        self.binary = self.dir / "rattlestone"
+        self.lock = threading.RLock()
+        self.proc: subprocess.Popen | None = None
+        self.started = 0.0
+        self.wanted = False          # restart it if it dies while wanted
+        self.crashes: list = []
+        self.lines: collections.deque = collections.deque(maxlen=2000)
+        self.count = 0               # lines ever logged, so a browser asks only for news
+        self.cpu_mark = (0.0, 0.0)
+        self.updating = False
+
+    def log(self, text: str) -> None:
+        with self.lock:
+            self.lines.append(text)
+            self.count += 1
+
+    def since(self, seen: int) -> tuple:
+        with self.lock:
+            new = min(max(self.count - seen, 0), len(self.lines))
+            return list(self.lines)[len(self.lines) - new:], self.count
+
+    def running(self) -> bool:
+        return self.proc is not None and self.proc.poll() is None
+
+    def start(self) -> str:
+        with self.lock:
+            if self.running():
+                return "Le serveur tourne deja"
+            if not self.binary.is_file():
+                return f"Binaire introuvable : {self.binary}"
+            self.wanted = True
+            self.proc = subprocess.Popen(
+                [str(self.binary)], cwd=self.dir, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT, start_new_session=True)
+            self.started = time.time()
+            self.log("[panel] serveur demarre")
+            threading.Thread(target=self._follow, args=(self.proc,), daemon=True).start()
+            return "Demarrage"
+
+    def _follow(self, proc) -> None:
+        for raw in proc.stdout:
+            self.log(raw.decode("utf-8", "replace").rstrip("\n"))
+        code = proc.wait()
+        self.log(f"[panel] serveur arrete (code {code})")
+        with self.lock:
+            if proc is not self.proc:
+                return
+            if code == 0:            # "stop", from the console or an operator
+                self.wanted = False
+            if not self.wanted:
+                return
+            now = time.time()
+            self.crashes = [t for t in self.crashes if now - t < 600] + [now]
+            if len(self.crashes) > 3:
+                self.wanted = False
+                self.log("[panel] 4 arrets en 10 minutes : plus de relance automatique")
+                return
+        self.log("[panel] relance dans 5 secondes")
+        time.sleep(5)
+        if self.wanted:
+            self.start()
+
+    def command(self, text: str) -> str:
+        text = text.strip().replace("\r", " ").replace("\n", " ")
+        with self.lock:
+            if not text or not self.running():
+                return "Le serveur est arrete"
+            self.log("> " + text)
+            self.proc.stdin.write((text + "\n").encode())
+            self.proc.stdin.flush()
+        return "Envoye"
+
+    def stop(self) -> str:
+        """Ask it to save and quit; insist only if it does not."""
+        with self.lock:
+            self.wanted = False
+            proc = self.proc
+        if proc is None or proc.poll() is not None:
+            return "Le serveur est deja arrete"
+        try:
+            proc.stdin.write(b"stop\n")
+            proc.stdin.flush()
+        except OSError:
+            pass
+        for sig in (None, signal.SIGTERM, signal.SIGKILL):
+            if sig is not None:
+                proc.send_signal(sig)
+            try:
+                proc.wait(20)
+                return "Arrete"
+            except subprocess.TimeoutExpired:
+                continue
+        return "Le serveur ne s'arrete pas"
+
+    def restart(self) -> str:
+        self.stop()
+        return self.start()
+
+    def kill(self) -> str:
+        with self.lock:
+            self.wanted = False
+            if not self.running():
+                return "Le serveur est deja arrete"
+            self.proc.kill()
+        return "Tue (sans sauvegarde)"
+
+    def port(self) -> int:
+        try:
+            for line in (self.dir / "server.properties").read_text(errors="replace").splitlines():
+                key, _, value = line.partition("=")
+                if key.strip() == "server-port":
+                    return int(value)
+        except (OSError, ValueError):
+            pass
+        return 25566                  # the server's own default
+
+    def usage(self) -> tuple:
+        """(percent of one core, resident MB) of the server, from /proc."""
+        if not self.running():
+            return 0.0, 0.0
+        try:
+            pid = self.proc.pid
+            fields = pathlib.Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()
+            cpu = (int(fields[11]) + int(fields[12])) / os.sysconf("SC_CLK_TCK")
+            pages = int(pathlib.Path(f"/proc/{pid}/statm").read_text().split()[1])
+        except (OSError, IndexError, ValueError):
+            return 0.0, 0.0
+        now = time.time()
+        then, before = self.cpu_mark
+        self.cpu_mark = (now, cpu)
+        percent = 100 * (cpu - before) / (now - then) if then and now > then and cpu >= before else 0.0
+        return round(percent, 1), round(pages * os.sysconf("SC_PAGE_SIZE") / 1e6, 1)
+
+    def backup(self) -> str:
+        world = self.dir / STATE_FILE
+        if self.running():
+            self.command("save-all")
+            time.sleep(2)
+        if not world.is_file():
+            return "Pas encore de monde a sauvegarder"
+        folder = self.home / "backups"
+        folder.mkdir(exist_ok=True)
+        name = time.strftime("monde-%Y%m%d-%H%M%S.txt")
+        shutil.copy2(world, folder / name)
+        return "Sauvegarde " + name
+
+    def backups(self) -> list:
+        folder = self.home / "backups"
+        if not folder.is_dir():
+            return []
+        return [{"name": p.name, "size": p.stat().st_size} for p in sorted(folder.glob("*.txt"), reverse=True)]
+
+    def backup_path(self, name: str):
+        # only a name that is in the list: nothing to escape the folder with
+        return self.home / "backups" / name if any(b["name"] == name for b in self.backups()) else None
+
+    def restore(self, name: str) -> str:
+        source = self.backup_path(name)
+        if source is None:
+            return "Sauvegarde inconnue"
+        if self.running():
+            return "Arrete le serveur avant de restaurer"
+        world = self.dir / STATE_FILE
+        if world.is_file():
+            shutil.copy2(world, self.home / "backups" / time.strftime("avant-restauration-%Y%m%d-%H%M%S.txt"))
+        shutil.copy2(source, world)
+        return "Monde restaure depuis " + name
+
+    def update(self) -> str:
+        with self.lock:
+            if self.updating:
+                return "Mise a jour deja en cours"
+            if not (self.home / "source" / ".git").is_dir():
+                return "Pas de depot source : relance install.sh"
+            self.updating = True
+        threading.Thread(target=self._update, daemon=True).start()
+        return "Mise a jour lancee (voir la console)"
+
+    def _update(self) -> None:
+        source = self.home / "source"
+        env = dict(os.environ)
+        env["PATH"] = os.path.expanduser("~/.rattle/current") + os.pathsep + env.get("PATH", "")
+        try:
+            for step in (["git", "pull", "--ff-only"], ["cargo-rattle", "build", "--release"]):
+                self.log("[maj] " + " ".join(step))
+                proc = subprocess.Popen(step, cwd=source, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+                for raw in proc.stdout:
+                    self.log("[maj] " + raw.decode("utf-8", "replace").rstrip("\n"))
+                if proc.wait():
+                    self.log("[maj] echec : l'ancienne version reste en place")
+                    return
+            fresh = self.dir / "rattlestone.new"
+            shutil.copy2(source / "target" / "release" / "rattlestone", fresh)
+            was = self.running()
+            if was:
+                self.backup()
+                self.stop()
+            os.replace(fresh, self.binary)
+            self.log("[maj] nouvelle version en place")
+            if was:
+                self.start()
+        except OSError as err:
+            self.log(f"[maj] erreur : {err}")
+        finally:
+            self.updating = False
+
+
+def ping(port: int) -> dict | None:
+    """The 1.8 server list ping: who is online."""
+    def varint(n):
+        out = b""
+        while True:
+            byte, n = n & 0x7F, n >> 7
+            out += bytes([byte | (0x80 if n else 0)])
+            if not n:
+                return out
+
+    def packet(body):
+        return varint(len(body)) + body
+
+    def read(sock):
+        value = shift = 0
+        while True:
+            byte = sock.recv(1)
+            if not byte:
+                raise OSError("closed")
+            value |= (byte[0] & 0x7F) << shift
+            if not byte[0] & 0x80:
+                return value
+            shift += 7
+            if shift > 28:
+                raise OSError("bad length")
+
+    try:
+        with socket.create_connection(("127.0.0.1", port), timeout=1) as sock:
+            host = b"127.0.0.1"
+            sock.sendall(packet(b"\x00" + varint(47) + varint(len(host)) + host + struct.pack(">H", port) + b"\x01"))
+            sock.sendall(packet(b"\x00"))
+            read(sock)
+            read(sock)
+            size = read(sock)
+            if size > 1_000_000:
+                return None
+            data = b""
+            while len(data) < size:
+                chunk = sock.recv(size - len(data))
+                if not chunk:
+                    return None
+                data += chunk
+            return json.loads(data)
+    except (OSError, ValueError):
+        return None
+
+
+class Panel(http.server.ThreadingHTTPServer):
+    daemon_threads = True
+
+    def __init__(self, address, server: Server, login: dict):
+        super().__init__(address, Handler)
+        self.game = server
+        self.login = login
+        self.sessions: dict = {}
+        self.failures: dict = {}
+
+    def check(self, address: str, user: str, password: str) -> str | None:
+        now = time.time()
+        recent = [t for t in self.failures.get(address, []) if now - t < 60]
+        if len(recent) >= 5:
+            self.failures[address] = recent
+            return None
+        given = hash_password(password, bytes.fromhex(self.login["salt"]))
+        good = hmac.compare_digest(given, self.login["hash"])
+        if not (hmac.compare_digest(user.encode(), self.login["user"].encode()) and good):
+            self.failures[address] = recent + [now]
+            return None
+        token = secrets.token_urlsafe(32)
+        self.sessions = {t: end for t, end in self.sessions.items() if end > now}
+        self.sessions[token] = now + SESSION_SECONDS
+        return token
+
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    server_version = "RattlestonePanel"
+    timeout = 30
+
+    def log_message(self, *args):
+        pass
+
+    def reply(self, code: int, body: bytes, kind: str = "application/json", headers=()):
+        self.send_response(code)
+        self.send_header("Content-Type", kind)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("X-Frame-Options", "DENY")
+        for name, value in headers:
+            self.send_header(name, value)
+        self.end_headers()
+        self.wfile.write(body)
+
+    def answer(self, data, code: int = 200, headers=()):
+        self.reply(code, json.dumps(data).encode(), headers=headers)
+
+    def token(self) -> str:
+        for part in self.headers.get("Cookie", "").split(";"):
+            name, _, value = part.strip().partition("=")
+            if name == "session":
+                return value
+        return ""
+
+    def logged_in(self) -> bool:
+        return self.server.sessions.get(self.token(), 0) > time.time()
+
+    def do_GET(self):
+        url = urllib.parse.urlparse(self.path)
+        query = dict(urllib.parse.parse_qsl(url.query))
+        if url.path == "/":
+            self.reply(200, PAGE, "text/html; charset=utf-8")
+            return
+        if not self.logged_in():
+            self.answer({"error": "connexion"}, 401)
+            return
+        game = self.server.game
+        if url.path == "/api/status":
+            cpu, ram = game.usage()
+            listed = ping(game.port()) if game.running() else None
+            players = (listed or {}).get("players", {})
+            self.answer({
+                "running": game.running(), "online": listed is not None, "updating": game.updating,
+                "uptime": int(time.time() - game.started) if game.running() else 0,
+                "cpu": cpu, "ram": ram, "port": game.port(),
+                "players": players.get("online", 0), "max": players.get("max", 0),
+                "names": [p.get("name", "?") for p in players.get("sample", [])],
+            })
+        elif url.path == "/api/console":
+            try:
+                seen = int(query.get("since", 0))
+            except ValueError:
+                seen = 0
+            lines, count = game.since(seen)
+            self.answer({"lines": lines, "count": count})
+        elif url.path == "/api/file" and query.get("name") in EDITABLE:
+            path = game.dir / query["name"]
+            self.answer({"text": path.read_text(errors="replace") if path.is_file() else ""})
+        elif url.path == "/api/backups":
+            self.answer(game.backups())
+        elif url.path == "/api/download" and game.backup_path(query.get("name", "")):
+            path = game.backup_path(query["name"])
+            self.reply(200, path.read_bytes(), "application/octet-stream",
+                       [("Content-Disposition", f'attachment; filename="{path.name}"')])
+        else:
+            self.answer({"error": "introuvable"}, 404)
+
+    def do_POST(self):
+        # a custom header a foreign page cannot send without permission
+        if self.headers.get("X-Panel") != "1":
+            self.answer({"error": "refuse"}, 403)
+            return
+        try:
+            size = int(self.headers.get("Content-Length", 0))
+            if not 0 <= size <= 200_000:
+                raise ValueError
+            body = json.loads(self.rfile.read(size) or b"{}")
+            if not isinstance(body, dict):
+                raise ValueError
+        except ValueError:
+            self.answer({"error": "requete invalide"}, 400)
+            return
+        if self.path == "/api/login":
+            token = self.server.check(self.client_address[0], str(body.get("user", "")), str(body.get("password", "")))
+            if token is None:
+                self.answer({"error": "Identifiants refuses (5 essais par minute)"}, 401)
+                return
+            cookie = f"session={token}; HttpOnly; SameSite=Strict; Path=/; Max-Age={SESSION_SECONDS}"
+            self.answer({"ok": True}, headers=[("Set-Cookie", cookie)])
+            return
+        if not self.logged_in():
+            self.answer({"error": "connexion"}, 401)
+            return
+        game = self.server.game
+        actions = {"/api/start": game.start, "/api/stop": game.stop, "/api/restart": game.restart,
+                   "/api/kill": game.kill, "/api/backup": game.backup, "/api/update": game.update}
+        if self.path == "/api/logout":
+            self.server.sessions.pop(self.token(), None)
+            self.answer({"ok": True})
+        elif self.path in actions:
+            self.answer({"message": actions[self.path]()})
+        elif self.path == "/api/command":
+            self.answer({"message": game.command(str(body.get("command", "")))})
+        elif self.path == "/api/file" and body.get("name") in EDITABLE:
+            path = game.dir / body["name"]
+            fresh = path.with_name(path.name + ".new")
+            fresh.write_text(str(body.get("text", "")).replace("\r\n", "\n"))
+            os.replace(fresh, path)
+            self.answer({"message": "Enregistre ; redemarre le serveur pour l'appliquer"})
+        elif self.path == "/api/restore":
+            self.answer({"message": game.restore(str(body.get("name", "")))})
+        else:
+            self.answer({"error": "introuvable"}, 404)
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Web panel for one Rattlestone server")
+    parser.add_argument("--dir", default="~/rattlestone")
+    parser.add_argument("--host", default="0.0.0.0")
+    parser.add_argument("--port", type=int, default=8080)
+    parser.add_argument("--set-password", action="store_true")
+    args = parser.parse_args()
+    home = pathlib.Path(args.dir).expanduser().resolve()
+    (home / "server").mkdir(parents=True, exist_ok=True)
+    config = home / "panel.json"
+
+    if args.set_password:
+        user = input("Utilisateur du panneau : ").strip()
+        password = getpass.getpass("Mot de passe du panneau : ")
+        if not user or not password:
+            print("Utilisateur et mot de passe obligatoires", file=sys.stderr)
+            return 1
+        salt = secrets.token_bytes(16)
+        config.touch(mode=0o600, exist_ok=True)
+        config.write_text(json.dumps({"user": user, "salt": salt.hex(), "hash": hash_password(password, salt)}))
+        print("Identifiants enregistres dans", config)
+        return 0
+
+    if not config.is_file():
+        print("Aucun identifiant : lance d'abord avec --set-password", file=sys.stderr)
+        return 1
+    game = Server(home)
+    panel = Panel((args.host, args.port), game, json.loads(config.read_text()))
+
+    def leave(*_):
+        game.stop()                    # save the world before the machine goes down
+        os._exit(0)
+
+    signal.signal(signal.SIGTERM, leave)
+    signal.signal(signal.SIGINT, leave)
+    game.start()
+    print(f"Panneau sur http://{args.host}:{args.port}", flush=True)
+    panel.serve_forever()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
