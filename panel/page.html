@@ -2,104 +2,286 @@
 <html lang="fr">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0b0f14">
 <title>Rattlestone</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cpath d='M16 2l13 7-13 7L3 9z' fill='%235ee6a8'/%3E%3Cpath d='M3 9l13 7v14L3 23z' fill='%232a8f68'/%3E%3Cpath d='M29 9l-13 7v14l13-7z' fill='%231d6b4e'/%3E%3C/svg%3E">
 <style>
-:root { --bg:#12151b; --card:#1b1f28; --line:#2b3140; --text:#e6e9ef; --dim:#8b93a7; --green:#3fb971; --red:#e25563; --blue:#4c8dff; --amber:#e0a84a; }
-* { box-sizing:border-box; }
-body { margin:0; background:var(--bg); color:var(--text); font:14px/1.5 system-ui,sans-serif; }
+:root {
+  --bg:#0b0f14; --panel:#111821; --card:#141c26; --card2:#19232f; --line:#223040;
+  --text:#e8eef6; --dim:#8a9bb0; --faint:#56677b;
+  --accent:#5ee6a8; --accent2:#31c48d; --blue:#62a8ff; --violet:#a78bfa; --amber:#f5b851; --red:#ff6b7a;
+  --radius:16px;
+}
+* { box-sizing:border-box; margin:0; padding:0; }
 [hidden] { display:none !important; }
-header { display:flex; gap:12px; align-items:center; padding:14px 20px; border-bottom:1px solid var(--line); flex-wrap:wrap; }
-h1 { font-size:18px; margin:0; }
-h2 { font-size:12px; margin:0 0 10px; color:var(--dim); text-transform:uppercase; letter-spacing:.06em; }
-main { max-width:1100px; margin:0 auto; padding:20px; display:grid; gap:16px; }
-.card { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:16px; min-width:0; }
-.dot { width:10px; height:10px; border-radius:50%; background:var(--red); display:inline-block; }
-.dot.on { background:var(--green); } .dot.wait { background:var(--amber); }
-.stats { display:grid; grid-template-columns:repeat(auto-fit,minmax(150px,1fr)); gap:12px; }
-.stat b { display:block; font-size:22px; }
-.stat span { color:var(--dim); }
-button { background:var(--line); color:var(--text); border:0; border-radius:6px; padding:8px 14px; cursor:pointer; font:inherit; }
-button:hover { filter:brightness(1.2); }
-button.go { background:var(--green); color:#06210f; } button.stop { background:var(--red); color:#240408; } button.main { background:var(--blue); color:#041330; }
-input, textarea, select { background:var(--bg); color:var(--text); border:1px solid var(--line); border-radius:6px; padding:8px 10px; font:inherit; }
-.row { display:flex; gap:8px; flex-wrap:wrap; align-items:center; }
-.grow { flex:1; min-width:0; }
-pre, textarea { font:12px/1.45 ui-monospace,Menlo,Consolas,monospace; }
-pre { background:#0b0d11; border-radius:8px; padding:12px; height:360px; overflow:auto; white-space:pre-wrap; word-break:break-word; margin:0 0 10px; }
-textarea { width:100%; height:180px; resize:vertical; margin:8px 0; }
-table { width:100%; border-collapse:collapse; margin-top:10px; }
-td { padding:6px 0; border-top:1px solid var(--line); }
-td:last-child { text-align:right; white-space:nowrap; }
-a { color:var(--blue); }
-#login { max-width:320px; margin:15vh auto; display:grid; gap:10px; }
-#note { color:var(--amber); }
-.players { color:var(--dim); margin-top:10px; }
+html, body { min-height:100%; }
+body { background:radial-gradient(1200px 600px at 80% -10%, #12302a 0%, transparent 60%), radial-gradient(900px 500px at -10% 110%, #131f3a 0%, transparent 60%), var(--bg);
+  background-attachment:fixed; color:var(--text); font:14px/1.5 Inter,ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif; -webkit-font-smoothing:antialiased; }
+svg { display:block; flex:none; }
+.icon { width:18px; height:18px; fill:none; stroke:currentColor; stroke-width:1.8; stroke-linecap:round; stroke-linejoin:round; }
+
+button, input, select, textarea { font:inherit; color:inherit; }
+.btn { display:inline-flex; align-items:center; justify-content:center; gap:8px; border:1px solid var(--line); background:var(--card2); border-radius:11px; padding:9px 15px; cursor:pointer; font-weight:600; transition:transform .08s, border-color .15s, background .15s, opacity .15s; white-space:nowrap; }
+.btn:hover { border-color:#34495f; background:#1f2b39; }
+.btn:active { transform:translateY(1px); }
+.btn:disabled { opacity:.38; cursor:default; transform:none; }
+.btn.go { background:linear-gradient(180deg,var(--accent),var(--accent2)); border-color:transparent; color:#05261a; }
+.btn.blue { background:linear-gradient(180deg,#77b6ff,#4a8ff0); border-color:transparent; color:#041530; }
+.btn.danger { color:var(--red); }
+.btn.danger:hover { background:#2b1820; border-color:#5a2a35; }
+.btn.small { padding:6px 11px; border-radius:9px; font-size:13px; }
+input, select, textarea { width:100%; background:#0c121a; border:1px solid var(--line); border-radius:11px; padding:10px 13px; outline:none; transition:border-color .15s, box-shadow .15s; }
+input:focus, select:focus, textarea:focus { border-color:var(--accent2); box-shadow:0 0 0 3px #31c48d26; }
+.btn:focus-visible, .nav button:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
+
+/* ---- login ---- */
+#login { min-height:100vh; display:grid; place-items:center; padding:24px; }
+.login-box { width:100%; max-width:360px; background:linear-gradient(180deg,#16212e,#111821); border:1px solid var(--line); border-radius:22px; padding:34px 28px; box-shadow:0 30px 80px #0009; display:grid; gap:13px; }
+.login-box .logo { width:64px; height:64px; margin:0 auto 2px; filter:drop-shadow(0 10px 22px #31c48d55); }
+.login-box h1 { text-align:center; font-size:23px; letter-spacing:-.02em; }
+.login-box p { text-align:center; color:var(--dim); margin-bottom:8px; }
+#refused { color:var(--red); text-align:center; min-height:21px; font-size:13px; }
+
+/* ---- shell ---- */
+.shell { display:grid; grid-template-columns:240px minmax(0,1fr); min-height:100vh; }
+aside { border-right:1px solid var(--line); background:#0e141ccc; backdrop-filter:blur(10px); padding:22px 14px; display:flex; flex-direction:column; gap:22px; position:sticky; top:0; height:100vh; }
+.brand { display:flex; align-items:center; gap:11px; padding:0 8px; font-weight:800; font-size:17px; letter-spacing:-.01em; }
+.brand svg { width:32px; height:32px; }
+.brand small { display:block; font-weight:500; font-size:12px; color:var(--faint); letter-spacing:0; }
+.nav { display:grid; gap:4px; }
+.nav button { display:flex; align-items:center; gap:12px; border:0; background:none; text-align:left; padding:11px 12px; border-radius:11px; color:var(--dim); cursor:pointer; font-weight:600; }
+.nav button:hover { background:#ffffff08; color:var(--text); }
+.nav button.on { background:linear-gradient(90deg,#5ee6a81f,#5ee6a808); color:var(--accent); box-shadow:inset 3px 0 0 var(--accent); }
+aside .foot { margin-top:auto; }
+.content { padding:26px 30px 40px; max-width:1180px; width:100%; margin:0 auto; }
+.top { display:flex; align-items:center; gap:14px; flex-wrap:wrap; margin-bottom:22px; }
+.top h2 { font-size:25px; letter-spacing:-.025em; margin-right:auto; }
+.actions { display:flex; gap:8px; flex-wrap:wrap; }
+
+.pill { display:inline-flex; align-items:center; gap:9px; padding:7px 14px; border-radius:99px; background:var(--card); border:1px solid var(--line); font-weight:700; font-size:13px; }
+#state::first-letter { text-transform:uppercase; }
+#state { display:inline-block; }
+.dot { width:9px; height:9px; border-radius:50%; background:var(--red); box-shadow:0 0 0 4px #ff6b7a22; }
+.on .dot, .dot.on { background:var(--accent); box-shadow:0 0 0 4px #5ee6a822; animation:pulse 2.2s infinite; }
+.wait .dot, .dot.wait { background:var(--amber); box-shadow:0 0 0 4px #f5b85122; animation:pulse 1s infinite; }
+@keyframes pulse { 50% { box-shadow:0 0 0 8px transparent; } }
+@media (prefers-reduced-motion:reduce) { * { animation:none !important; transition:none !important; } }
+
+.card { background:linear-gradient(180deg,#151e29,#121a24); border:1px solid var(--line); border-radius:var(--radius); padding:20px; min-width:0; }
+.card h3 { font-size:14px; font-weight:700; display:flex; align-items:center; gap:9px; margin-bottom:14px; }
+.card h3 .more { margin-left:auto; }
+.stack { display:grid; gap:16px; }
+
+.hero { display:flex; align-items:center; gap:20px; flex-wrap:wrap; position:relative; overflow:hidden; }
+.hero .block { width:72px; height:72px; filter:drop-shadow(0 12px 24px #31c48d40); }
+.hero .info { min-width:0; margin-right:auto; }
+.hero .motd { font-size:21px; font-weight:800; letter-spacing:-.02em; overflow:hidden; text-overflow:ellipsis; }
+.hero .sub { color:var(--dim); }
+.address { display:flex; align-items:center; gap:10px; background:#0c121a; border:1px solid var(--line); border-radius:12px; padding:8px 8px 8px 15px; font:600 15px ui-monospace,Menlo,Consolas,monospace; }
+
+.stats { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:16px; }
+.stat { padding:17px 18px 0; overflow:hidden; display:flex; flex-direction:column; }
+.stat .label { display:flex; align-items:center; gap:8px; color:var(--dim); font-weight:600; font-size:13px; }
+.stat .value { font-size:28px; font-weight:800; letter-spacing:-.03em; margin:6px 0 4px; font-variant-numeric:tabular-nums; white-space:nowrap; }
+.stat svg.spark { width:calc(100% + 36px); margin:auto -18px 0; height:46px; }
+
+.two { display:grid; grid-template-columns:1fr 1.5fr; gap:16px; }
+.players { display:grid; gap:8px; }
+.player { display:flex; align-items:center; gap:11px; background:var(--card2); border-radius:11px; padding:8px 10px; font-weight:600; }
+.player span { margin-right:auto; overflow:hidden; text-overflow:ellipsis; }
+.avatar { width:30px; height:30px; border-radius:7px; display:grid; place-items:center; font-weight:800; color:#06131b; }
+.empty { color:var(--faint); text-align:center; padding:28px 10px; }
+
+.log { background:#080c11; border:1px solid var(--line); border-radius:12px; padding:13px 15px; overflow:auto; font:12.5px/1.65 ui-monospace,"JetBrains Mono",Menlo,Consolas,monospace; white-space:pre-wrap; word-break:break-word; color:#b7c6d8; }
+.log div.panel { color:var(--blue); } .log div.build { color:var(--violet); } .log div.typed { color:var(--amber); font-weight:700; }
+.log div.answer { color:var(--accent); } .log div.bad { color:var(--red); }
+#tail { height:220px; overflow:hidden; display:flex; flex-direction:column; justify-content:flex-end; }
+#console { height:calc(100vh - 290px); min-height:320px; }
+.chips { display:flex; gap:8px; flex-wrap:wrap; margin:12px 0; }
+.chips button { border:1px solid var(--line); background:none; border-radius:99px; padding:4px 13px; cursor:pointer; color:var(--dim); font:600 12.5px ui-monospace,Menlo,monospace; }
+.chips button:hover { color:var(--accent); border-color:var(--accent2); }
+.send { display:flex; gap:10px; }
+
+.fields { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:14px 18px; }
+.field label { display:block; font-weight:600; font-size:13px; margin-bottom:6px; }
+.field small { display:block; color:var(--faint); margin-top:4px; }
+.switches { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:10px 18px; }
+.switch { display:flex; align-items:center; gap:14px; background:var(--card2); border-radius:12px; padding:11px 14px; cursor:pointer; }
+.switch div { margin-right:auto; font-weight:600; }
+.switch small { display:block; color:var(--faint); font-weight:500; }
+.switch input { appearance:none; -webkit-appearance:none; flex:none; width:44px; height:25px; border-radius:99px; background:#2b3a4d; border:0; padding:0; position:relative; cursor:pointer; transition:background .18s; }
+.switch input::after { content:""; position:absolute; width:19px; height:19px; border-radius:50%; background:#fff; top:3px; left:3px; transition:transform .18s; }
+.switch input:checked { background:var(--accent2); }
+.switch input:checked::after { transform:translateX(19px); }
+.savebar { display:flex; gap:12px; align-items:center; flex-wrap:wrap; justify-content:flex-end; }
+.savebar span { color:var(--dim); margin-right:auto; }
+textarea { min-height:220px; resize:vertical; font:12.5px/1.6 ui-monospace,Menlo,Consolas,monospace; }
+
+.backup { display:flex; align-items:center; gap:14px; padding:12px 0; border-top:1px solid var(--line); flex-wrap:wrap; }
+.backup:first-child { border-top:0; }
+.backup .ic { width:40px; height:40px; border-radius:11px; background:#62a8ff18; color:var(--blue); display:grid; place-items:center; }
+.backup .what { margin-right:auto; font-weight:600; }
+.backup .what small { display:block; color:var(--faint); font-weight:500; }
+a.btn { text-decoration:none; color:inherit; }
+
+#toasts { position:fixed; right:20px; bottom:20px; display:grid; gap:10px; z-index:30; }
+.toast { background:#1b2735; border:1px solid #31445a; border-left:3px solid var(--accent); border-radius:11px; padding:12px 17px; box-shadow:0 14px 40px #0008; max-width:340px; font-weight:600; animation:in .25s ease-out; }
+.toast.bad { border-left-color:var(--red); }
+@keyframes in { from { opacity:0; transform:translateY(10px); } }
+dialog { margin:auto; background:var(--card); color:var(--text); border:1px solid var(--line); border-radius:18px; padding:24px; max-width:380px; width:calc(100% - 40px); box-shadow:0 30px 90px #000c; }
+dialog::backdrop { background:#05080bb0; backdrop-filter:blur(3px); }
+dialog p { margin-bottom:20px; font-weight:600; font-size:15px; }
+dialog .actions { justify-content:flex-end; }
+
+@media (max-width:900px) {
+  .stats { grid-template-columns:repeat(2,minmax(0,1fr)); }
+  .two, .fields, .switches { grid-template-columns:minmax(0,1fr); }
+  .shell { grid-template-columns:minmax(0,1fr); }
+  aside { position:fixed; inset:auto 0 0 0; height:auto; z-index:20; border-right:0; border-top:1px solid var(--line); padding:6px 6px calc(6px + env(safe-area-inset-bottom)); }
+  aside .brand, aside .foot { display:none; }
+  .nav { grid-template-columns:repeat(4,1fr); }
+  .nav button { flex-direction:column; gap:3px; font-size:11px; padding:7px 2px; }
+  .nav button.on { box-shadow:none; }
+  .content { padding:18px 14px 96px; }
+  .actions .btn span { display:none; }
+  #console { height:calc(100vh - 380px); }
+  #toasts { left:14px; right:14px; bottom:86px; }
+}
+@media (min-width:901px) { #leavemobile { display:none; } }
 </style>
 </head>
 <body>
-<form id="login" class="card" hidden>
-  <h1>Rattlestone</h1>
-  <input id="user" placeholder="Utilisateur" autocomplete="username" required>
-  <input id="password" type="password" placeholder="Mot de passe" autocomplete="current-password" required>
-  <button class="main">Se connecter</button>
-  <div id="refused" style="color:var(--red)"></div>
-</form>
 
-<div id="app" hidden>
-<header>
-  <span class="dot" id="dot"></span><h1>Rattlestone</h1><span id="state"></span>
-  <span class="grow" id="note"></span>
-  <button class="go" data-act="start">Démarrer</button>
-  <button data-act="restart">Redémarrer</button>
-  <button class="stop" data-act="stop">Arrêter</button>
-  <button data-act="kill" data-ask="Tuer le serveur sans sauvegarder ?">Tuer</button>
-  <button id="logout">Quitter</button>
-</header>
-<main>
-  <section class="card">
-    <div class="stats">
-      <div class="stat"><span>Joueurs</span><b id="players">–</b></div>
-      <div class="stat"><span>Processeur</span><b id="cpu">–</b></div>
-      <div class="stat"><span>Mémoire</span><b id="ram">–</b></div>
-      <div class="stat"><span>En ligne depuis</span><b id="uptime">–</b></div>
-      <div class="stat"><span>Adresse dans le jeu</span><b id="address">–</b></div>
-    </div>
-    <div class="players" id="names"></div>
-  </section>
-
-  <section class="card">
-    <h2>Console</h2>
-    <pre id="console"></pre>
-    <form class="row" id="send">
-      <input class="grow" id="command" placeholder="op Pseudo, list, save-all, help…" autocomplete="off">
-      <button class="main">Envoyer</button>
-    </form>
-  </section>
-
-  <section class="card">
-    <h2>Réglages</h2>
-    <div class="row">
-      <select id="file"><option>server.properties</option><option>ops.txt</option></select>
-      <button class="main" id="savefile">Enregistrer</button>
-    </div>
-    <textarea id="text" spellcheck="false"></textarea>
-  </section>
-
-  <section class="card">
-    <h2>Sauvegardes et mise à jour</h2>
-    <div class="row">
-      <button class="main" data-act="backup">Sauvegarder maintenant</button>
-      <button data-act="update" data-ask="Télécharger la dernière version, compiler et redémarrer ?">Mettre à jour le serveur</button>
-    </div>
-    <table id="backups"></table>
-  </section>
-</main>
+<div id="login" hidden>
+  <form class="login-box" id="loginform">
+    <svg class="logo" viewBox="0 0 32 32" data-block></svg>
+    <h1>Rattlestone</h1>
+    <p>Panneau du serveur</p>
+    <input id="user" placeholder="Utilisateur" autocomplete="username" required>
+    <input id="password" type="password" placeholder="Mot de passe" autocomplete="current-password" required>
+    <button class="btn go">Se connecter</button>
+    <div id="refused"></div>
+  </form>
 </div>
+
+<div id="app" class="shell" hidden>
+  <aside>
+    <div class="brand"><svg viewBox="0 0 32 32" data-block></svg><div>Rattlestone<small>1.8.9 · 1.21.1</small></div></div>
+    <nav class="nav">
+      <button data-view="home" data-icon="home">Accueil</button>
+      <button data-view="consoleview" data-icon="terminal">Console</button>
+      <button data-view="settings" data-icon="sliders">Réglages</button>
+      <button data-view="saves" data-icon="archive">Sauvegardes</button>
+    </nav>
+    <div class="foot"><button class="btn small" id="logout" data-icon="exit">Se déconnecter</button></div>
+  </aside>
+
+  <main class="content">
+    <div class="top">
+      <h2 id="title">Accueil</h2>
+      <div class="pill" id="pill"><i class="dot"></i><span id="state">…</span></div>
+      <div class="actions">
+        <button class="btn go" data-act="start" data-icon="play"><span>Démarrer</span></button>
+        <button class="btn" data-act="restart" data-icon="refresh" title="Redémarrer"><span>Redémarrer</span></button>
+        <button class="btn danger" data-act="stop" data-icon="stop" title="Arrêter"><span>Arrêter</span></button>
+        <button class="btn danger" data-act="kill" data-icon="bolt" title="Forcer l'arrêt" data-ask="Forcer l'arrêt sans sauvegarder ? Les derniers changements du monde seront perdus."><span>Forcer</span></button>
+      </div>
+    </div>
+
+    <section class="stack" data-page="home">
+      <div class="card hero">
+        <svg class="block" viewBox="0 0 32 32" data-block></svg>
+        <div class="info"><div class="motd" id="motd">Rattlestone</div><div class="sub" id="summary">…</div></div>
+        <div class="address"><span id="address">–</span><button class="btn small" id="copy" data-icon="copy">Copier</button></div>
+      </div>
+      <div class="stats">
+        <div class="card stat"><div class="label" data-icon="users">Joueurs</div><div class="value" id="players">–</div><svg class="spark" id="s-players" viewBox="0 0 100 40" preserveAspectRatio="none"></svg></div>
+        <div class="card stat"><div class="label" data-icon="cpu">Processeur</div><div class="value" id="cpu">–</div><svg class="spark" id="s-cpu" viewBox="0 0 100 40" preserveAspectRatio="none"></svg></div>
+        <div class="card stat"><div class="label" data-icon="memory">Mémoire</div><div class="value" id="ram">–</div><svg class="spark" id="s-ram" viewBox="0 0 100 40" preserveAspectRatio="none"></svg></div>
+        <div class="card stat"><div class="label" data-icon="clock">En ligne depuis</div><div class="value" id="uptime">–</div></div>
+      </div>
+      <div class="two">
+        <div class="card"><h3 data-icon="users">Connectés</h3><div class="players" id="names"></div></div>
+        <div class="card"><h3 data-icon="terminal">Dernières lignes<button class="btn small more" data-go="consoleview">Ouvrir la console</button></h3><div class="log" id="tail"></div></div>
+      </div>
+    </section>
+
+    <section class="card" data-page="consoleview" hidden>
+      <div class="log" id="console"></div>
+      <div class="chips"><button>list</button><button>save-all</button><button>help</button><button data-fill="op ">op …</button><button data-fill="deop ">deop …</button></div>
+      <form class="send" id="send">
+        <input id="command" placeholder="Tape une commande puis Entrée" autocomplete="off" spellcheck="false">
+        <button class="btn blue" data-icon="send">Envoyer</button>
+      </form>
+    </section>
+
+    <section class="stack" data-page="settings" hidden>
+      <form class="stack" id="form">
+        <div class="card"><h3 data-icon="sliders">Serveur</h3>
+          <div class="fields">
+            <div class="field"><label for="f-motd">Nom affiché dans la liste</label><input id="f-motd" data-key="motd" maxlength="59"></div>
+            <div class="field"><label for="f-max">Joueurs maximum</label><input id="f-max" data-key="max-players" type="number" min="1" max="1000" placeholder="20"></div>
+            <div class="field"><label for="f-mode">Mode de jeu des nouveaux</label><select id="f-mode" data-key="gamemode"><option value="">Inchangé</option><option value="survival">Survie</option><option value="creative">Créatif</option><option value="adventure">Aventure</option><option value="spectator">Spectateur</option></select></div>
+            <div class="field"><label for="f-diff">Difficulté</label><select id="f-diff" data-key="difficulty"><option value="">Inchangée</option><option value="peaceful">Paisible</option><option value="easy">Facile</option><option value="normal">Normale</option><option value="hard">Difficile</option></select></div>
+            <div class="field"><label for="f-view">Distance de vue</label><input id="f-view" data-key="view-distance" type="number" min="2" max="7" placeholder="2"><small>De 2 à 7 chunks. Plus haut demande plus de réseau.</small></div>
+            <div class="field"><label for="f-port">Port</label><input id="f-port" data-key="server-port" type="number" min="1" max="65535" placeholder="25566"></div>
+            <div class="field"><label for="f-seed">Graine du monde</label><input id="f-seed" data-key="level-seed" type="number" min="0" placeholder="424242"></div>
+            <div class="field"><label for="f-type">Type de monde</label><select id="f-type" data-key="level-type"><option value="">Normal</option><option value="FLAT">Plat</option><option value="AMPLIFIED">Amplifié</option><option value="LARGEBIOMES">Grands biomes</option></select></div>
+          </div>
+        </div>
+        <div class="card"><h3 data-icon="shield">Règles</h3><div class="switches" id="switches"></div></div>
+        <div class="savebar"><span>Les changements s'appliquent au prochain redémarrage.</span><button class="btn go" data-icon="check">Enregistrer</button></div>
+      </form>
+      <div class="card"><h3 data-icon="file">Fichiers</h3>
+        <div class="savebar" style="margin-bottom:12px">
+          <select id="file" style="max-width:220px;margin-right:auto"><option>server.properties</option><option>whitelist.txt</option><option>ops.txt</option></select>
+          <button class="btn small" id="savefile">Enregistrer le fichier</button>
+        </div>
+        <textarea id="text" spellcheck="false" aria-label="Contenu du fichier"></textarea>
+      </div>
+    </section>
+
+    <section class="stack" data-page="saves" hidden>
+      <div class="card"><h3 data-icon="archive">Sauvegardes du monde<button class="btn blue small more" data-act="backup">Sauvegarder maintenant</button></h3><div id="backups"></div></div>
+      <div class="card"><h3 data-icon="download">Mise à jour</h3>
+        <div class="savebar"><span>Télécharge la dernière version, la compile, puis redémarre le serveur. Le monde est sauvegardé avant.</span>
+          <button class="btn" data-act="update" data-icon="refresh" data-ask="Télécharger la dernière version, compiler et redémarrer le serveur ?">Mettre à jour</button></div>
+      </div>
+      <button class="btn" id="leavemobile">Se déconnecter</button>
+    </section>
+  </main>
+</div>
+
+<dialog id="ask"><p id="question"></p><form method="dialog" class="actions"><button class="btn" value="no">Annuler</button><button class="btn go" value="yes">Confirmer</button></form></dialog>
+<div id="toasts" aria-live="polite"></div>
 
 <script>
 const $ = id => document.getElementById(id);
-let seen = 0, timer = null;
+const all = sel => [...document.querySelectorAll(sel)];
+let seen = 0, timer = null, lines = [], typed = [], at = 0, loaded = {};
+const history = {players: [], cpu: [], ram: []};
+
+// ---- icons and logo: fixed strings of this page, never data ----
+const ICONS = {
+  home:'M3 11l9-8 9 8M5 10v10h14V10M10 20v-6h4v6', terminal:'M4 5h16v14H4zM7 9l3 3-3 3M13 15h4',
+  sliders:'M4 7h10M18 7h2M4 17h2M10 17h10M16 5v4M8 15v4', archive:'M3 4h18v5H3zM5 9v11h14V9M10 13h4',
+  exit:'M15 4h4v16h-4M10 8l-4 4 4 4M6 12h10', play:'M7 5l12 7-12 7z', stop:'M7 7h10v10H7z',
+  refresh:'M20 11a8 8 0 1 0-2 6M20 5v6h-6', bolt:'M13 3L5 14h7l-1 7 8-11h-7z', copy:'M9 9h11v11H9zM5 15H4V4h11v1',
+  users:'M9 11a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7zM3 20c0-3.5 2.7-6 6-6s6 2.5 6 6M16 4.5a3.5 3.5 0 0 1 0 6.5M18 14c2 .8 3 2.800 3 6',
+  cpu:'M7 7h10v10H7zM10 2v3M14 2v3M10 19v3M14 19v3M2 10h3M2 14h3M19 10h3M19 14h3', memory:'M3 7h18v10H3zM7 11v2M11 11v2M15 11v2M6 17v3M18 17v3',
+  clock:'M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM12 7v5l3 2', send:'M4 12l16-8-6 16-3-7z', check:'M5 12l5 5L20 7',
+  shield:'M12 3l8 3v6c0 5-3.500 8-8 9-4.500-1-8-4-8-9V6z', file:'M6 3h8l4 4v14H6zM14 3v4h4', download:'M12 3v12M7 11l5 5 5-5M5 21h14'
+};
+all('[data-icon]').forEach(node => node.insertAdjacentHTML('afterbegin', '<svg class="icon" viewBox="0 0 24 24"><path d="' + ICONS[node.dataset.icon] + '"/></svg>'));
+all('[data-block]').forEach(node => node.innerHTML = '<path d="M16 2l13 7-13 7L3 9z" fill="#5ee6a8"/><path d="M3 9l13 7v14L3 23z" fill="#2a8f68"/><path d="M29 9l-13 7v14l13-7z" fill="#1d6b4e"/><path d="M11 8.500l4 2 4-2-4-2zM6 15l3 1.600v3.400L6 18.400zM22 17l3-1.600v3.400L22 20.400z" fill="#ff6b7a" opacity=".9"/>');
+
+// Player names, chat and file names come from outside: only ever textContent.
+function el(tag, props = {}, ...children) {
+  const node = Object.assign(document.createElement(tag), props);
+  node.append(...children);
+  return node;
+}
 
 async function api(path, body) {
   const options = body === undefined ? {} :
@@ -111,96 +293,243 @@ async function api(path, body) {
   return data;
 }
 
+function toast(text, bad) {
+  const node = el("div", {className: "toast" + (bad ? " bad" : ""), textContent: text});
+  $("toasts").append(node);
+  setTimeout(() => node.remove(), 4500);
+}
+
+function confirmed(question) {
+  return new Promise(done => {
+    $("question").textContent = question;
+    $("ask").returnValue = "no";
+    $("ask").onclose = () => done($("ask").returnValue === "yes");
+    $("ask").showModal();
+  });
+}
+
+function view(name) {
+  all("[data-page]").forEach(p => p.hidden = p.dataset.page !== name);
+  all("[data-view]").forEach(b => b.classList.toggle("on", b.dataset.view === name));
+  $("title").textContent = document.querySelector('[data-view="' + name + '"]').textContent;
+  window.scrollTo(0, 0);
+  if (name === "consoleview") { $("console").scrollTop = $("console").scrollHeight; }
+  if (name === "settings") settings();
+  if (name === "saves") backups();
+}
+
 function show(inside) {
   $("app").hidden = !inside;
   $("login").hidden = inside;
   clearTimeout(timer);
-  if (inside) { seen = 0; $("console").textContent = ""; refresh(); files(); backups(); }
+  if (inside) { seen = 0; lines = []; $("console").replaceChildren(); view("home"); refresh(); }
 }
-
-// Player names and chat end up here: always as text, never as HTML.
-function note(text) { $("note").textContent = text || ""; }
 
 function duration(s) {
   if (!s) return "–";
-  const h = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60);
-  return h ? h + " h " + m + " min" : m ? m + " min " + s % 60 + " s" : s + " s";
+  const d = Math.floor(s / 86400), h = Math.floor(s % 86400 / 3600), m = Math.floor(s % 3600 / 60);
+  return d ? d + " j " + h + " h" : h ? h + " h " + m + " min" : m ? m + " min" : s + " s";
+}
+
+function spark(id, values, top, colour) {
+  const max = Math.max(top, ...values, 1), n = 60;
+  const points = values.map((v, i) => [100 * (n - values.length + i) / (n - 1), 38 - 34 * v / max]);
+  if (points.length < 2) { $(id).replaceChildren(); return; }
+  const line = points.map(p => p[0].toFixed(1) + "," + p[1].toFixed(1)).join(" L");
+  $(id).innerHTML = '<path d="M' + points[0][0].toFixed(1) + ',40 L' + line + ' L100,40Z" fill="' + colour + '" opacity=".14"/>' +
+    '<path d="M' + line + '" fill="none" stroke="' + colour + '" stroke-width="2" vector-effect="non-scaling-stroke"/>';
+}
+
+function kind(line) {
+  if (/panic|\berreur\b|\bechec\b|échec|\berror\b|introuvable/i.test(line)) return "bad";
+  if (line.startsWith("> ")) return "typed";
+  if (line.startsWith("[panel]")) return "panel";
+  if (line.startsWith("[maj]")) return "build";
+  if (line.startsWith("[console]")) return "answer";
+  return "";
+}
+const row = line => el("div", {className: kind(line), textContent: line});
+
+function append(fresh) {
+  const box = $("console");
+  const bottom = box.scrollHeight - box.scrollTop - box.clientHeight < 40;
+  box.append(...fresh.map(row));
+  while (box.childElementCount > 2000) box.firstChild.remove();
+  if (bottom) box.scrollTop = box.scrollHeight;
+  lines = lines.concat(fresh).slice(-12);
+  $("tail").replaceChildren(...lines.map(row));
+}
+
+function connected(names, count) {
+  if (!count) { $("names").replaceChildren(el("div", {className: "empty", textContent: "Personne pour le moment"})); return; }
+  $("names").replaceChildren(...names.map(name => {
+    let hue = 0;
+    for (const c of name) hue = (hue * 31 + c.charCodeAt(0)) % 360;
+    const face = el("div", {className: "avatar", textContent: name.slice(0, 1).toUpperCase()});
+    face.style.background = "hsl(" + hue + " 70% 66%)";
+    const op = el("button", {className: "btn small", textContent: "Op", type: "button"});
+    op.onclick = async () => { if (await confirmed("Donner les droits d'administrateur à " + name + " ?")) send("op " + name); };
+    return el("div", {className: "player"}, face, el("span", {textContent: name}), op);
+  }));
 }
 
 async function refresh() {
   clearTimeout(timer);
   try {
     const s = await api("/api/status");
-    $("dot").className = "dot" + (s.online ? " on" : s.running || s.updating ? " wait" : "");
-    $("state").textContent = s.updating ? "mise à jour en cours" : s.online ? "en ligne" : s.running ? "démarrage…" : "arrêté";
+    const state = s.updating ? "mise à jour" : s.online ? "en ligne" : s.running ? "démarrage" : "arrêté";
+    $("pill").className = "pill" + (s.online ? " on" : s.running || s.updating ? " wait" : "");
+    $("state").textContent = state;
+    $("motd").textContent = (s.motd || "Rattlestone").replace(/§./g, "");
+    $("summary").textContent = s.online ? (s.players ? s.players + (s.players > 1 ? " joueurs en train de jouer" : " joueur en train de jouer") : "Le serveur attend des joueurs") :
+      s.running ? "Le serveur démarre…" : "Le serveur est éteint";
     $("players").textContent = s.online ? s.players + " / " + s.max : "–";
-    $("cpu").textContent = s.running ? s.cpu + " %" : "–";
-    $("ram").textContent = s.running ? s.ram + " Mo" : "–";
+    $("cpu").textContent = s.running ? Math.round(s.cpu) + " %" : "–";
+    $("ram").textContent = s.running ? Math.round(s.ram) + " Mo" : "–";
     $("uptime").textContent = duration(s.uptime);
     $("address").textContent = location.hostname + ":" + s.port;
-    $("names").textContent = s.names.length ? "Connectés : " + s.names.join(", ") : "";
-    const c = await api("/api/console?since=" + seen);
-    if (c.count < seen) $("console").textContent = "";
-    if (c.lines.length) {
-      const box = $("console");
-      const bottom = box.scrollHeight - box.scrollTop - box.clientHeight < 40;
-      box.textContent = (box.textContent + c.lines.join("\n") + "\n").split("\n").slice(-2001).join("\n");
-      if (bottom) box.scrollTop = box.scrollHeight;
+    connected(s.names, s.players);
+    for (const [key, value] of [["players", s.players], ["cpu", s.cpu], ["ram", s.ram]]) {
+      history[key].push(s.running ? value : 0);
+      if (history[key].length > 60) history[key].shift();
     }
+    spark("s-players", history.players, 4, "#5ee6a8");
+    spark("s-cpu", history.cpu, 100, "#62a8ff");
+    spark("s-ram", history.ram, 64, "#a78bfa");
+    document.querySelector('[data-act="start"]').disabled = s.running || s.updating;
+    for (const act of ["restart", "stop", "kill"]) document.querySelector('[data-act="' + act + '"]').disabled = !s.running || s.updating;
+    const c = await api("/api/console?since=" + seen);
+    if (c.count < seen) { $("console").replaceChildren(); lines = []; }
+    if (c.lines.length) append(c.lines);
     seen = c.count;
   } catch (e) {
     if (e.message === "connexion") return;
-    $("dot").className = "dot";
+    $("pill").className = "pill";
     $("state").textContent = "panneau injoignable";
   }
   timer = setTimeout(refresh, 1500);
 }
 
+async function send(command) {
+  await api("/api/command", {command});
+  refresh();
+}
+
+// ---- settings form: rewrites only the lines you changed ----
+const SWITCHES = [
+  ["pvp", "Combat entre joueurs", "PvP", true], ["white-list", "Liste blanche", "Seuls les pseudos de whitelist.txt entrent", false],
+  ["spawn-monsters", "Monstres", "Apparition des monstres", true], ["spawn-animals", "Animaux", "Apparition des animaux", true],
+  ["allow-nether", "Nether", "Portails vers le Nether", true], ["hardcore", "Hardcore", "Une seule vie", false],
+  ["enable-command-block", "Blocs de commande", "Autoriser les command blocks", false],
+];
+$("switches").replaceChildren(...SWITCHES.map(([key, name, help, on]) => {
+  const box = el("input", {type: "checkbox", id: "f-" + key});
+  box.dataset.key = key;
+  box.dataset.default = on;
+  return el("label", {className: "switch"}, el("div", {textContent: name}, el("small", {textContent: help})), box);
+}));
+
+function properties(text) {
+  const values = {};
+  for (const line of text.split("\n")) {
+    const cut = line.indexOf("=");
+    if (cut > 0 && !line.trim().startsWith("#")) values[line.slice(0, cut).trim()] = line.slice(cut + 1).trim();
+  }
+  return values;
+}
+const valueOf = input => input.type === "checkbox" ? String(input.checked) : input.value.trim();
+
+async function settings() {
+  const values = properties((await api("/api/file?name=server.properties")).text);
+  all("[data-key]").forEach(input => {
+    const value = values[input.dataset.key];
+    if (input.type === "checkbox") input.checked = (value === undefined ? input.dataset.default : value) === "true";
+    else input.value = value === undefined ? "" : value;
+    loaded[input.dataset.key] = valueOf(input);
+  });
+  files();
+}
+
+$("form").onsubmit = async e => {
+  e.preventDefault();
+  const changed = all("[data-key]").filter(i => valueOf(i) !== loaded[i.dataset.key]);
+  if (!changed.length) return toast("Rien à enregistrer");
+  let out = (await api("/api/file?name=server.properties")).text.split("\n").filter(l => l !== "");
+  for (const input of changed) {
+    const key = input.dataset.key, value = valueOf(input);
+    out = out.filter(l => l.split("=")[0].trim() !== key);
+    if (value !== "") out.push(key + "=" + value.replace(/[\r\n]/g, " "));
+  }
+  toast((await api("/api/file", {name: "server.properties", text: out.join("\n") + "\n"})).message);
+  settings();
+};
+
 async function files() { $("text").value = (await api("/api/file?name=" + $("file").value)).text; }
 
 async function backups() {
   const list = await api("/api/backups");
+  if (!list.length) { $("backups").replaceChildren(el("div", {className: "empty", textContent: "Aucune sauvegarde pour le moment"})); return; }
   $("backups").replaceChildren(...list.map(b => {
-    const row = document.createElement("tr");
-    const name = document.createElement("td");
-    name.textContent = b.name + " (" + Math.ceil(b.size / 1024) + " Ko)";
-    const acts = document.createElement("td");
-    const get = document.createElement("a");
-    get.href = "/api/download?name=" + encodeURIComponent(b.name);
-    get.textContent = "Télécharger ";
-    const back = document.createElement("button");
-    back.textContent = "Restaurer";
+    const d = b.name.match(/(\d{4})(\d\d)(\d\d)-(\d\d)(\d\d)/);
+    const when = d ? d[3] + "/" + d[2] + "/" + d[1] + " à " + d[4] + ":" + d[5] : b.name;
+    const label = b.name.startsWith("avant-") ? "Avant une restauration" : "Sauvegarde";
+    const icon = el("div", {className: "ic"});
+    icon.innerHTML = '<svg class="icon" viewBox="0 0 24 24"><path d="' + ICONS.archive + '"/></svg>';
+    const get = el("a", {className: "btn small", textContent: "Télécharger", href: "/api/download?name=" + encodeURIComponent(b.name)});
+    const back = el("button", {className: "btn small", textContent: "Restaurer"});
     back.onclick = async () => {
-      if (confirm("Remplacer le monde actuel par " + b.name + " ?")) {
-        note((await api("/api/restore", {name: b.name})).message);
+      if (await confirmed("Remplacer le monde actuel par la sauvegarde du " + when + " ?")) {
+        toast((await api("/api/restore", {name: b.name})).message);
         backups();
       }
     };
-    acts.append(get, back);
-    row.append(name, acts);
-    return row;
+    return el("div", {className: "backup"}, icon,
+      el("div", {className: "what", textContent: label + " du " + when}, el("small", {textContent: Math.ceil(b.size / 1024) + " Ko"})), get, back);
   }));
 }
 
-document.querySelectorAll("[data-act]").forEach(button => button.onclick = async () => {
-  if (button.dataset.ask && !confirm(button.dataset.ask)) return;
-  note("…");
-  note((await api("/api/" + button.dataset.act, {})).message);
-  backups();
+all("[data-view]").forEach(b => b.onclick = () => view(b.dataset.view));
+all("[data-go]").forEach(b => b.onclick = () => view(b.dataset.go));
+all("[data-act]").forEach(button => button.onclick = async () => {
+  if (button.dataset.ask && !await confirmed(button.dataset.ask)) return;
+  try { toast((await api("/api/" + button.dataset.act, {})).message); }
+  catch (e) { if (e.message !== "connexion") toast(e.message, true); }
+  if (button.dataset.act === "backup") backups();
+  if (button.dataset.act === "update") view("consoleview");
   refresh();
 });
-$("send").onsubmit = async e => {
+all(".chips button").forEach(chip => chip.onclick = () => {
+  if (chip.dataset.fill) { $("command").value = chip.dataset.fill; $("command").focus(); }
+  else send(chip.textContent);
+});
+$("send").onsubmit = e => {
   e.preventDefault();
-  const command = $("command").value;
+  const command = $("command").value.trim();
   if (!command) return;
   $("command").value = "";
-  await api("/api/command", {command});
-  refresh();
+  typed.push(command);
+  at = typed.length;
+  send(command);
+};
+$("command").onkeydown = e => {
+  if (e.key !== "ArrowUp" && e.key !== "ArrowDown") return;
+  e.preventDefault();
+  at = Math.max(0, Math.min(typed.length, at + (e.key === "ArrowUp" ? -1 : 1)));
+  $("command").value = typed[at] || "";
+};
+$("copy").onclick = () => {
+  // the clipboard API wants https, and this page is served over plain http
+  const box = el("textarea", {value: $("address").textContent});
+  document.body.append(box);
+  box.select();
+  const done = document.execCommand("copy");
+  box.remove();
+  toast(done ? "Adresse copiée" : "Copie impossible", !done);
 };
 $("file").onchange = files;
-$("savefile").onclick = async () => note((await api("/api/file", {name: $("file").value, text: $("text").value})).message);
-$("logout").onclick = async () => { await api("/api/logout", {}); show(false); };
-$("login").onsubmit = async e => {
+$("savefile").onclick = async () => { toast((await api("/api/file", {name: $("file").value, text: $("text").value})).message); settings(); };
+$("logout").onclick = $("leavemobile").onclick = async () => { await api("/api/logout", {}); show(false); };
+$("loginform").onsubmit = async e => {
   e.preventDefault();
   try {
     await api("/api/login", {user: $("user").value, password: $("password").value});

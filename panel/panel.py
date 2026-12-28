@@ -32,7 +32,7 @@ import urllib.parse
 
 PAGE = (pathlib.Path(__file__).with_name("page.html")).read_bytes()
 STATE_FILE = "rattlestone-state.txt"
-EDITABLE = ("server.properties", "ops.txt")
+EDITABLE = ("server.properties", "whitelist.txt", "ops.txt")
 SESSION_SECONDS = 7 * 24 * 3600
 
 
@@ -73,7 +73,7 @@ class Server:
     def start(self) -> str:
         with self.lock:
             if self.running():
-                return "Le serveur tourne deja"
+                return "Le serveur tourne déjà"
             if not self.binary.is_file():
                 return f"Binaire introuvable : {self.binary}"
             self.wanted = True
@@ -81,9 +81,9 @@ class Server:
                 [str(self.binary)], cwd=self.dir, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT, start_new_session=True)
             self.started = time.time()
-            self.log("[panel] serveur demarre")
+            self.log("[panel] serveur démarré")
             threading.Thread(target=self._follow, args=(self.proc,), daemon=True).start()
-            return "Demarrage"
+            return "Démarrage"
 
     def _follow(self, proc) -> None:
         for raw in proc.stdout:
@@ -92,7 +92,7 @@ class Server:
             if not (line.startswith("[127.0.0.1:") and line.endswith("next_state=1")):
                 self.log(line)
         code = proc.wait()
-        self.log(f"[panel] serveur arrete (code {code})")
+        self.log(f"[panel] serveur arrêté (code {code})")
         with self.lock:
             if proc is not self.proc:
                 return
@@ -115,11 +115,11 @@ class Server:
         text = text.strip().replace("\r", " ").replace("\n", " ")
         with self.lock:
             if not text or not self.running():
-                return "Le serveur est arrete"
+                return "Le serveur est arrêté"
             self.log("> " + text)
             self.proc.stdin.write((text + "\n").encode())
             self.proc.stdin.flush()
-        return "Envoye"
+        return "Envoyé"
 
     def stop(self) -> str:
         """Ask it to save and quit; insist only if it does not."""
@@ -127,7 +127,7 @@ class Server:
             self.wanted = False
             proc = self.proc
         if proc is None or proc.poll() is not None:
-            return "Le serveur est deja arrete"
+            return "Le serveur est déjà arrêté"
         try:
             proc.stdin.write(b"stop\n")
             proc.stdin.flush()
@@ -138,10 +138,10 @@ class Server:
                 proc.send_signal(sig)
             try:
                 proc.wait(20)
-                return "Arrete"
+                return "Arrêté"
             except subprocess.TimeoutExpired:
                 continue
-        return "Le serveur ne s'arrete pas"
+        return "Le serveur ne s'arrête pas"
 
     def restart(self) -> str:
         self.stop()
@@ -151,19 +151,25 @@ class Server:
         with self.lock:
             self.wanted = False
             if not self.running():
-                return "Le serveur est deja arrete"
+                return "Le serveur est déjà arrêté"
             self.proc.kill()
-        return "Tue (sans sauvegarde)"
+        return "Arrêt forcé (sans sauvegarde)"
 
-    def port(self) -> int:
+    def setting(self, name: str) -> str:
         try:
             for line in (self.dir / "server.properties").read_text(errors="replace").splitlines():
                 key, _, value = line.partition("=")
-                if key.strip() == "server-port":
-                    return int(value)
-        except (OSError, ValueError):
+                if key.strip() == name:
+                    return value.strip()
+        except OSError:
             pass
-        return 25566                  # the server's own default
+        return ""
+
+    def port(self) -> int:
+        try:
+            return int(self.setting("server-port"))
+        except ValueError:
+            return 25566              # the server's own default
 
     def usage(self) -> tuple:
         """(percent of one core, resident MB) of the server, from /proc."""
@@ -188,7 +194,7 @@ class Server:
             self.command("save-all")
             time.sleep(2)
         if not world.is_file():
-            return "Pas encore de monde a sauvegarder"
+            return "Pas encore de monde à sauvegarder"
         folder = self.home / "backups"
         folder.mkdir(exist_ok=True)
         name = time.strftime("monde-%Y%m%d-%H%M%S.txt")
@@ -210,22 +216,22 @@ class Server:
         if source is None:
             return "Sauvegarde inconnue"
         if self.running():
-            return "Arrete le serveur avant de restaurer"
+            return "Arrête le serveur avant de restaurer"
         world = self.dir / STATE_FILE
         if world.is_file():
             shutil.copy2(world, self.home / "backups" / time.strftime("avant-restauration-%Y%m%d-%H%M%S.txt"))
         shutil.copy2(source, world)
-        return "Monde restaure depuis " + name
+        return "Monde restauré depuis " + name
 
     def update(self) -> str:
         with self.lock:
             if self.updating:
-                return "Mise a jour deja en cours"
+                return "Mise à jour déjà en cours"
             if not (self.home / "source" / ".git").is_dir():
-                return "Pas de depot source : relance install.sh"
+                return "Pas de dépôt source : relance install.sh"
             self.updating = True
         threading.Thread(target=self._update, daemon=True).start()
-        return "Mise a jour lancee (voir la console)"
+        return "Mise à jour lancée (voir la console)"
 
     def _update(self) -> None:
         source = self.home / "source"
@@ -238,7 +244,7 @@ class Server:
                 for raw in proc.stdout:
                     self.log("[maj] " + raw.decode("utf-8", "replace").rstrip("\n"))
                 if proc.wait():
-                    self.log("[maj] echec : l'ancienne version reste en place")
+                    self.log("[maj] échec : l'ancienne version reste en place")
                     return
             fresh = self.dir / "rattlestone.new"
             shutil.copy2(source / "target" / "release" / "rattlestone", fresh)
@@ -379,7 +385,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.answer({
                 "running": game.running(), "online": listed is not None, "updating": game.updating,
                 "uptime": int(time.time() - game.started) if game.running() else 0,
-                "cpu": cpu, "ram": ram, "port": game.port(),
+                "cpu": cpu, "ram": ram, "port": game.port(), "motd": game.setting("motd"),
                 "players": players.get("online", 0), "max": players.get("max", 0),
                 "names": [p.get("name", "?") for p in players.get("sample", [])],
             })
@@ -420,7 +426,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if self.path == "/api/login":
             token = self.server.check(self.client_address[0], str(body.get("user", "")), str(body.get("password", "")))
             if token is None:
-                self.answer({"error": "Identifiants refuses (5 essais par minute)"}, 401)
+                self.answer({"error": "Identifiants refusés (5 essais par minute)"}, 401)
                 return
             cookie = f"session={token}; HttpOnly; SameSite=Strict; Path=/; Max-Age={SESSION_SECONDS}"
             self.answer({"ok": True}, headers=[("Set-Cookie", cookie)])
@@ -443,7 +449,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             fresh = path.with_name(path.name + ".new")
             fresh.write_text(str(body.get("text", "")).replace("\r\n", "\n"))
             os.replace(fresh, path)
-            self.answer({"message": "Enregistre ; redemarre le serveur pour l'appliquer"})
+            self.answer({"message": "Enregistré : redémarre le serveur pour l'appliquer"})
         elif self.path == "/api/restore":
             self.answer({"message": game.restore(str(body.get("name", "")))})
         else:
