@@ -87,7 +87,10 @@ class Server:
 
     def _follow(self, proc) -> None:
         for raw in proc.stdout:
-            self.log(raw.decode("utf-8", "replace").rstrip("\n"))
+            line = raw.decode("utf-8", "replace").rstrip("\n")
+            # not the panel's own player count, asked every second or two
+            if not (line.startswith("[127.0.0.1:") and line.endswith("next_state=1")):
+                self.log(line)
         code = proc.wait()
         self.log(f"[panel] serveur arrete (code {code})")
         with self.lock:

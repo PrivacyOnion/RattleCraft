@@ -44,6 +44,7 @@ called AURA-Rattle, are in [docs/history](docs/history/CHANGELOG-aura-v2-v26.md)
 - **Raids**: drink an ominous bottle (pillagers drop it) near villagers. Waves of pillagers,
   vindicators, ravagers, witches and evokers (3, 5 or 7 by difficulty), a boss bar on 1.21.1, gifts on
   victory. A raid in progress is not saved.
+- **A web panel and a one-command installer** (`panel/`) for running one server on a Linux machine.
 - **Advancements** (49 of the vanilla ones, five tabs) on 1.21.1 and **achievements** on 1.8.9, granted
   by what you carry and what you do, and saved with the world.
 

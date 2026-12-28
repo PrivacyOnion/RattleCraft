@@ -50,14 +50,14 @@ The target is simple to state and hard to reach: **behave exactly like vanilla 1
 
 ## Size
 
-**95,470 lines** of code and documentation.
+**95,976 lines** of code and documentation.
 
 | Part | Files | Lines |
 |:--|--:|--:|
 | The server, in Rattle | 25 | 61,257 |
-| Tests, tools and benchmark, in Python | 75 | 29,915 |
-| Documentation | 14 | 4,298 |
-| **Total** | **114** | **95,470** |
+| Tests, tools and benchmark, in Python | 76 | 30,410 |
+| Documentation | 14 | 4,309 |
+| **Total** | **115** | **95,976** |
 
 <sub>Every line of the tracked <code>.rt</code>, <code>.py</code> and <code>.md</code> files, blank lines and comments included. Generated tables, images and saves are not counted.</sub>
 
@@ -152,6 +152,16 @@ cd RattleCraft
 cargo-rattle build --release
 ./target/release/rattlestone 25565
 ```
+
+> [!TIP]
+> On a Linux box (mini PC, VPS) one command installs the server, a web panel (start/stop, console,
+> players, settings, backups, update) and starts both at boot. Run it as your normal user:
+>
+> ```sh
+> bash <(curl -fsSL https://raw.githubusercontent.com/PrivacyOnion/RattleCraft/claude/awesome-archimedes-uxq2cz/panel/install.sh)
+> ```
+>
+> The panel is on port `8080`, plain HTTP: keep it on your home network and do not forward that port.
 
 **3. Join**
 
