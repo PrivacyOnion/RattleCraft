@@ -1588,6 +1588,13 @@ fn chunk_out(conn: &mut Conn, x: i32, z: i32, full: bool, mask: u16, data: &[u8]
     } else {
         let blocks_len = mask.count_ones() as usize * SECTION * 2;
         conn.chunks.insert((x, z), (mask, data.get(..blocks_len.min(data.len())).unwrap_or(&[]).to_vec()));
+        // Apres une connexion ou un changement de dimension, le client se croit
+        // en (0, 0) et jette les chunks lointains. Le premier envoye est celui
+        // du joueur : il dit ou centrer la zone.
+        if conn.center == (i32::MAX, i32::MAX) {
+            conn.center = (x, z);
+            out.push((0x54, W::new().varint(x as u32).varint(z as u32).b));
+        }
         out.push((0x27, chunk_packet(conn, x, z, mask, data, sky)));
     }
 }

@@ -704,13 +704,21 @@ def main():
         # Spawner live check (clear nearby summoned mobs so max_nearby_entities=6 does not block spawn)
         alice.chat("/kill @e[type=!Player]", 0.35)
         alice.drain(0.2)
+        m_sp = alice.mark()  # the cage may spawn as soon as it is placed
         alice.chat(f"/setblock {bx} {by+1} {bz+6} 52", 0.3)
         alice.chat(f"/tp AliceV26 {bx+0.5} {by+1.0} {bz+6.5}", 0.3)
-        m_sp = alice.mark()
+
+        def from_cage(body):  # a Spawn Mob of a zombie beside the spawner
+            at = 0
+            while body[at] & 0x80:
+                at += 1
+            kind, x, _, z = struct.unpack_from(">Biii", body, at + 1)
+            return kind == 54 and abs(x / 32 - bx) <= 5 and abs(z / 32 - (bz + 6)) <= 5
+
         spawner_mobs = 0
         for _ in range(16):
             alice.drain(0.3)
-            spawner_mobs = sum(1 for pid, _ in alice.events_since(m_sp) if pid == 0x0F)
+            spawner_mobs = sum(1 for pid, body in alice.events_since(m_sp) if pid == 0x0F and from_cage(body))
             if spawner_mobs >= 1:
                 break
         diff_res = alice.chat("/difficulty 3", 0.25)

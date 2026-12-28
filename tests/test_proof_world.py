@@ -121,6 +121,33 @@ def forest():
         return f"{oak} oak and {birch} birch logs, {ids(total, LEAVES)} leaves on grass"
 
 
+@proof("Terrain sans blocs impossibles")
+def sound_terrain():
+    with world() as w:
+        stuck = loose = hanging = air = deep = 0
+        for cx, cz in ((9, -6), (-41, 8), (-18, 8), (3, 2)):
+            land = Land(w.a, cx, cz)
+            for x, z in land.columns():
+                inner = 0 < x - (cx - 1) * 16 < 47 and 0 < z - (cz - 1) * 16 < 47
+                for y in range(1, 100):
+                    b = land.id(x, y, z)
+                    if y < 50:
+                        deep += 1
+                        air += b == AIR
+                    if b in (SAND, 13):
+                        loose += land.id(x, y - 1, z) in (AIR, WATER_F, WATER)
+                    elif b == WATER:
+                        hanging += land.id(x, y - 1, z) == AIR
+                    elif b == 81 and inner:
+                        stuck += any(land.id(x + i, y, z + j) != AIR for i, j in ((1, 0), (-1, 0), (0, 1), (0, -1)))
+        share = 100 * air / deep
+        check(stuck == 0, f"{stuck} cactus touch a block")
+        check(loose <= 10, f"{loose} sand or gravel blocks hang over nothing")
+        check(hanging <= 25, f"{hanging} water sources hang over air")
+        check(share < 9, f"{share:.1f}% of the underground is open (vanilla: about 4%)")
+        return f"{stuck} stuck cactus, {loose} loose sand or gravel, {hanging} hanging water, {share:.1f}% air under y=50"
+
+
 @proof("Biome désert")
 def desert():
     with world() as w:
@@ -234,7 +261,7 @@ def caves():
 @proof("Ravins, mines abandonnées")
 def ravines_and_mines():
     with world() as w:
-        land = Land(w.a, 4, 4, 2)
+        land = Land(w.a, 2, -14, 1)
         best = (0, None)
         for x, z in land.columns():
             run = 0

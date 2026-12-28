@@ -442,6 +442,51 @@ def world():
     return "joins, gets the registries and the chunks; fences, wire, door and double chest have the right states"
 
 
+def thrown_away(m):
+    """The chunks a vanilla client would drop: it only keeps those within 13 of
+    the centre it was told last, and believes itself at (0, 0) after a respawn."""
+    centre, kept, dropped = (0, 0), 0, 0
+    signed = lambda v: v - (1 << 32) if v >> 31 else v
+    with m.lock:
+        for pid, body in m.packets:
+            if pid == 0x47:
+                centre = (0, 0)
+            elif pid == 0x54:
+                x, at = read_varint(body, 0)
+                centre = (signed(x), signed(read_varint(body, at)[0]))
+            elif pid == 0x27:
+                cx, cz = struct.unpack_from(">ii", body, 0)
+                near = abs(cx - centre[0]) <= 13 and abs(cz - centre[1]) <= 13
+                kept, dropped = kept + near, dropped + (not near)
+    return kept, dropped
+
+
+@proof("1.21.1 : aucun chunk perdu loin du centre du monde")
+def far_chunks():
+    with Arena(size=8, view_distance=3) as w:
+        m = join(w)
+        m.command("tp Bob 3000 120 3000")
+        check(m.wait(lambda: m.pos and abs(m.pos[0] - 3000) < 2), f"tp ignored: {m.pos}")
+        m.command("setworldspawn")
+        m.command("tp Bob 8 120 8")
+        check(m.wait(lambda: abs(m.pos[0] - 8) < 2), f"tp back ignored: {m.pos}")
+        m.command("kill")
+        check(m.wait(lambda: m.health == 0), "Bob does not die")
+        before = len(m.got(0x27))
+        m.send(0x09, varint(0))
+        check(m.wait(lambda: len(m.got(0x27)) >= before + 49, 15), f"{len(m.got(0x27)) - before} chunks after respawning")
+        kept, dropped = thrown_away(m)
+        check(not dropped, f"{dropped} chunks thrown away after respawning far away ({kept} kept)")
+        check(m.wait(lambda: abs(m.pos[0] - 3000) < 40), f"respawned at {m.pos}")
+        m.close(); time.sleep(0.5)
+        again = join(w)
+        check(again.wait(lambda: len(again.got(0x27)) >= 49, 15), f"{len(again.got(0x27))} chunks on joining again")
+        kept, lost = thrown_away(again)
+        check(not lost, f"{lost} chunks thrown away on joining again far away ({kept} kept)")
+        again.close()
+    return f"respawn and reconnection 3000 blocks out: every chunk is kept ({kept} on joining)"
+
+
 @proof("1.21.1 : poser, casser, parler avec un joueur 1.8.9")
 def play():
     with Arena(size=24) as w:

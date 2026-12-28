@@ -26,9 +26,11 @@ import socket
 import struct
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import urllib.parse
+import zipfile
 
 PAGE = (pathlib.Path(__file__).with_name("page.html")).read_bytes()
 STATE_FILE = "rattlestone-state.txt"
@@ -37,6 +39,7 @@ SESSION_SECONDS = 7 * 24 * 3600
 PROGRAM = ("rattlestone", "rattlestone.new", ".version")   # never written from the file page
 MAX_EDIT = 1_000_000
 MAX_UPLOAD = 200_000_000
+MAX_ZIP = 2_000_000_000
 
 
 class Files:
@@ -92,6 +95,24 @@ class Files:
             return {"text": data.decode("utf-8")}
         except ValueError:
             return {"error": "Fichier binaire : télécharge-le"}
+
+    def zipped(self, relative: str, out) -> bool:
+        """The folder as a zip written to `out`; links are left out."""
+        folder = self.inside(relative)
+        if folder is None or not folder.is_dir():
+            return False
+        total = 0
+        with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED, compresslevel=1) as archive:
+            for here, _, names in os.walk(folder):
+                for name in sorted(names):
+                    path = pathlib.Path(here) / name
+                    if path.is_symlink() or not path.is_file():
+                        continue
+                    total += path.stat().st_size
+                    if total > MAX_ZIP:
+                        return False
+                    archive.write(path, path.relative_to(folder).as_posix())
+        return True
 
     def change(self, action: str, body: dict) -> str:
         """write, mkdir, rename or delete; raises ValueError with the reason."""
@@ -481,14 +502,17 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.answer({"error": "introuvable"}, 404)
             return
         with path.open("rb") as source:
-            self.send_response(200)
-            self.send_header("Content-Type", "application/octet-stream")
-            self.send_header("Content-Length", str(os.fstat(source.fileno()).st_size))
-            self.send_header("Content-Disposition", "attachment; filename*=UTF-8''" + urllib.parse.quote(path.name))
-            self.send_header("X-Content-Type-Options", "nosniff")
-            self.send_header("Cache-Control", "no-store")
-            self.end_headers()
-            shutil.copyfileobj(source, self.wfile)
+            self.send_stream(source, path.name)
+
+    def send_stream(self, source, name: str):
+        self.send_response(200)
+        self.send_header("Content-Type", "application/octet-stream")
+        self.send_header("Content-Length", str(os.fstat(source.fileno()).st_size))
+        self.send_header("Content-Disposition", "attachment; filename*=UTF-8''" + urllib.parse.quote(name))
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        shutil.copyfileobj(source, self.wfile)
 
     def upload(self, query: dict) -> None:
         """The request body is the file, written beside its place, then renamed."""
@@ -560,6 +584,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.answer(found, 400 if "error" in found else 200)
         elif url.path == "/api/fetch":
             self.send_file(game.files.inside(query.get("path", "")))
+        elif url.path == "/api/zip":
+            relative = query.get("path", "")
+            # beside the server folder, not in it: an archive never holds itself
+            with tempfile.TemporaryFile(dir=game.home) as out:
+                if not game.files.zipped(relative, out):
+                    self.answer({"error": "Dossier introuvable ou trop gros (2 Go au plus)"}, 400)
+                    return
+                out.seek(0)
+                self.send_stream(out, (pathlib.Path(relative.strip("/")).name or "serveur") + ".zip")
         elif url.path == "/api/backups":
             self.answer(game.backups())
         elif url.path == "/api/download" and game.backup_path(query.get("name", "")):

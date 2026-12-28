@@ -23,6 +23,8 @@ def flag(a, e, index, default=0):
 
 
 def offers(a, eid):
+    there = a.ents[eid]                      # it wanders: stand beside it, within reach
+    a.tp(round(there["x"] + 1.5, 2), there["y"], round(there["z"], 2), 0.2)
     with a.lock:
         mark = len(a.events)
     a.interact(eid)

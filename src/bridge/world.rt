@@ -1017,7 +1017,9 @@ pub fn structure_overrides_for_chunk(seed: u64, cx: i32, cz: i32, dim: i32,
         let ox = x0 + 8;
         let oz = z0 + 8;
         let oy = 20 + (((ms_h >> 16) % 24) as i32);
-        v25_emit_mineshaft(&mut out, x0, z0, ox, oy, oz);
+        // Pas de galerie qui perce le fond d'une riviere ou d'un ocean.
+        let roofed = [-8, -4, 0, 4, 8].iter().all(|d| site(ox + d, oz).1 > oy + 4);
+        if roofed { v25_emit_mineshaft(&mut out, x0, z0, ox, oy, oz); }
     }
 
     out

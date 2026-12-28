@@ -119,16 +119,49 @@ aside .foot { margin-top:auto; }
 textarea { min-height:220px; resize:vertical; font:12.5px/1.6 ui-monospace,Menlo,Consolas,monospace; }
 
 .crumbs { display:flex; align-items:center; gap:4px; flex-wrap:wrap; margin-right:auto; font-weight:700; }
-.crumbs button { border:0; background:none; cursor:pointer; color:var(--accent); font-weight:700; padding:2px 4px; border-radius:6px; }
+.crumbs button { border:0; background:none; cursor:pointer; color:var(--accent); font-weight:700; padding:3px 7px; border-radius:7px; }
+.crumbs button:hover { background:#5ee6a814; }
 .crumbs button:last-child { color:var(--text); }
-.file { display:flex; align-items:center; gap:12px; padding:8px 4px; border-top:1px solid var(--line); }
-.file:first-child { border-top:0; }
-.file .ic { color:var(--blue); } .file.dir .ic { color:var(--amber); }
-.file .open { flex:1; min-width:0; border:0; background:none; text-align:left; cursor:pointer; font-weight:600; padding:4px 0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-.file .open:hover { color:var(--accent); }
-.file small { color:var(--faint); white-space:nowrap; }
-.file .btn { padding:4px 9px; font-size:12px; }
-#editor textarea { min-height:60vh; }
+.crumbs span { color:var(--faint); }
+.find { position:relative; width:210px; }
+.find .icon { position:absolute; left:11px; top:50%; transform:translateY(-50%); color:var(--faint); pointer-events:none; }
+.find input { padding:6px 10px 6px 36px; border-radius:9px; font-size:13px; }
+.grid { display:grid; grid-template-columns:34px minmax(0,1fr) 90px 130px 148px; align-items:center; gap:10px; }
+.head { padding:0 10px 7px; border-bottom:1px solid var(--line); color:var(--faint); font-size:11.5px; font-weight:700; text-transform:uppercase; letter-spacing:.05em; }
+.head button { border:0; background:none; cursor:pointer; color:inherit; font:inherit; letter-spacing:inherit; text-transform:inherit; text-align:left; }
+.head button:hover, .head button[data-on] { color:var(--text); }
+.head button[data-on]::after { content:" ↑"; }
+.head button[data-on="down"]::after { content:" ↓"; }
+.file { padding:6px 10px; border-radius:10px; transition:background .12s; }
+.file:hover { background:#ffffff08; }
+.file .ic { width:34px; height:34px; border-radius:9px; display:grid; place-items:center; color:var(--dim); background:#ffffff0a; }
+.file .ic.dir { color:var(--amber); background:#f5b85118; }
+.file .ic.cfg { color:var(--accent); background:#5ee6a818; }
+.file .ic.txt { color:var(--blue); background:#62a8ff18; }
+.file .ic.zip { color:var(--violet); background:#a78bfa18; }
+.file .ic.bin { color:var(--red); background:#ff6b7a18; }
+.file .open { min-width:0; border:0; background:none; text-align:left; cursor:pointer; font-weight:600; padding:4px 0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.file .open:hover:not(:disabled) { color:var(--accent); }
+.file .open:disabled { cursor:default; color:var(--dim); }
+.file small { color:var(--faint); white-space:nowrap; font-variant-numeric:tabular-nums; }
+.tools { display:flex; justify-content:flex-end; gap:2px; opacity:.45; transition:opacity .12s; }
+.file:hover .tools, .file:focus-within .tools { opacity:1; }
+.tool { width:35px; height:32px; display:grid; place-items:center; border:0; background:none; border-radius:8px; color:var(--dim); cursor:pointer; }
+.tool:hover { background:#ffffff10; color:var(--text); }
+.tool.danger:hover { background:#ff6b7a1c; color:var(--red); }
+.foot-line { color:var(--faint); font-size:12.5px; padding:12px 10px 0; border-top:1px solid var(--line); margin-top:8px; }
+#browser.drop { border-color:var(--accent); border-style:dashed; background:#5ee6a80d; }
+.progress { margin:0 0 12px; font-size:13px; font-weight:600; color:var(--dim); }
+.progress div { height:6px; border-radius:99px; background:#0c121a; overflow:hidden; margin-top:6px; }
+.progress i { display:block; height:100%; width:0; background:linear-gradient(90deg,var(--accent2),var(--accent)); transition:width .2s; }
+.code { display:grid; grid-template-columns:auto minmax(0,1fr); background:#080c11; border:1px solid var(--line); border-radius:12px; overflow:hidden; height:64vh; }
+.code:focus-within { border-color:var(--accent2); }
+.code pre, .code textarea { font:12.5px/20px ui-monospace,"JetBrains Mono",Menlo,Consolas,monospace; padding:10px 0; }
+.code pre { overflow:hidden; text-align:right; padding-left:14px; padding-right:12px; color:var(--faint); border-right:1px solid var(--line); user-select:none; }
+.code textarea { height:100%; min-height:0; resize:none; border:0; border-radius:0; background:none; box-shadow:none; padding-left:12px; white-space:pre; overflow:auto; tab-size:4; }
+.code textarea:focus { box-shadow:none; }
+#editing { overflow:hidden; text-overflow:ellipsis; }
+#editing.dirty::after { content:" ● non enregistré"; color:var(--amber); font-weight:700; }
 .backup { display:flex; align-items:center; gap:14px; padding:12px 0; border-top:1px solid var(--line); flex-wrap:wrap; }
 .backup:first-child { border-top:0; }
 .backup .ic { width:40px; height:40px; border-radius:11px; background:#62a8ff18; color:var(--blue); display:grid; place-items:center; }
@@ -155,10 +188,11 @@ dialog .actions { justify-content:flex-end; }
   .nav button { flex-direction:column; gap:3px; font-size:11px; padding:7px 2px; }
   .nav button.on { box-shadow:none; }
   .content { padding:18px 14px 96px; }
-  .file small { display:none; }
-  .file { flex-wrap:wrap; gap:8px; }
-  .file .open { flex:1 1 calc(100% - 40px); }
-  .file .btn { order:1; }
+  .grid { grid-template-columns:34px minmax(0,1fr) auto; }
+  .grid > small, .head { display:none; }
+  .tools { opacity:1; }
+  .tool { width:32px; }
+  .find { width:100%; order:5; }
   .actions .btn span { display:none; }
   #console { height:calc(100vh - 380px); }
   #toasts { left:14px; right:14px; bottom:86px; }
@@ -234,22 +268,27 @@ dialog .actions { justify-content:flex-end; }
 
     <section class="stack" data-page="files" hidden>
       <div class="card" id="browser">
-        <div class="savebar" style="margin-bottom:12px">
+        <div class="savebar" style="margin-bottom:14px">
           <div class="crumbs" id="crumbs"></div>
+          <label class="find" data-icon="search"><input id="search" type="search" placeholder="Chercher ici" autocomplete="off" aria-label="Chercher dans ce dossier"></label>
           <button class="btn small" id="newfolder" data-icon="folder">Dossier</button>
           <button class="btn small" id="newfile" data-icon="file">Fichier</button>
+          <a class="btn small" id="zip" data-icon="download">Zip</a>
           <button class="btn blue small" id="upload" data-icon="upload">Envoyer</button>
           <input type="file" id="picked" multiple hidden>
         </div>
+        <div class="progress" id="progress" hidden><span id="sending"></span><div><i id="bar"></i></div></div>
+        <div class="grid head"><span></span><button type="button" data-sort="name">Nom</button><button type="button" data-sort="size">Taille</button><button type="button" data-sort="time">Modifié</button><span></span></div>
         <div id="files"></div>
+        <div class="foot-line" id="totals"></div>
       </div>
       <div class="card" id="editor" hidden>
         <div class="savebar" style="margin-bottom:12px">
           <span id="editing"></span>
           <button class="btn small" id="closefile">Fermer</button>
-          <button class="btn go small" id="savefile" data-icon="check">Enregistrer</button>
+          <button class="btn go small" id="savefile" data-icon="check" title="Ctrl+S">Enregistrer</button>
         </div>
-        <textarea id="text" spellcheck="false" aria-label="Contenu du fichier"></textarea>
+        <div class="code"><pre id="numbers" aria-hidden="true">1</pre><textarea id="text" spellcheck="false" wrap="off" aria-label="Contenu du fichier"></textarea></div>
       </div>
     </section>
 
@@ -291,7 +330,10 @@ const ICONS = {
   cpu:'M7 7h10v10H7zM10 2v3M14 2v3M10 19v3M14 19v3M2 10h3M2 14h3M19 10h3M19 14h3', memory:'M3 7h18v10H3zM7 11v2M11 11v2M15 11v2M6 17v3M18 17v3',
   clock:'M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM12 7v5l3 2', send:'M4 12l16-8-6 16-3-7z', check:'M5 12l5 5L20 7',
   folder:'M3 6h6l2 2h10v11H3z', upload:'M12 16V4M7 9l5-5 5 5M5 21h14',
-  shield:'M12 3l8 3v6c0 5-3.500 8-8 9-4.500-1-8-4-8-9V6z', file:'M6 3h8l4 4v14H6zM14 3v4h4', download:'M12 3v12M7 11l5 5 5-5M5 21h14'
+  shield:'M12 3l8 3v6c0 5-3.500 8-8 9-4.500-1-8-4-8-9V6z', file:'M6 3h8l4 4v14H6zM14 3v4h4', download:'M12 3v12M7 11l5 5 5-5M5 21h14',
+  search:'M11 18a7 7 0 1 0 0-14 7 7 0 0 0 0 14zM16 16l5 5', pencil:'M4 20h4L19 9l-4-4L4 16zM13.500 6.500l4 4',
+  move:'M3 6h6l2 2h10v11H3zM9 14h7M13 11l3 3-3 3', trash:'M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v5M14 11v5',
+  up:'M12 19V5M6 11l6-6 6 6'
 };
 const iconMarkup = name => '<svg class="icon" viewBox="0 0 24 24"><path d="' + ICONS[name] + '"/></svg>';
 all('[data-icon]').forEach(node => node.insertAdjacentHTML('afterbegin', iconMarkup(node.dataset.icon)));
@@ -536,9 +578,12 @@ $("form").onsubmit = async e => {
 };
 
 // ---- file explorer: the server folder. Names are only ever textContent. ----
-let folder = "", opened = null, original = "";
+let folder = "", opened = null, original = "", entries = [], sorting = {key: "name", down: false};
 const join = (dir, name) => dir ? dir + "/" + name : name;
+const parent = dir => dir.split("/").slice(0, -1).join("/");
 const size = n => n < 1024 ? n + " o" : n < 1048576 ? Math.round(n / 1024) + " Ko" : (n / 1048576).toFixed(1) + " Mo";
+const KINDS = [["cfg", /\.(properties|ya?ml|toml|json|conf|ini)$/i], ["zip", /\.(zip|gz|tar|jar|7z)$/i],
+  ["txt", /\.(txt|log|md|sh|bat|csv)$/i], ["bin", /^rattlestone(\.new)?$|\.(bin|exe|so|dat|mca)$/i]];
 
 async function attempt(action) {
   try { await action(); }
@@ -550,7 +595,7 @@ function asked(label, value) {
     $("namelabel").textContent = label;
     $("namevalue").value = value;
     $("name").returnValue = "no";
-    $("name").onclose = () => done($("name").returnValue === "yes" ? $("namevalue").value.trim() : "");
+    $("name").onclose = () => done($("name").returnValue === "yes" ? $("namevalue").value.trim() : null);
     $("name").showModal();
     $("namevalue").select();
   });
@@ -560,7 +605,9 @@ async function browse(path) {
   let list;
   try { list = await api("/api/files?path=" + encodeURIComponent(path)); }
   catch (e) { if (path) return browse(""); throw e; }
+  if (list.path !== folder) $("search").value = "";
   folder = list.path;
+  entries = list.entries;
   const crumbs = [["serveur", ""]];
   folder.split("/").filter(Boolean).forEach(part => crumbs.push([part, join(crumbs[crumbs.length - 1][1], part)]));
   $("crumbs").replaceChildren(...crumbs.flatMap(([name, to], i) => {
@@ -568,35 +615,161 @@ async function browse(path) {
     b.onclick = () => attempt(() => browse(to));
     return i ? [el("span", {textContent: "/"}), b] : [b];
   }));
-  if (!list.entries.length) { $("files").replaceChildren(el("div", {className: "empty", textContent: "Dossier vide"})); return; }
-  $("files").replaceChildren(...list.entries.map(row_of));
+  $("zip").href = "/api/zip?path=" + encodeURIComponent(folder);
+  listed();
+}
+
+// Folders first, then the chosen column; the search only hides.
+function listed() {
+  const wanted = $("search").value.trim().toLowerCase();
+  const by = sorting.key, way = sorting.down ? -1 : 1;
+  const found = entries.filter(e => e.name.toLowerCase().includes(wanted)).sort((a, b) =>
+    (b.dir - a.dir) || way * (by === "name" ? a.name.localeCompare(b.name, "fr", {numeric: true}) : a[by] - b[by]));
+  const rows = found.map(row_of);
+  if (folder) rows.unshift(up_row());
+  if (!found.length) rows.push(el("div", {className: "empty", textContent: wanted ? "Aucun nom ne contient « " + wanted + " »" : "Dossier vide : glisse des fichiers ici"}));
+  $("files").replaceChildren(...rows);
+  const files = found.filter(e => !e.dir), folders = found.length - files.length;
+  $("totals").textContent = folders + " dossier" + (folders > 1 ? "s" : "") + " · " + files.length + " fichier" + (files.length > 1 ? "s" : "") +
+    " · " + size(files.reduce((sum, e) => sum + e.size, 0));
+  all("[data-sort]").forEach(b => { if (b.dataset.sort === by) b.dataset.on = sorting.down ? "down" : "up"; else delete b.dataset.on; });
+}
+
+function picture(kind, icon) {
+  const node = el("div", {className: "ic " + kind});
+  node.innerHTML = iconMarkup(icon);
+  return node;
+}
+
+function up_row() {
+  const open = el("button", {type: "button", className: "open", textContent: ".."});
+  open.onclick = () => attempt(() => browse(parent(folder)));
+  return el("div", {className: "file grid"}, picture("dir", "up"), open, el("small"), el("small"), el("span"));
+}
+
+function tool(tag, icon, label, props = {}) {
+  const node = el(tag, {className: "tool", title: label, ...props});
+  node.setAttribute("aria-label", label);
+  node.innerHTML = iconMarkup(icon);
+  return node;
 }
 
 function row_of(entry) {
   const path = join(folder, entry.name);
-  const icon = el("div", {className: "ic"});
-  icon.innerHTML = iconMarkup(entry.dir ? "folder" : "file");
-  const open = el("button", {type: "button", className: "open", textContent: entry.name});
+  const kind = entry.dir ? "dir" : (KINDS.find(k => k[1].test(entry.name)) || [""])[0];
+  const open = el("button", {type: "button", className: "open", textContent: entry.name, title: entry.name});
   open.onclick = () => attempt(() => entry.dir ? browse(path) : edit(path));
-  const info = el("small", {textContent: (entry.dir ? "" : size(entry.size) + " · ") + new Date(entry.time * 1000).toLocaleString("fr-FR", {dateStyle: "short", timeStyle: "short"})});
-  const row = el("div", {className: "file" + (entry.dir ? " dir" : "")}, icon, open, info);
-  if (!entry.dir) row.append(el("a", {className: "btn small", textContent: "Télécharger", href: "/api/fetch?path=" + encodeURIComponent(path)}));
-  if (entry.locked) { open.disabled = true; return row; }
-  const rename = el("button", {type: "button", className: "btn small", textContent: "Renommer"});
+  const when = new Date(entry.time * 1000).toLocaleString("fr-FR", {dateStyle: "short", timeStyle: "short"});
+  const tools = el("div", {className: "tools"});
+  tools.append(tool("a", "download", entry.dir ? "Télécharger en zip" : "Télécharger",
+    {href: (entry.dir ? "/api/zip?path=" : "/api/fetch?path=") + encodeURIComponent(path)}));
+  const row = el("div", {className: "file grid"}, picture(kind, entry.dir ? "folder" : "file"), open,
+    el("small", {textContent: entry.dir ? "–" : size(entry.size)}), el("small", {textContent: when}), tools);
+  if (entry.locked) { open.disabled = true; open.title = "Le programme du serveur ne se modifie pas d'ici"; return row; }
+  const rename = tool("button", "pencil", "Renommer", {type: "button"});
   rename.onclick = () => attempt(async () => {
     const name = await asked("Nouveau nom de " + entry.name, entry.name);
     if (!name || name === entry.name) return;
     toast((await api("/api/rename", {path, to: join(folder, name)})).message);
     browse(folder);
   });
-  const remove = el("button", {type: "button", className: "btn small danger", textContent: "Supprimer"});
+  const move = tool("button", "move", "Déplacer", {type: "button"});
+  move.onclick = () => attempt(async () => {
+    const to = await asked("Dossier où mettre " + entry.name + " (vide = racine du serveur)", folder);
+    if (to === null) return;
+    const clean = to.replace(/^\/+|\/+$/g, "");
+    if (clean === folder) return;
+    await api("/api/rename", {path, to: join(clean, entry.name)});
+    toast("Déplacé");
+    browse(folder);
+  });
+  const remove = tool("button", "trash", "Supprimer", {type: "button", className: "tool danger"});
   remove.onclick = () => attempt(async () => {
     if (!await confirmed("Supprimer " + (entry.dir ? "le dossier " + entry.name + " et tout son contenu" : entry.name) + " ? C'est définitif.")) return;
     toast((await api("/api/delete", {path})).message);
     browse(folder);
   });
-  row.append(rename, remove);
+  tools.append(rename, move, remove);
   return row;
+}
+
+$("search").oninput = listed;
+all("[data-sort]").forEach(b => b.onclick = () => {
+  sorting = {key: b.dataset.sort, down: sorting.key === b.dataset.sort ? !sorting.down : b.dataset.sort !== "name"};
+  listed();
+});
+
+// ---- upload: picked or dropped, with a progress bar ----
+function post_file(into, file) {
+  return new Promise((done, failed) => {
+    const request = new XMLHttpRequest();
+    request.open("POST", "/api/upload?path=" + encodeURIComponent(into) + "&name=" + encodeURIComponent(file.name));
+    request.setRequestHeader("X-Panel", "1");
+    request.upload.onprogress = e => { if (e.lengthComputable) $("bar").style.width = 100 * e.loaded / e.total + "%"; };
+    request.onload = () => {
+      let data = {};
+      try { data = JSON.parse(request.responseText); } catch (e) {}
+      toast(data.message || data.error || "Envoi refusé", request.status !== 200);
+      done();
+    };
+    request.onerror = () => failed(new Error("Envoi interrompu : " + file.name));
+    request.send(file);
+  });
+}
+
+async function send_files(files) {
+  const into = folder;
+  const there = new Set((await api("/api/files?path=" + encodeURIComponent(into))).entries.map(e => e.name));
+  try {
+    for (let i = 0; i < files.length; i++) {
+      const file = files[i];
+      if (there.has(file.name) && !await confirmed("Remplacer " + file.name + " ?")) continue;
+      $("progress").hidden = false;
+      $("bar").style.width = "0";
+      $("sending").textContent = "Envoi de " + file.name + (files.length > 1 ? " (" + (i + 1) + " / " + files.length + ")" : "");
+      await post_file(into, file);
+    }
+  } finally {
+    $("progress").hidden = true;
+    await browse(folder);
+  }
+}
+
+$("upload").onclick = () => $("picked").click();
+$("picked").onchange = () => attempt(async () => {
+  const files = [...$("picked").files];
+  $("picked").value = "";
+  await send_files(files);
+});
+let inside = 0;
+const dragged = e => [...e.dataTransfer.types].includes("Files");
+$("browser").ondragenter = e => { if (dragged(e)) { e.preventDefault(); inside++; $("browser").classList.add("drop"); } };
+$("browser").ondragover = e => { if (dragged(e)) e.preventDefault(); };
+$("browser").ondragleave = () => { if (inside && !--inside) $("browser").classList.remove("drop"); };
+$("browser").ondrop = e => {
+  if (!dragged(e)) return;
+  e.preventDefault();
+  inside = 0;
+  $("browser").classList.remove("drop");
+  const files = [...e.dataTransfer.items].filter(i => !(i.webkitGetAsEntry && i.webkitGetAsEntry()?.isDirectory))
+    .map(i => i.getAsFile()).filter(Boolean);
+  if (files.length < e.dataTransfer.items.length) toast("Les dossiers ne se glissent pas : envoie les fichiers", true);
+  if (files.length) attempt(() => send_files(files));
+};
+// a file dropped beside the list must not replace the page
+window.ondragover = window.ondrop = e => e.preventDefault();
+
+// ---- editor ----
+const dirty = () => opened !== null && $("text").value !== original;
+
+function typing() {
+  const count = $("text").value.split("\n").length;
+  if (+$("numbers").dataset.count !== count) {
+    $("numbers").textContent = Array.from({length: count}, (_, i) => i + 1).join("\n");
+    $("numbers").dataset.count = count;
+  }
+  $("editing").classList.toggle("dirty", dirty());
+  $("numbers").scrollTop = $("text").scrollTop;
 }
 
 async function edit(path) {
@@ -607,6 +780,9 @@ async function edit(path) {
   $("editing").textContent = path + (path === "rattlestone-state.txt" ? " — le serveur réécrit ce fichier tant qu'il tourne" : "");
   $("browser").hidden = true;
   $("editor").hidden = false;
+  $("text").setSelectionRange(0, 0);
+  $("text").scrollTop = 0;
+  typing();
 }
 
 function closeEditor() {
@@ -615,14 +791,33 @@ function closeEditor() {
   $("browser").hidden = false;
 }
 
-$("closefile").onclick = () => attempt(async () => {
-  if ($("text").value !== original && !await confirmed("Fermer sans enregistrer les changements ?")) return;
-  closeEditor();
-});
-$("savefile").onclick = () => attempt(async () => {
+async function save() {
+  if (opened === null) return;
   toast((await api("/api/write", {path: opened, text: $("text").value})).message);
   original = $("text").value;
+  typing();
+}
+
+const may_leave = async () => !dirty() || await confirmed("Fermer sans enregistrer les changements ?");
+
+$("closefile").onclick = () => attempt(async () => {
+  if (!await may_leave()) return;
+  closeEditor();
+  browse(folder);
 });
+$("savefile").onclick = () => attempt(save);
+$("text").oninput = typing;
+$("text").onscroll = () => { $("numbers").scrollTop = $("text").scrollTop; };
+$("text").onkeydown = e => {
+  if (e.key !== "Tab" || e.shiftKey) return;
+  e.preventDefault();
+  $("text").setRangeText("    ", $("text").selectionStart, $("text").selectionEnd, "end");
+  typing();
+};
+window.addEventListener("keydown", e => {
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s" && opened !== null) { e.preventDefault(); attempt(save); }
+});
+window.onbeforeunload = e => { if (dirty()) e.preventDefault(); };
 $("newfolder").onclick = () => attempt(async () => {
   const name = await asked("Nom du nouveau dossier", "");
   if (!name) return;
@@ -637,19 +832,6 @@ $("newfile").onclick = () => attempt(async () => {
   await api("/api/write", {path, text: ""});
   await browse(folder);
   edit(path);
-});
-$("upload").onclick = () => $("picked").click();
-$("picked").onchange = () => attempt(async () => {
-  const there = new Set((await api("/api/files?path=" + encodeURIComponent(folder))).entries.map(e => e.name));
-  for (const file of $("picked").files) {
-    if (there.has(file.name) && !await confirmed("Remplacer " + file.name + " ?")) continue;
-    const reply = await fetch("/api/upload?path=" + encodeURIComponent(folder) + "&name=" + encodeURIComponent(file.name),
-      {method: "POST", headers: {"X-Panel": "1"}, body: file});
-    const data = await reply.json();
-    toast(data.message || data.error, !reply.ok);
-  }
-  $("picked").value = "";
-  browse(folder);
 });
 
 async function backups() {
@@ -674,7 +856,7 @@ async function backups() {
   }));
 }
 
-all("[data-view]").forEach(b => b.onclick = () => { closeEditor(); view(b.dataset.view); });
+all("[data-view]").forEach(b => b.onclick = async () => { if (!await may_leave()) return; closeEditor(); view(b.dataset.view); });
 all("[data-go]").forEach(b => b.onclick = () => view(b.dataset.go));
 all("[data-act]").forEach(button => button.onclick = async () => {
   if (button.dataset.ask && !await confirmed(button.dataset.ask)) return;

@@ -7,6 +7,16 @@ called AURA-Rattle, are in [docs/history](docs/history/CHANGELOG-aura-v2-v26.md)
 
 ### Fixed
 
+- **Huge holes in the world on 1.20.5+ clients.** After a portal, a respawn or a reconnection far from the
+  centre of the world, chunks were sent before the client knew where it was: it threw them away and they never
+  came back.
+- Mobs did not see the caves that are actually generated when choosing where to appear.
+- **Terrain.** Compared with vanilla 1.8.9 over 16,000 chunks of the same seed, the underground was 16% open
+  against 4%: a second, noise-based cave system on top of the vanilla-like one. It is gone (4.4% now), ravines
+  are rare, and water, lake and mineshaft carving no longer leave water hanging over air. Cacti stand 1 to 3
+  high and touch nothing, sand and gravel no longer float over caves, and plains have more grass and far
+  fewer flowers. **On an existing world,** blocks placed or broken are kept but the ground around them is the
+  new one: old caves and ravines fill in, and a player who logged out in one comes back inside the rock.
 - **Reach is now checked.** A block more than 8 away cannot be mined, and a mob, player or vehicle out
   of reach cannot be hit or used. Spectators cannot hit or place. A mob that was just hit cannot be hit
   again for half a second, as in vanilla.
@@ -59,6 +69,11 @@ called AURA-Rattle, are in [docs/history](docs/history/CHANGELOG-aura-v2-v26.md)
 - **The scoreboard is 321 of 329.** An audit of every green line took it from 294 to 177 (RC-11).
   Lines then earn their place back with a proof that plays the game: `tests/test_proof_*.py`.
 - **No operators on a new server.** Use `--op NAME`, `ops.txt` or the console (RC-30).
+
+### Added
+
+- **Panel file explorer:** search, sorting by column, drag and drop with a progress bar, folders downloaded as
+  zip, moving files, and an editor with line numbers, Ctrl+S and a warning before losing changes.
 
 ### Added
 
