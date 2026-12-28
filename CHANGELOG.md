@@ -13,7 +13,10 @@ called AURA-Rattle, are in [docs/history](docs/history/CHANGELOG-aura-v2-v26.md)
 - **Grass and flowers floated over caves and ravines,** and grew on sand and stone.
 - **1.21.1 clients saw every command as unknown.** They now get the command list, and Tab completes
   commands and their arguments. 1.8.9 completion knows all 81 commands.
-- `/gamemode survival` gave creative, and `/time set night` gave noon.
+- **A 1.21.1 client near a player using a firework rocket with an elytra was sent an allay** carrying
+  rocket data, which a real client refuses.
+- `/give <player> <item>` gave to whoever typed it, `/clear <player>` emptied the inventory of whoever
+  typed it, and `/xp <amount> <player>` ignored the player.
 - **Positions sent before a portal or a teleport are no longer taken.** On a lagging server they could move
   the player back to where they came from, in the new world after a portal, until the client answered.
   As in vanilla, the server now ignores them, and sends the destination again if the answer does not come.

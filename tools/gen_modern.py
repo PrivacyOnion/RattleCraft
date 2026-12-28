@@ -188,6 +188,8 @@ def entity_table():
             out.append((f"{prefix}{old}", ENTITIES[name]))
     out.append(("player", ENTITIES["player"]))
     out.append(("lightning", ENTITIES["lightning_bolt"]))
+    # la fusee qui pousse un joueur en elytres ; sans elle le client voit un allay
+    out.append(("firework_rocket", ENTITIES["firework_rocket"]))
     return out
 
 

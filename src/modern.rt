@@ -1465,6 +1465,8 @@ fn entity_uuid(eid: i32) -> Vec<u8> {
     W::new().i64(0x52_4354_0000_4000i64).i64(i64::MIN | (eid as u32 as i64)).b
 }
 
+// Un nom absent de la table rendrait 0, un allay : tout nom demande ici doit
+// y etre (tools/gen_modern.py).
 fn entity_type(name: &str) -> u32 {
     tables().entities.get(name).copied().unwrap_or(0)
 }

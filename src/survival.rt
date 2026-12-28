@@ -945,7 +945,7 @@ pub fn orb_tick(world: &World) {
 
 // Ce que le monde depose pour le joueur ; son fil l'applique a l'inventaire.
 #[derive(Drop)]
-pub struct Inbox { pub wear: i32, pub xp: i32, pub warped: Option<(f64, f64, f64)>, pub totem: bool, pub shield: u8, pub gamemode: Option<i32> }
+pub struct Inbox { pub wear: i32, pub xp: i32, pub warped: Option<(f64, f64, f64)>, pub totem: bool, pub shield: u8, pub gamemode: Option<i32>, pub cleared: bool, pub levels: i32 }
 // Le client dit avoir deploye ses elytres et le serveur refuse : lui redire ses drapeaux.
 pub fn resend_flags(world: &World, eid: i32) {
     let mut g = world.lock();
@@ -958,7 +958,9 @@ pub fn take_inbox(world: &World, eid: i32) -> Inbox {
     let mut g = world.lock();
     for pl in g.players.iter_mut() {
         if pl.eid == eid {
-            let out = Inbox { wear: pl.armor_wear, xp: pl.xp_gain, warped: pl.warped, totem: pl.totem_used, shield: pl.shield_note, gamemode: pl.new_gamemode.take() };
+            let out = Inbox { wear: pl.armor_wear, xp: pl.xp_gain, warped: pl.warped, totem: pl.totem_used, shield: pl.shield_note, gamemode: pl.new_gamemode.take(), cleared: pl.cleared, levels: pl.level_gain };
+            pl.cleared = false;
+            pl.level_gain = 0;
             pl.totem_used = false;
             pl.shield_note = 0;
             pl.armor_wear = 0;
@@ -967,7 +969,7 @@ pub fn take_inbox(world: &World, eid: i32) -> Inbox {
             return out;
         }
     }
-    Inbox { wear: 0, xp: 0, warped: None, totem: false, shield: 0, gamemode: None }
+    Inbox { wear: 0, xp: 0, warped: None, totem: false, shield: 0, gamemode: None, cleared: false, levels: 0 }
 }
 
 // Objets qu'on tient 32 ticks avant l'effet : nourriture, lait, potions a boire.

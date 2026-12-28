@@ -327,6 +327,9 @@ def elytra():
         m.use()                          # a rocket
         check(m.wait(lambda: m.slots.get(36) == (ROCKET_19, 2)), f"rockets: {m.slots.get(36)}")
         check(m.wait(lambda: set(m.ents) - before, 3), "no rocket entity")
+        # 41 : firework_rocket dans le registre 1.21.1 (0 est un allay)
+        kinds = [m.ents[e][0] for e in set(m.ents) - before if e in m.ents]
+        check(41 in kinds, f"the rocket is shown as entity type {kinds}")
         fly(m, 0.0, steps=50)            # it burns out after a second or two
         check(len(m.got(0x42)) > removed, "the rocket was never removed")
         fly(m, -0.3, dx=0.0, steps=130)  # down to the ground, gently

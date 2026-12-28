@@ -1741,6 +1741,9 @@ struct PlayerInfo {
     off_nbt: Vec<u8>,
     // Mode de jeu donne par quelqu'un d'autre, a reprendre par le fil du joueur.
     new_gamemode: Option<i32>,
+    // "/clear" et "/xp <n>L" lances par un autre joueur.
+    cleared: bool,
+    level_gain: i32,
 }
 
 // v23: snapshot persistant complet d'un joueur hors ligne. Les
@@ -13482,6 +13485,21 @@ fn admin_targets(world: &World, ctx: &CmdCtx,
 
 // Retourne (gere, succes, message). gere=false : laisser l'ancienne
 // chaine de handle_client traiter la commande (etat local inventaire/XP).
+// La cible facultative d'une commande : vide = soi. Rend (soi compris, les
+// autres joueurs vises). Un nom inconnu ne designe personne.
+fn command_targets(world: &World, eid: i32, name: &str, x: f64, y: f64, z: f64, dim: i32,
+                   word: &str) -> (bool, Vec<i32>) {
+    if word.is_empty() { return (true, Vec::new()); }
+    let ctx = CmdCtx { eid, name: name.to_string(), x, y, z, dim, op_level: admin_op_level(world, name), is_block: false, depth: 0 };
+    let mut mine = false;
+    let mut others = Vec::new();
+    for t in admin_targets(world, &ctx, word).iter() {
+        if !t.is_player { continue; }
+        if t.eid == eid { mine = true; } else { others.push(t.eid); }
+    }
+    (mine, others)
+}
+
 fn admin_exec(world: &World, ctx: &CmdCtx,
     line: &str) -> (bool, i32, String) {
     let trimmed = line.trim();
@@ -24550,7 +24568,7 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
             armor_wear: 0, xp_gain: 0, warped: None,
             sent_health: -1.0, sent_food: -1, sent_starving: false, sent_flags: 0, gliding: false,
             modern: modern_client, shield_since: 0, shield_off_until: 0, hit_from: None,
-            totem_used: false, shield_note: 0, new_gamemode: None,
+            totem_used: false, shield_note: 0, new_gamemode: None, cleared: false, level_gain: 0,
             off: join_state.off, off_nbt: join_state.off_nbt.clone(),
         });
         // v15 proprietaire persistant par nom -> rebind nouvel eid.
@@ -24943,6 +24961,20 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                 px = wx; py = wy; pz = wz;
                 last_y = wy; fall_dist = 0.0;
             }
+            if inbox.cleared {
+                inventory = vec![(-1, 0, 0, 0); 45];
+                inv_nbt = vec![Vec::new(); 45];
+                off = (-1, 0, 0, 0);
+                off_nbt = Vec::new();
+                let _ = send_packet(&tx, true, 0x30, &window_items_payload(&inventory));
+                if modern_client { send_offhand(&world, &tx, eid, pdim, off, &off_nbt); }
+            }
+            if inbox.levels != 0 {
+                xp_level = xp_level.saturating_add(inbox.levels).clamp(0, 10000);
+                xp_total = xp_total_for_level(xp_level)
+                    + (xp_progress * xp_points_to_next(xp_level) as f32) as i32;
+                let _ = send_packet(&tx, true, 0x1F, &experience_payload_full(xp_level, xp_progress, xp_total));
+            }
             if inbox.xp > 0 {
                 xp_add_points(&mut xp_level, &mut xp_progress, &mut xp_total, inbox.xp);
                 let _ = send_packet(&tx, true, 0x1F, &experience_payload_full(xp_level, xp_progress, xp_total));
@@ -25171,8 +25203,23 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                                 None => -1,
                             },
                         };
-                        if item_id > 0 {
-                            spawn_drop_stack(&world,item_id,data,count.clamp(1,640),0,px,py+0.5,pz,pdim,10,0.0,0.2,0.0);
+                        // Sans joueur nomme, l'objet tombe aux pieds de qui tape.
+                        let named = raw_id != arg(1);
+                        let mut spots: Vec<(f64, f64, f64, i32)> = Vec::new();
+                        if named {
+                            let ctx = CmdCtx { eid, name: name.clone(), x: px, y: py, z: pz, dim: pdim, op_level: admin_op_level(&world, &name), is_block: false, depth: 0 };
+                            for t in admin_targets(&world, &ctx, arg(1)).iter() {
+                                if t.is_player { spots.push((t.x, t.y, t.z, t.dim)); }
+                            }
+                        } else {
+                            spots.push((px, py, pz, pdim));
+                        }
+                        if spots.is_empty() {
+                            let _ = send_packet(&tx, true, 0x02, &chat_payload("Joueur introuvable"));
+                        } else if item_id > 0 {
+                            for (x, y, z, dim) in spots.iter() {
+                                spawn_drop_stack(&world,item_id,data,count.clamp(1,640),0,*x,*y+0.5,*z,*dim,10,0.0,0.2,0.0);
+                            }
                             let _ = send_packet(&tx, true, 0x02, &chat_payload(&format!("Donne {} x{}", item_id, count.clamp(1, 640))));
                         } else {
                             let _ = send_packet(&tx, true, 0x02, &chat_payload("Item inconnu"));
@@ -25190,13 +25237,7 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                             let _ = send_packet(&tx, true, 0x02, &chat_payload(&format!("Structure proche en {} ~ {}", sx, sz)));
                         }
                     } else if cmd == "/gamemode" {
-                        gamemode = match arg(1) {
-                            "survival" | "s" => 0,
-                            "creative" | "c" => 1,
-                            "adventure" | "a" => 2,
-                            "spectator" | "sp" => 3,
-                            other => other.parse::<i32>().unwrap_or(1).clamp(0, 3),
-                        };
+                        gamemode = arg(1).parse::<i32>().unwrap_or(1).clamp(0, 3);
                         {
                             let mut g = world.lock();
                             for pl in g.players.iter_mut() {
@@ -25215,15 +25256,8 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                         broadcast(&world, -1, 0x38, &rules::entities::player_list_gamemode_0x38(&uuid, gamemode));
                         let _ = send_packet(&tx, true, 0x02, &chat_payload(&format!("Gamemode {}", gamemode)));
                     } else if cmd == "/time" {
-                        // "/time set night", et la forme courte "/time night".
-                        let word = if arg(1) == "set" { arg(2) } else { arg(1) };
-                        let value = match word {
-                            "day" => 1000,
-                            "noon" => 6000,
-                            "night" => 13000,
-                            "midnight" => 18000,
-                            _ => arg(2).parse::<i64>().unwrap_or(6000),
-                        };
+                        let t = arg(2).parse::<i64>().unwrap_or(6000);
+                        let value = if arg(1) == "day" { 1000 } else if arg(1) == "night" { 13000 } else { t };
                         {
                             let mut g = world.lock();
                             g.time = value;
@@ -25260,22 +25294,33 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                         payload.extend_from_slice(&(if w == 2 { 1.0f32 } else { 0.0f32 }).to_be_bytes());
                         broadcast(&world, -1, 0x2B, &payload);
                     } else if cmd == "/xp" {
+                        // /xp <points|niveaux L> [joueur]
                         let raw = arg(1);
-                        if raw.ends_with('L') || raw.ends_with('l') {
-                            let delta = raw.trim_end_matches(|c| c == 'L' || c == 'l')
-                                .parse::<i32>().unwrap_or(0);
-                            xp_level = (xp_level + delta).clamp(0, 10000);
-                            xp_total = xp_total_for_level(xp_level)
-                                + (xp_progress * xp_points_to_next(xp_level) as f32) as i32;
-                        } else {
-                            let delta = raw.parse::<i32>().unwrap_or(0);
-                            if delta >= 0 {
-                                xp_add_points(&mut xp_level,
-                                    &mut xp_progress, &mut xp_total, delta);
+                        let in_levels = raw.ends_with('L') || raw.ends_with('l');
+                        let amount = raw.trim_end_matches(|c| c == 'L' || c == 'l').parse::<i32>().unwrap_or(0);
+                        let (mine, others) = command_targets(&world, eid, &name, px, py, pz, pdim, arg(2));
+                        {
+                            let mut g = world.lock();
+                            for pl in g.players.iter_mut() {
+                                if !others.contains(&pl.eid) { continue; }
+                                if in_levels { pl.level_gain = pl.level_gain.saturating_add(amount); }
+                                else if amount > 0 { pl.xp_gain = pl.xp_gain.saturating_add(amount); }
                             }
                         }
-                        let _ = send_packet(&tx, true, 0x1F,
-                            &experience_payload_full(xp_level, xp_progress, xp_total));
+                        if !mine && others.is_empty() {
+                            let _ = send_packet(&tx, true, 0x02, &chat_payload("Joueur introuvable"));
+                        }
+                        if mine {
+                            if in_levels {
+                                xp_level = xp_level.saturating_add(amount).clamp(0, 10000);
+                                xp_total = xp_total_for_level(xp_level)
+                                    + (xp_progress * xp_points_to_next(xp_level) as f32) as i32;
+                            } else if amount >= 0 {
+                                xp_add_points(&mut xp_level, &mut xp_progress, &mut xp_total, amount);
+                            }
+                            let _ = send_packet(&tx, true, 0x1F,
+                                &experience_payload_full(xp_level, xp_progress, xp_total));
+                        }
                     } else if cmd == "/kill" && (arg(1) == "@a" || arg(1) == "@e") {
                         let (nm, ne) = {
                             let mut g = world.lock();
@@ -25372,11 +25417,26 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                             }
                         }
                     } else if cmd == "/clear" {
-                        inventory = vec![(-1, 0, 0, 0); 45];
-                        let _ = send_packet(&tx, true, 0x30, &window_items_payload(&inventory));
-                        off = (-1, 0, 0, 0);
-                        off_nbt = Vec::new();
-                        if modern_client { send_offhand(&world, &tx, eid, pdim, off, &off_nbt); }
+                        // /clear [joueur] : un nom ne doit jamais vider
+                        // l'inventaire de qui tape.
+                        let (mine, others) = command_targets(&world, eid, &name, px, py, pz, pdim, arg(1));
+                        if mine {
+                            inventory = vec![(-1, 0, 0, 0); 45];
+                            inv_nbt = vec![Vec::new(); 45];
+                            let _ = send_packet(&tx, true, 0x30, &window_items_payload(&inventory));
+                            off = (-1, 0, 0, 0);
+                            off_nbt = Vec::new();
+                            if modern_client { send_offhand(&world, &tx, eid, pdim, off, &off_nbt); }
+                        }
+                        {
+                            let mut g = world.lock();
+                            for pl in g.players.iter_mut() {
+                                if others.contains(&pl.eid) { pl.cleared = true; }
+                            }
+                        }
+                        if !mine && others.is_empty() {
+                            let _ = send_packet(&tx, true, 0x02, &chat_payload("Joueur introuvable"));
+                        }
                     } else if cmd == "/seed" {
                         let _ = send_packet(&tx, true, 0x02, &chat_payload(&format!("Seed: {} (Rattlestone)", world_seed())));
                     } else if cmd == "/list" {

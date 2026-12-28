@@ -155,6 +155,35 @@ def command_words():
             check(any(abs(t - want) < 100 for t in got), f"{command} gave {got}")
     return "modes and times are understood by name"
 
+@proof("/give, /clear et /xp visent le joueur nomme")
+def named_targets():
+    with Arena() as w:
+        a = w.a
+        b = w.player("Bob")
+        a.tp(3.5, 51, 3.5)
+        b.tp(13.5, 51, 13.5)
+        a.cmd("/gamemode 0", 0.3)
+        b.cmd("/gamemode 0", 0.3)
+        DIRT, holds = 3, lambda p, item: p.count(item)
+        a.cmd("/give Bob 264 5", 0.3)
+        check(b.wait_until(lambda c: holds(c, 264) == 5, 6), "Bob was given nothing")
+        check(holds(a, 264) == 0, "the diamonds went to Anna")
+        a.cmd("/give 3 7", 0.3)
+        check(a.wait_until(lambda c: holds(c, DIRT) == 7, 6), "a give without a name is for oneself")
+        a.cmd("/clear Bob", 0.4)
+        check(b.wait_until(lambda c: holds(c, 264) == 0, 6), "Bob kept the diamonds")
+        check(holds(a, DIRT) == 7, "clearing Bob emptied Anna")
+        a.cmd("/clear Nobody", 0.4)
+        check(holds(a, DIRT) == 7, "clearing an unknown name emptied Anna")
+        a.cmd("/clear", 0.4)
+        check(a.wait_until(lambda c: holds(c, DIRT) == 0, 6), "/clear alone clears oneself")
+        mine, his = listen(a, (0x1F,)), listen(b, (0x1F,))
+        levels = lambda heard: [dec_varint(body, 4)[0] for _, body in heard]
+        a.cmd("/xp 5L Bob", 0.5)
+        check(b.wait_until(lambda c: 5 in levels(his), 6), f"Bob has levels {levels(his)}")
+        check(5 not in levels(mine), f"Anna has levels {levels(mine)}")
+    return "given, cleared and levelled the player named, never the one typing"
+
 
 if __name__ == "__main__":
     sys.exit(main())
