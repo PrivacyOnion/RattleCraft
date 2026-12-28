@@ -1790,57 +1790,87 @@ pub fn debug_profiler_report(ticks_elapsed: u64, avg_mspt: f64) -> String {
     format!("Debug profile: {} ticks, avg {:.2} ms/t ({:.1} TPS)", ticks_elapsed, avg_mspt, tps)
 }
 
+/// Toutes les commandes du serveur, pour la completion et pour la liste que
+/// recoit un client 1.21.1.
+pub const COMMANDS: [&str; 81] = [
+    "/achievement","/aide","/ban","/ban-ip","/banlist","/blockdata","/clear","/clone",
+    "/commandblock","/debug","/defaultgamemode","/deop","/difficulty","/donner","/effect",
+    "/enchant","/end","/entitydata","/execute","/export-anvil","/feed","/fill","/gamemode",
+    "/gamerule","/give","/heal","/help","/ignore","/import-anvil","/inventaire","/kick",
+    "/kill","/list","/locate","/me","/moon","/msg","/nether","/op","/overworld","/pardon",
+    "/pardon-ip","/particle","/perm","/playsound","/plugins","/publish","/replaceitem",
+    "/save-all","/save-off","/save-on","/say","/scoreboard","/seed","/setblock",
+    "/setworldspawn","/spawnpoint","/spreadplayers","/stats","/stop","/summon","/team",
+    "/teleport","/tell","/tellraw","/testfor","/testforblock","/testforblocks","/time",
+    "/title","/tp","/tps","/trade","/trigger","/unban","/vehicle","/w","/weather",
+    "/whitelist","/worldborder","/xp",
+];
+
+const GAMERULES: [&str; 16] = [
+    "commandBlockOutput","doDaylightCycle","doEntityDrops","doFireTick",
+    "doMobLoot","doMobSpawning","doTileDrops","doWeatherCycle",
+    "keepInventory","logAdminCommands","mobGriefing","naturalRegeneration",
+    "randomTickSpeed","reducedDebugInfo","sendCommandFeedback","showDeathMessages",
+];
+
+fn offer(matches: &mut Vec<String>, word: &str, start: &str) {
+    if lower_ascii(word).starts_with(start) && !matches.iter().any(|m| m == word) {
+        matches.push(word.to_string());
+    }
+}
+
+/// Les noms d'objets que "/give" reconnait.
+fn offer_items(matches: &mut Vec<String>, start: &str) {
+    for name in include_str!("../item_names.txt").lines() {
+        if name.starts_with(start) && item_id_from_name_1to1(name).is_some() {
+            offer(matches, name, start);
+        }
+    }
+}
+
 pub fn tab_complete_1to1(input: &str, players: &[String]) -> Vec<String> {
     let mut matches: Vec<String> = Vec::new();
-    let cmds: [&str; 56] = [
-        "/achievement","/ban","/ban-ip","/banlist","/blockdata","/clear","/clone",
-        "/debug","/defaultgamemode","/deop","/difficulty","/effect","/enchant",
-        "/entitydata","/execute","/fill","/gamemode","/gamerule","/give","/help",
-        "/ignore","/kick","/kill","/list","/me","/op","/pardon","/pardon-ip",
-        "/particle","/playsound","/plugins","/publish","/replaceitem","/save-all",
-        "/save-off","/save-on","/say","/scoreboard","/seed","/setblock",
-        "/setworldspawn","/spawnpoint","/spreadplayers","/stats","/stop","/summon",
-        "/tell","/tellraw","/testfor","/testforblock","/testforblocks","/time",
-        "/title","/tp","/tps","/trigger",
-    ];
     let parts: Vec<&str> = input.split(' ').collect();
     if parts.len() <= 1 && input.starts_with('/') {
-        let low = lower_ascii(input);
-        for c in cmds.iter() {
-            if c.starts_with(&low) { matches.push(c.to_string()); }
-        }
+        let start = lower_ascii(input);
+        for c in COMMANDS.iter() { offer(&mut matches, c, &start); }
         return matches;
     }
-    let last = match parts.last() { Some(s) => *s, None => "" };
-    let first = match parts.first() { Some(s) => *s, None => "" };
-    let low_last = lower_ascii(last);
-    if first == "/gamerule" && parts.len() == 2 {
-        let rules: [&str; 16] = [
-            "commandBlockOutput","doDaylightCycle","doEntityDrops","doFireTick",
-            "doMobLoot","doMobSpawning","doTileDrops","doWeatherCycle",
-            "keepInventory","logAdminCommands","mobGriefing","naturalRegeneration",
-            "randomTickSpeed","reducedDebugInfo","sendCommandFeedback","showDeathMessages",
-        ];
-        for r in rules.iter() {
-            if lower_ascii(r).starts_with(&low_last) { matches.push(r.to_string()); }
-        }
+    let low = lower_ascii(parts.last().copied().unwrap_or(""));
+    let first = parts.first().copied().unwrap_or("");
+    let second = parts.get(1).copied().unwrap_or("");
+    let words: &[&str] = match (first, parts.len()) {
+        ("/gamemode" | "/defaultgamemode", 2) => &["survival", "creative", "adventure", "spectator"],
+        ("/difficulty", 2) => &["peaceful", "easy", "normal", "hard"],
+        ("/time", 2) => &["set"],
+        ("/time", 3) if second == "set" => &["day", "noon", "night", "midnight"],
+        ("/weather", 2) => &["clear", "rain", "thunder"],
+        ("/whitelist", 2) => &["on", "off", "add", "remove", "list"],
+        ("/perm", 2) => &["add", "remove", "list"],
+        ("/scoreboard", 2) => &["set", "show"],
+        ("/plugins", 2) => &["reload"],
+        ("/locate", 2) => &["stronghold", "desert_well"],
+        ("/vehicle", 2) => &["boat", "minecart"],
+        ("/gamerule", 2) => &GAMERULES,
+        ("/gamerule", 3) => &["true", "false"],
+        _ => &[],
+    };
+    if !words.is_empty() {
+        for w in words.iter() { offer(&mut matches, w, &low); }
     } else if first == "/summon" && parts.len() == 2 {
         for id in all_mob_ids_1to1().iter() {
-            if let Some(sp) = mob_spec_1to1(*id) {
-                if lower_ascii(sp.name).starts_with(&low_last) {
-                    matches.push(sp.name.to_string());
-                }
-            }
+            if let Some(spec) = mob_spec_1to1(*id) { offer(&mut matches, spec.name, &low); }
         }
+        for spec in crate::mobs::ALL.iter() { offer(&mut matches, spec.name, &low); }
     } else if first == "/particle" && parts.len() == 2 {
-        for pid in 0..42i32 {
-            let nm = particle_name_1to1(pid);
-            if lower_ascii(nm).starts_with(&low_last) { matches.push(nm.to_string()); }
-        }
+        for n in 0..42i32 { offer(&mut matches, particle_name_1to1(n), &low); }
+    } else if first == "/donner" && parts.len() == 2 {
+        offer_items(&mut matches, &low);
+    } else if first == "/give" && parts.len() == 3 && item_id_from_name_1to1(second).is_none() {
+        offer_items(&mut matches, &low);
     } else {
-        for pl in players.iter() {
-            if lower_ascii(pl).starts_with(&low_last) { matches.push(pl.clone()); }
-        }
+        for p in players.iter() { offer(&mut matches, p, &low); }
+        if first == "/give" && parts.len() == 2 { offer_items(&mut matches, &low); }
     }
     matches
 }

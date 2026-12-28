@@ -2116,6 +2116,38 @@ fn containers() -> &'static Mutex<()> { CONTAINERS.get_or_init(|| Mutex::new(())
 static JOINING: std::sync::OnceLock<Mutex<()>> = std::sync::OnceLock::new();
 fn joining() -> &'static Mutex<()> { JOINING.get_or_init(|| Mutex::new(())) }
 
+// Une plante generee reste si le bloc du dessous lui convient. Grottes, ravins
+// et lacs creusent apres coup, et vanilla ne met ni herbe ni fleurs sur le
+// sable ou la pierre.
+fn plant_holds(state: u16, below: u16) -> bool {
+    let soil = below >> 4;
+    let earth = soil == 2 || soil == 3 || soil == 60 || soil == 110;
+    let dry = soil == 2 || soil == 3 || soil == 12 || soil == 159 || soil == 172;
+    match state >> 4 {
+        175 if state & 15 >= 8 => soil == 175,
+        32 => dry,
+        31 if state & 15 == 0 => dry,
+        6 | 31 | 37 | 38 | 175 => earth,
+        59 => soil == 60,
+        81 => dry || soil == 81,
+        83 => earth || soil == 12 || soil == 83,
+        39 | 40 => soil != 0 && !(8..=11).contains(&soil),
+        _ => true,
+    }
+}
+
+// De bas en haut : ce qui reposait sur une plante retiree part avec elle.
+fn drop_floating_plants(blocks: &mut Vec<u16>) {
+    for at in 256..blocks.len() {
+        let state = blocks.get(at).copied().unwrap_or(0);
+        if state == 0 { continue; }
+        let below = blocks.get(at - 256).copied().unwrap_or(0);
+        if !plant_holds(state, below) {
+            if let Some(slot) = blocks.get_mut(at) { *slot = 0; }
+        }
+    }
+}
+
 fn base_chunk(world: &World, dim: i32, cx: i32, cz: i32) -> Arc<Vec<u16>> {
     let key = (dim, cx, cz);
     {
@@ -2146,6 +2178,7 @@ fn base_chunk(world: &World, dim: i32, cx: i32, cz: i32) -> Arc<Vec<u16>> {
     }
     decorate_base(dim, cx, cz, &mut blocks);
     if worldgen::enabled() && !matches!(WORLD_TYPE.get(), Some(1)) { worldgen::apply(dim, cx, cz, &mut blocks); }
+    drop_floating_plants(&mut blocks);
     let mut found: Vec<(i32, i32, i32)> = Vec::new();
     for (at, b) in blocks.iter().enumerate() {
         if *b >> 4 == 52 {
@@ -10178,34 +10211,55 @@ fn mob_track_range(kind: i32) -> f64 {
 // ecriture par joueur. Une position inchangee n'est renvoyee qu'une fois par
 // seconde, ce qui replace aussi le mob pour un joueur qui arrive a portee.
 fn send_mob_moves(world: &World, moves: &[(i32, f64, f64, f64, i32)], guided: &[i32],
-                  counter: u64, sent: &mut HashMap<i32, (i32, i32, i32)>) {
+                  counter: u64, sent: &mut HashMap<i32, (i32, i32, i32, u8, i32, i32)>) {
     if moves.is_empty() { return; }
     let (viewers, kinds): (Vec<(Arc<net::Link>, i32, f64, f64)>, HashMap<i32, i32>) = {
         let g = world.lock();
         (g.players.iter().map(|p| (Arc::clone(&p.tx), p.dim, p.x, p.z)).collect(),
          g.mobs.iter().map(|m| (m.eid, m.kind)).collect())
     };
-    // (dimension, x, z, portee, paquet, trame 1.8)
-    let mut changed: Vec<(i32, f64, f64, f64, Vec<u8>, Vec<u8>)> = Vec::new();
+    // (dimension, x, z, portee, paquet, contenu, trame 1.8)
+    let mut changed: Vec<(i32, f64, f64, f64, u32, Vec<u8>, Vec<u8>)> = Vec::new();
     for (eid, x, y, z, dim) in moves.iter() {
         if guided.contains(eid) { continue; }
         let at = ((*x * 32.0) as i32, (*y * 32.0) as i32, (*z * 32.0) as i32);
         let due = (counter / 2).wrapping_add(*eid as u64) % 10 == 0;
-        if !due && sent.get(eid) == Some(&at) { continue; }
-        sent.insert(*eid, at);
-        let range = mob_track_range(kinds.get(eid).copied().unwrap_or(0));
-        let payload = teleport_payload(*eid, *x, *y, *z, 0.0, 0.0);
+        let before = sent.get(eid).copied();
+        if !due && before.map_or(false, |b| (b.0, b.1, b.2) == at) { continue; }
+        // Le mob regarde ou il va. Le repere n'avance qu'apres un quart de
+        // bloc : un mob lent tourne aussi.
+        let kind = kinds.get(eid).copied().unwrap_or(0);
+        let (mut turn, mut fx, mut fz) = match before { Some(b) => (b.3, b.4, b.5), None => (0, at.0, at.2) };
+        let (dx, dz) = (at.0.wrapping_sub(fx), at.2.wrapping_sub(fz));
+        if dx.wrapping_mul(dx).wrapping_add(dz.wrapping_mul(dz)) >= 64 {
+            let yaw = (-(dx as f64)).atan2(dz as f64).to_degrees() as f32;
+            turn = ((yaw / 360.0) * 256.0) as i32 as u8;
+            // Le modele de l'Ender Dragon est tourne a l'envers.
+            if kind == 63 { turn = turn.wrapping_add(128); }
+            fx = at.0;
+            fz = at.2;
+        }
+        sent.insert(*eid, (at.0, at.1, at.2, turn, fx, fz));
+        let range = mob_track_range(kind);
+        let payload = teleport_payload(*eid, *x, *y, *z, turn as f32 * 360.0 / 256.0, 0.0);
         let frame = encode_frame(true, 0x18, &payload);
-        changed.push((*dim, *x, *z, range, payload, frame));
+        changed.push((*dim, *x, *z, range, 0x18, payload, frame));
+        if due || before.map_or(true, |b| b.3 != turn) {
+            let mut head = Vec::new();
+            write_varint(&mut head, *eid as u32);
+            head.push(turn);
+            let frame = encode_frame(true, 0x19, &head);
+            changed.push((*dim, *x, *z, range, 0x19, head, frame));
+        }
     }
     if sent.len() > kinds.len() * 2 + 64 { sent.retain(|eid, _| kinds.contains_key(eid)); }
     for (tx, dim, px, pz) in viewers.iter() {
         let mut out: Vec<u8> = Vec::new();
         for m in changed.iter() {
             if m.0 != *dim || (m.1 - px).abs() > m.3 || (m.2 - pz).abs() > m.3 { continue; }
-            match modern::outgoing(tx, 0x18, &m.4) {
+            match modern::outgoing(tx, m.4, &m.5) {
                 Some(frames) => for (i, p) in frames.iter() { out.extend_from_slice(&encode_frame(true, *i, p)); },
-                None => out.extend_from_slice(&m.5),
+                None => out.extend_from_slice(&m.6),
             }
         }
         if !out.is_empty() { let _ = write_frames(tx, &out); }
@@ -10218,7 +10272,7 @@ fn world_tick(world: World, queue: LogQueue) {
     let mut bench_buffered: u64 = 0;
     let mut counter: u64 = 0;
     let mut next_tick = std::time::Instant::now();
-    let mut mob_sent: HashMap<i32, (i32, i32, i32)> = HashMap::new();
+    let mut mob_sent: HashMap<i32, (i32, i32, i32, u8, i32, i32)> = HashMap::new();
     loop {
         let tick_start = std::time::Instant::now();
         counter = counter.wrapping_add(1);
@@ -25136,7 +25190,13 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                             let _ = send_packet(&tx, true, 0x02, &chat_payload(&format!("Structure proche en {} ~ {}", sx, sz)));
                         }
                     } else if cmd == "/gamemode" {
-                        gamemode = arg(1).parse::<i32>().unwrap_or(1).clamp(0, 3);
+                        gamemode = match arg(1) {
+                            "survival" | "s" => 0,
+                            "creative" | "c" => 1,
+                            "adventure" | "a" => 2,
+                            "spectator" | "sp" => 3,
+                            other => other.parse::<i32>().unwrap_or(1).clamp(0, 3),
+                        };
                         {
                             let mut g = world.lock();
                             for pl in g.players.iter_mut() {
@@ -25155,8 +25215,15 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                         broadcast(&world, -1, 0x38, &rules::entities::player_list_gamemode_0x38(&uuid, gamemode));
                         let _ = send_packet(&tx, true, 0x02, &chat_payload(&format!("Gamemode {}", gamemode)));
                     } else if cmd == "/time" {
-                        let t = arg(2).parse::<i64>().unwrap_or(6000);
-                        let value = if arg(1) == "day" { 1000 } else if arg(1) == "night" { 13000 } else { t };
+                        // "/time set night", et la forme courte "/time night".
+                        let word = if arg(1) == "set" { arg(2) } else { arg(1) };
+                        let value = match word {
+                            "day" => 1000,
+                            "noon" => 6000,
+                            "night" => 13000,
+                            "midnight" => 18000,
+                            _ => arg(2).parse::<i64>().unwrap_or(6000),
+                        };
                         {
                             let mut g = world.lock();
                             g.time = value;

@@ -7,6 +7,13 @@ called AURA-Rattle, are in [docs/history](docs/history/CHANGELOG-aura-v2-v26.md)
 
 ### Fixed
 
+- **A 1.21.1 client was thrown out on joining** ("Failed to decode ... UPDATE_RECIPES" through ViaVersion):
+  the stonecutter and smithing recipes used the wrong type numbers.
+- **Mobs walked without turning.** Body and head now face where they go.
+- **Grass and flowers floated over caves and ravines,** and grew on sand and stone.
+- **1.21.1 clients saw every command as unknown.** They now get the command list, and Tab completes
+  commands and their arguments. 1.8.9 completion knows all 81 commands.
+- `/gamemode survival` gave creative, and `/time set night` gave noon.
 - **Positions sent before a portal or a teleport are no longer taken.** On a lagging server they could move
   the player back to where they came from, in the new world after a portal, until the client answered.
   As in vanilla, the server now ignores them, and sends the destination again if the answer does not come.

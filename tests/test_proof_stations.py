@@ -241,6 +241,8 @@ def read_recipes(body):
     def ingredient():
         return [item()[0] for _ in range(num())]
 
+    # numeros de type : rapport "registries" du serveur officiel 1.21.1
+    # (19 taille de pierre, 20 forge)
     at, out = 0, []
     for _ in range(num()):
         name, kind = text(), num()
@@ -254,12 +256,12 @@ def read_recipes(body):
             text(); num()
             parts = [ingredient() for _ in range(num())]
             made = item()
-        elif kind == 20:
+        elif kind == 19:
             text()
             parts = [ingredient()]
             made = item()
         else:
-            check(kind == 21, f"unknown recipe serializer {kind}")
+            check(kind == 20, f"unknown recipe serializer {kind}")
             parts = [ingredient() for _ in range(3)]
             made = item()
         out.append((name, kind, parts, made))
@@ -279,10 +281,10 @@ def recipes():
         known = read_recipes(m.got(0x77)[0])
         names = {r[0] for r in known}
         check(len(names) == len(known), "two recipes share a name")
-        kinds = {k: sum(1 for r in known if r[1] == k) for k in (0, 1, 20, 21)}
-        check(kinds[0] > 500 and kinds[1] > 100 and kinds[20] > 200 and kinds[21] > 5, f"recipes by kind: {kinds}")
+        kinds = {k: sum(1 for r in known if r[1] == k) for k in (0, 1, 19, 20)}
+        check(kinds[0] > 500 and kinds[1] > 100 and kinds[19] > 200 and kinds[20] > 5, f"recipes by kind: {kinds}")
         planks = next(r for r in known if r[3] == (M_OAK_PLANKS, 4) and [M_OAK_LOG] in r[2])
-        from_stone = [r[3] for r in known if r[1] == 20 and r[2][0] == [M_STONE]]
+        from_stone = [r[3] for r in known if r[1] == 19 and r[2][0] == [M_STONE]]
         check((M_STONE_BRICKS, 1) in from_stone, f"stone is cut into {from_stone}")
 
         # the stonecutter's window, choosing by button as the client does

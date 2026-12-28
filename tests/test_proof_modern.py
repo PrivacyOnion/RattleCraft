@@ -642,5 +642,36 @@ def goods():
         return "a villager trade, a signed book that opens, a drawn map and a potion of swiftness"
 
 
+@proof("1.21.1 : liste des commandes et Tab")
+def modern_commands():
+    with Arena(size=4) as w:
+        m = join(w)
+        check(m.wait(lambda: m.got(0x11), 8), "no command list sent")
+        tree = m.got(0x11)[0]
+        count, at = read_varint(tree, 0)
+        check(count == 163, f"{count} nodes")
+        for word in (b"gamemode", b"summon", b"tp", b"minecraft:ask_server"):
+            check(word in tree, f"{word} missing from the list")
+        check(tree[-1] == 0, "the root is not node 0")
+        for number, text, start, wanted in ((7, "/gamemode su", 10, "survival"), (8, "/time set ni", 10, "night")):
+            m.send(0x0B, varint(number) + string(text))
+            check(m.wait(lambda: any(read_varint(b, 0)[0] == number for b in m.got(0x10)), 8), f"no answer to {text!r}")
+            body = next(b for b in m.got(0x10) if read_varint(b, 0)[0] == number)
+            _, p = read_varint(body, 0)
+            got_start, p = read_varint(body, p)
+            length, p = read_varint(body, p)
+            matches, p = read_varint(body, p)
+            check((got_start, length) == (start, len(text) - start), f"{text!r}: replaces {got_start}+{length}")
+            words = []
+            for _ in range(matches):
+                n, p = read_varint(body, p)
+                words.append(body[p:p + n].decode())
+                p += n
+                check(body[p] == 0, "unexpected tooltip")
+                p += 1
+            check(wanted in words and p == len(body), f"{text!r} gave {words}")
+    return "the client gets 81 commands and asks the server to complete their arguments"
+
+
 if __name__ == "__main__":
     main()

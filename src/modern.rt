@@ -670,6 +670,7 @@ struct Conn {
     players: HashSet<i32>,
     riding: HashMap<i32, i32>, // cavalier -> monture
     bosses: HashMap<i32, f32>, // boss affiche -> vie maximale
+    suggest: (u32, u32, u32),  // completion : numero, debut et longueur du mot
 }
 
 static COUNT: AtomicUsize = AtomicUsize::new(0);
@@ -694,7 +695,7 @@ pub fn register(tx: &Arc<Link>) {
         window: vec![(-1, 0, 0); 46],
         open: Vec::new(), size: 0, brewing: false, menu: 0, action: 0, chunks: HashMap::new(),
         mobs: HashMap::new(), items: HashSet::new(), players: HashSet::new(),
-        riding: HashMap::new(), bosses: HashMap::new(),
+        riding: HashMap::new(), bosses: HashMap::new(), suggest: (0, 0, 0),
     })));
     COUNT.fetch_add(1, Ordering::SeqCst);
 }
@@ -722,6 +723,24 @@ fn ingredient(w: W, id: i16, meta: i16) -> Option<W> {
     let mut w = w.varint(metas.len() as u32);
     for m in metas { w = new_slot(w, (id, 1, m as i16)); }
     Some(w)
+}
+
+/// Declare Commands : chaque commande est un mot fixe suivi, au choix, d'un
+/// texte libre que le serveur complete lui-meme.
+fn command_tree() -> Vec<u8> {
+    let names = &crate::rules::entities::COMMANDS;
+    let count = names.len() as u32;
+    // Noeud 0 : la racine. Puis, pour chaque commande, le mot et son texte.
+    let mut w = W::new().varint(1 + count * 2).u8(0).varint(count);
+    for n in 0..count { w = w.varint(1 + n * 2); }
+    for (n, name) in names.iter().enumerate() {
+        // Mot executable avec un enfant.
+        w = w.u8(0x05).varint(1).varint(2 + n as u32 * 2).string(name.trim_start_matches('/'));
+        // Argument executable avec suggestions : "brigadier:string" (5), tout
+        // le reste de la ligne (2).
+        w = w.u8(0x16).varint(0).string("args").varint(5).varint(2).string("minecraft:ask_server");
+    }
+    w.varint(0).b
 }
 
 /// Declare Recipes et la mise a jour du livre : craft, taille de pierre, forge.
@@ -755,13 +774,13 @@ fn recipe_packets() -> &'static (Vec<u8>, Vec<u8>) {
             book.push(name);
         }
         for (n, c) in crate::stations::cuts().iter().enumerate() {
-            let w = W::new().string(&format!("rc:s{}", n)).varint(20).string("");
+            let w = W::new().string(&format!("rc:s{}", n)).varint(19).string("");
             if let Some(w) = ingredient(w, c.from.0, c.from.1) { all.push(new_slot(w, (c.out.0, c.count, c.out.1)).b); }
         }
         let template = crate::newer::item_id("netherite_upgrade_smithing_template").unwrap_or(-1);
         let ingot = crate::newer::item_id("netherite_ingot").unwrap_or(-1);
         for i in crate::newer::items().iter().filter(|i| i.like != i.id) {
-            let w = W::new().string(&format!("rc:n{}", i.id)).varint(21);
+            let w = W::new().string(&format!("rc:n{}", i.id)).varint(20);
             let made = ingredient(w, template, 0).and_then(|w| ingredient(w, i.like, 0)).and_then(|w| ingredient(w, ingot, 0));
             if let Some(w) = made { all.push(new_slot(w, (i.id, 1, 0)).b); }
         }
@@ -1671,6 +1690,17 @@ fn translate_out(conn: &mut Conn, id: u32, payload: &[u8]) -> Vec<(u32, Vec<u8>)
     let mut out: Vec<(u32, Vec<u8>)> = Vec::new();
     match id {
         0x00 => out.push((0x26, W::new().i64(r.varint() as i64).b)),
+        0x3A => {
+            let (number, start, length) = conn.suggest;
+            let count = r.varint();
+            let mut w = W::new().varint(number).varint(start).varint(length).varint(count);
+            for _ in 0..count {
+                // Le "/" est deja tape.
+                let word = r.string();
+                w = w.string(word.strip_prefix('/').unwrap_or(&word)).flag(false);
+            }
+            out.push((0x10, w.b));
+        }
         0x01 => {
             let eid = r.i32();
             let gamemode = r.u8();
@@ -1689,6 +1719,9 @@ fn translate_out(conn: &mut Conn, id: u32, payload: &[u8]) -> Vec<(u32, Vec<u8>)
             let (declare, unlock) = recipe_packets();
             out.push((0x77, declare.clone()));
             out.push((0x41, unlock.clone()));
+            // Sans la liste, le client dit toute commande inconnue et Tab ne
+            // propose rien.
+            out.push((0x11, command_tree()));
             out.push((0x0B, W::new().u8(difficulty & 3).flag(false).b));
             out.push((0x22, W::new().u8(13).f32(0.0).b));
         }
@@ -2171,6 +2204,16 @@ pub fn incoming(tx: &Arc<Link>, body: &[u8]) -> (Option<Vec<u8>>, Vec<(u32, Vec<
             Some(W::new().u8(0x01).string(&format!("/{}", command)))
         }
         0x06 => Some(W::new().u8(0x01).string(&r.string())),
+        0x0B => {
+            // Completion : le texte entier, "/" compris. La reponse remplace
+            // le dernier mot.
+            let number = r.varint();
+            let text = r.string();
+            let start = match text.rfind(' ') { Some(at) => text.get(..at + 1).map_or(1, |t| t.encode_utf16().count()), None => 1 };
+            let length = text.encode_utf16().count().saturating_sub(start);
+            conn.suggest = (number, start as u32, length as u32);
+            Some(W::new().u8(0x14).string(&text))
+        }
         0x09 => Some(W::new().u8(0x16).varint(r.varint())),
         0x0A => {
             let locale = r.string();
