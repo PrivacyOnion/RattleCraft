@@ -2,6 +2,7 @@ name: build
 
 # Builds the server for Linux and Windows and checks that each one starts.
 # A tag such as v0.1.0 also prepares a draft release: publishing it stays manual.
+# A release made on the website (which creates the tag) gets the files attached.
 on:
   push:
     branches: [main, "claude/**"]
@@ -77,7 +78,12 @@ jobs:
         with:
           path: dist
           merge-multiple: true
-      - name: Draft the release
+      - name: Attach to the release, or draft one
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --draft --generate-notes --title "Rattlestone $GITHUB_REF_NAME"
+        run: |
+          if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --draft --generate-notes --title "Rattlestone $GITHUB_REF_NAME"
+          fi
