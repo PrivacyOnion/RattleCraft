@@ -42,6 +42,9 @@ called AURA-Rattle, are in [docs/history](docs/history/CHANGELOG-aura-v2-v26.md)
 
 ### Added
 
+- Web panel: a file explorer (browse, edit, upload, download, rename, delete inside the server folder),
+  a form for every setting, and it restarts itself when an update changes it. `panel/update.sh` updates an
+  installed server without reinstalling.
 - `server.properties` is written complete and commented, and missing keys are added to an existing one
   without changing anything. New keys: `server-ip`, `spawn-protection`, `force-gamemode`,
   `allow-flight`, `player-idle-timeout`, `op-permission-level`.

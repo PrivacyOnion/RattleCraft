@@ -34,6 +34,99 @@ PAGE = (pathlib.Path(__file__).with_name("page.html")).read_bytes()
 STATE_FILE = "rattlestone-state.txt"
 EDITABLE = ("server.properties", "whitelist.txt", "ops.txt")
 SESSION_SECONDS = 7 * 24 * 3600
+PROGRAM = ("rattlestone", "rattlestone.new", ".version")   # never written from the file page
+MAX_EDIT = 1_000_000
+MAX_UPLOAD = 200_000_000
+
+
+class Files:
+    """The server folder, and nothing outside it."""
+
+    def __init__(self, root: pathlib.Path):
+        self.root = root
+
+    def inside(self, relative: str):
+        """The real path of `relative`, links followed; None if it leaves the folder."""
+        if "\0" in relative:
+            return None
+        root = self.root.resolve()
+        path = (root / relative.lstrip("/")).resolve()
+        return path if path == root or root in path.parents else None
+
+    def entry(self, relative: str):
+        """Like inside, but a link at the end stays a link (to rename or delete it)."""
+        folder, _, name = relative.strip("/").rpartition("/")
+        parent = self.inside(folder)
+        if parent is None or name in ("", ".", ".."):
+            return None
+        return parent / name
+
+    def protected(self, path: pathlib.Path) -> bool:
+        return path.name in PROGRAM and path.parent == self.root.resolve()
+
+    def listing(self, relative: str):
+        folder = self.inside(relative)
+        if folder is None or not folder.is_dir():
+            return None
+        entries = []
+        for child in folder.iterdir():
+            try:
+                info = child.stat()
+            except OSError:
+                continue
+            entries.append({"name": child.name, "dir": child.is_dir(), "size": info.st_size,
+                            "time": int(info.st_mtime), "locked": self.protected(child)})
+        entries.sort(key=lambda e: (not e["dir"], e["name"].lower()))
+        return {"path": relative.strip("/"), "entries": entries}
+
+    def read(self, relative: str) -> dict:
+        path = self.inside(relative)
+        if path is None or not path.is_file():
+            return {"error": "Fichier introuvable"}
+        if path.stat().st_size > MAX_EDIT:
+            return {"error": "Fichier trop gros pour l'éditeur : télécharge-le"}
+        data = path.read_bytes()
+        try:
+            if b"\0" in data:
+                raise ValueError
+            return {"text": data.decode("utf-8")}
+        except ValueError:
+            return {"error": "Fichier binaire : télécharge-le"}
+
+    def change(self, action: str, body: dict) -> str:
+        """write, mkdir, rename or delete; raises ValueError with the reason."""
+        relative = str(body.get("path", ""))
+        path = self.entry(relative)
+        if path is None:
+            raise ValueError("Nom refusé")
+        if self.protected(path):
+            raise ValueError("Le programme du serveur ne se modifie pas d'ici")
+        if action == "write":
+            target = self.inside(relative)
+            if target is None or target.is_dir() or self.protected(target):
+                raise ValueError("Nom refusé")
+            part = target.with_name(target.name + ".part")
+            part.write_bytes(str(body.get("text", "")).replace("\r\n", "\n").encode())
+            os.replace(part, target)
+            return "Enregistré"
+        if action == "mkdir":
+            path.mkdir()
+            return "Dossier créé"
+        if not (path.exists() or path.is_symlink()):
+            raise ValueError("Introuvable")
+        if action == "rename":
+            other = self.entry(str(body.get("to", "")))
+            if other is None or self.protected(other):
+                raise ValueError("Nom refusé")
+            if other.exists() or other.is_symlink():
+                raise ValueError("Ce nom existe déjà")
+            path.rename(other)
+            return "Renommé"
+        if path.is_dir() and not path.is_symlink():
+            shutil.rmtree(path)
+        else:
+            path.unlink()
+        return "Supprimé"
 
 
 def hash_password(password: str, salt: bytes) -> str:
@@ -56,6 +149,12 @@ class Server:
         self.count = 0               # lines ever logged, so a browser asks only for news
         self.cpu_mark = (0.0, 0.0)
         self.updating = False
+        self.files = Files(self.dir)
+        self.own_code = self._code()
+
+    def _code(self) -> bytes:
+        folder = pathlib.Path(__file__).parent
+        return b"".join(hashlib.sha256((folder / n).read_bytes()).digest() for n in ("panel.py", "page.html"))
 
     def log(self, text: str) -> None:
         with self.lock:
@@ -253,7 +352,16 @@ class Server:
                 self.backup()
                 self.stop()
             os.replace(fresh, self.binary)
+            head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=source, stdout=subprocess.PIPE, check=False)
+            (self.dir / ".version").write_bytes(head.stdout)      # read by update.sh
             self.log("[maj] nouvelle version en place")
+            if self._code() != self.own_code:
+                # the panel changed too: start again from the new files
+                self.log("[maj] le panneau a changé : il redémarre, reconnecte-toi")
+                time.sleep(2)
+                self.stop()
+                os.environ["RATTLESTONE_KEEP_STOPPED"] = "" if was else "1"
+                os.execv(sys.executable, [sys.executable] + sys.argv)
             if was:
                 self.start()
         except OSError as err:
@@ -368,6 +476,51 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def logged_in(self) -> bool:
         return self.server.sessions.get(self.token(), 0) > time.time()
 
+    def send_file(self, path):
+        if path is None or not path.is_file():
+            self.answer({"error": "introuvable"}, 404)
+            return
+        with path.open("rb") as source:
+            self.send_response(200)
+            self.send_header("Content-Type", "application/octet-stream")
+            self.send_header("Content-Length", str(os.fstat(source.fileno()).st_size))
+            self.send_header("Content-Disposition", "attachment; filename*=UTF-8''" + urllib.parse.quote(path.name))
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            shutil.copyfileobj(source, self.wfile)
+
+    def upload(self, query: dict) -> None:
+        """The request body is the file, written beside its place, then renamed."""
+        files = self.server.game.files
+        name = query.get("name", "")
+        target = files.entry((query.get("path", "") + "/" + name).strip("/")) if "/" not in name else None
+        try:
+            size = int(self.headers.get("Content-Length", -1))
+        except ValueError:
+            size = -1
+        if target is None or files.protected(target) or target.is_dir() or not 0 <= size <= MAX_UPLOAD:
+            self.close_connection = True
+            self.answer({"error": "Envoi refusé (200 Mo au plus)"}, 400)
+            return
+        part = target.with_name(target.name + ".part")
+        try:
+            with part.open("wb") as out:
+                while size:
+                    chunk = self.rfile.read(min(size, 65536))
+                    if not chunk:
+                        raise OSError("envoi interrompu")
+                    out.write(chunk)
+                    size -= len(chunk)
+            os.replace(part, target)
+        except OSError as err:
+            part.unlink() if part.exists() else None
+            self.close_connection = True
+            self.answer({"error": f"Envoi impossible : {err}"}, 400)
+            return
+        self.server.game.log(f"[panel] fichier reçu : {name}")
+        self.answer({"message": "Envoyé : " + name})
+
     def do_GET(self):
         url = urllib.parse.urlparse(self.path)
         query = dict(urllib.parse.parse_qsl(url.query))
@@ -399,6 +552,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
         elif url.path == "/api/file" and query.get("name") in EDITABLE:
             path = game.dir / query["name"]
             self.answer({"text": path.read_text(errors="replace") if path.is_file() else ""})
+        elif url.path == "/api/files":
+            listing = game.files.listing(query.get("path", ""))
+            self.answer(listing if listing else {"error": "introuvable"}, 200 if listing else 404)
+        elif url.path == "/api/read":
+            found = game.files.read(query.get("path", ""))
+            self.answer(found, 400 if "error" in found else 200)
+        elif url.path == "/api/fetch":
+            self.send_file(game.files.inside(query.get("path", "")))
         elif url.path == "/api/backups":
             self.answer(game.backups())
         elif url.path == "/api/download" and game.backup_path(query.get("name", "")):
@@ -413,9 +574,17 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if self.headers.get("X-Panel") != "1":
             self.answer({"error": "refuse"}, 403)
             return
+        url = urllib.parse.urlparse(self.path)
+        if url.path == "/api/upload":
+            if not self.logged_in():
+                self.close_connection = True
+                self.answer({"error": "connexion"}, 401)
+                return
+            self.upload(dict(urllib.parse.parse_qsl(url.query)))
+            return
         try:
             size = int(self.headers.get("Content-Length", 0))
-            if not 0 <= size <= 200_000:
+            if not 0 <= size <= 2 * MAX_EDIT:
                 raise ValueError
             body = json.loads(self.rfile.read(size) or b"{}")
             if not isinstance(body, dict):
@@ -450,6 +619,16 @@ class Handler(http.server.BaseHTTPRequestHandler):
             fresh.write_text(str(body.get("text", "")).replace("\r\n", "\n"))
             os.replace(fresh, path)
             self.answer({"message": "Enregistré : redémarre le serveur pour l'appliquer"})
+        elif self.path in ("/api/write", "/api/mkdir", "/api/rename", "/api/delete"):
+            action = self.path.rsplit("/", 1)[1]
+            try:
+                message = game.files.change(action, body)
+            except (ValueError, OSError) as err:
+                reason = err.strerror if isinstance(err, OSError) else str(err)
+                self.answer({"error": reason}, 400)
+                return
+            game.log(f"[panel] {message.lower()} : {body.get('path', '')}")
+            self.answer({"message": message})
         elif self.path == "/api/restore":
             self.answer({"message": game.restore(str(body.get("name", "")))})
         else:
@@ -491,7 +670,8 @@ def main() -> int:
 
     signal.signal(signal.SIGTERM, leave)
     signal.signal(signal.SIGINT, leave)
-    game.start()
+    if not os.environ.pop("RATTLESTONE_KEEP_STOPPED", ""):
+        game.start()
     print(f"Panneau sur http://{args.host}:{args.port}", flush=True)
     panel.serve_forever()
     return 0

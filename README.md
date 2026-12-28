@@ -50,14 +50,14 @@ The target is simple to state and hard to reach: **behave exactly like vanilla 1
 
 ## Size
 
-**97,404 lines** of code and documentation.
+**97,597 lines** of code and documentation.
 
 | Part | Files | Lines |
 |:--|--:|--:|
 | The server, in Rattle | 27 | 61,963 |
-| Tests, tools and benchmark, in Python | 79 | 31,114 |
-| Documentation | 14 | 4,327 |
-| **Total** | **120** | **97,404** |
+| Tests, tools and benchmark, in Python | 79 | 31,294 |
+| Documentation | 14 | 4,340 |
+| **Total** | **120** | **97,597** |
 
 <sub>Every line of the tracked <code>.rt</code>, <code>.py</code> and <code>.md</code> files, blank lines and comments included. Generated tables, images and saves are not counted.</sub>
 
@@ -155,10 +155,16 @@ cargo-rattle build --release
 
 > [!TIP]
 > On a Linux box (mini PC, VPS) one command installs the server, a web panel (start/stop, console,
-> players, settings, backups, update) and starts both at boot. Run it as your normal user:
+> players, file explorer, every setting, backups, update) and starts both at boot. Run it as your normal user:
 >
 > ```sh
 > bash <(curl -fsSL https://raw.githubusercontent.com/PrivacyOnion/RattleCraft/claude/awesome-archimedes-uxq2cz/panel/install.sh)
+> ```
+>
+> To update later, without installing anything again (the world and settings are kept):
+>
+> ```sh
+> bash ~/rattlestone/source/panel/update.sh
 > ```
 >
 > The panel is on port `8080`, plain HTTP: keep it on your home network and do not forward that port.
@@ -195,38 +201,42 @@ A fresh server starts with **no operators** — players have level `0` until you
 The world is saved in `rattlestone-state.txt`, in the folder where you start the server. If only an old `rattlecraft-state.txt` or `aura-rattle-state.txt` is there, it is loaded once and left untouched.
 
 > [!NOTE]
-> Online-mode authentication is not implemented yet, so anyone can join under any username. Pair operator rights with the whitelist on any shared network.
+> With `premium=false` (the default), anyone can join under any username: set `premium=true`, or pair operator rights with the whitelist.
 
 <details>
-<summary><b>Settings the server reads today</b></summary>
+<summary><b>Settings (<code>server.properties</code>)</b></summary>
 
 <br>
 
-Create a `server.properties` file next to where you start the server.
+The server writes this file on its first start, with every key and its explanation, and adds the keys
+missing from an older one without changing how it behaves. An empty value leaves the default, or what an
+in-game command set. Restart after a change.
 
 | Key | Default | Notes |
 |:--|:--|:--|
+| `premium` | `false` | `true`: only bought Minecraft accounts, encrypted, with their skin. Needs `curl`. `online-mode` is accepted too. |
 | `server-port` | `25566` | Vanilla uses 25565. A port on the command line wins. |
+| `server-ip` | all | Address listened on |
 | `motd` | `Rattlestone v26 …` | Text in the server list |
 | `max-players` | `20` | From 1 to 1000 |
-| `view-distance` | `2` | Vanilla uses 10. Streaming is capped at 7. |
+| `white-list` | saved value | Names go in `whitelist.txt`, one per line |
+| `op-permission-level` | `4` | Level given by `/op` |
+| `gamemode` | `creative` | Name or number, for new players |
+| `force-gamemode` | `false` | Puts that mode back at every join |
+| `difficulty` | saved value | `peaceful` to `hard`, or `0` to `3` |
+| `hardcore` | `false` | |
+| `pvp` | `true` | |
+| `allow-flight` | `false` | Stop correcting players who hover |
+| `spawn-protection` | `0` | Radius where only operators build |
+| `player-idle-timeout` | `0` | Minutes, `0` for never |
+| `enable-command-block` | `false` | |
 | `level-seed` | `424242` | Positive whole numbers only for now |
 | `level-type` | `DEFAULT` | `FLAT`, `AMPLIFIED`, `LARGEBIOMES`, `CUSTOMIZED` |
-| `pvp` | `true` | |
-| `hardcore` | `false` | |
-| `resource-pack` | empty | URL |
-| `resource-pack-sha1` | empty | |
-| `gamemode` | saved value | Name or number, for new players |
-| `difficulty` | saved value | `peaceful` to `hard`, or `0` to `3` |
-| `white-list` | saved value | Names go in `whitelist.txt`, one per line |
-| `spawn-monsters` | `true` | |
-| `spawn-animals` | `true` | |
-| `allow-nether` | `true` | |
-| `enable-command-block` | `false` | |
-| `auth-proxy` | off | Loopback only, experimental |
-| `online-mode` | `false` | `true` only prints a warning |
+| `view-distance` | `2` | Vanilla uses 10. Streaming is capped at 7. |
+| `spawn-monsters`, `spawn-animals`, `allow-nether` | `true` | |
+| `resource-pack`, `resource-pack-sha1` | empty | URL and hash |
 
-Any other key is ignored without a message. For a server icon, put a 64 × 64 `server-icon.png` in the same folder. There is [one ready to use](assets/server-icon.png).
+For a server icon, put a 64 × 64 `server-icon.png` in the same folder. There is [one ready to use](assets/server-icon.png).
 
 </details>
 
@@ -236,7 +246,7 @@ Any other key is ignored without a message. For a server icon, put a 64 × 64 `s
 
 Rattlestone is an experiment. It is fun to run with friends on a private network, and not ready for the open internet.
 
-- **Names are not verified.** The server runs in offline mode, so anyone can join under any name. Use the whitelist, and put the server behind a VPN or a trusted tunnel.
+- **Names are not verified unless `premium=true`.** In offline mode anyone can join under any name: use the whitelist, and put the server behind a VPN or a trusted tunnel. The premium login uses the server's own RSA and AES code, which nobody has audited, and has not been tried with a real account.
 - **It has not been played through with the real game client**, in either version. Tests speak the protocol directly.
 - **Rattle itself is a research preview.** Its authors say it is unaudited and not meant for production.
 

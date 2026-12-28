@@ -51,6 +51,7 @@ say "Compilation (quelques minutes la premiere fois)"
 # A new file then a rename: the running server keeps its old one until restart.
 cp "$HOME_DIR/source/target/release/rattlestone" "$HOME_DIR/server/rattlestone.new"
 mv "$HOME_DIR/server/rattlestone.new" "$HOME_DIR/server/rattlestone"
+git -C "$HOME_DIR/source" rev-parse HEAD > "$HOME_DIR/server/.version"   # pour update.sh
 
 if [ ! -f "$HOME_DIR/server/server.properties" ]; then
     printf 'server-port=25565\nmotd=Rattlestone\nmax-players=20\n' > "$HOME_DIR/server/server.properties"
@@ -91,3 +92,4 @@ address=$(hostname -I 2>/dev/null | awk '{print $1}')
 say "Termine"
 echo "Page web : http://${address:-adresse-de-la-machine}:$PANEL_PORT"
 echo "Dans Minecraft (1.8.9 ou 1.21.1) : ${address:-adresse-de-la-machine}:25565"
+echo "Pour mettre a jour : bash $HOME_DIR/source/panel/update.sh"

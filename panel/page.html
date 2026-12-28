@@ -118,6 +118,17 @@ aside .foot { margin-top:auto; }
 .savebar span { color:var(--dim); margin-right:auto; }
 textarea { min-height:220px; resize:vertical; font:12.5px/1.6 ui-monospace,Menlo,Consolas,monospace; }
 
+.crumbs { display:flex; align-items:center; gap:4px; flex-wrap:wrap; margin-right:auto; font-weight:700; }
+.crumbs button { border:0; background:none; cursor:pointer; color:var(--accent); font-weight:700; padding:2px 4px; border-radius:6px; }
+.crumbs button:last-child { color:var(--text); }
+.file { display:flex; align-items:center; gap:12px; padding:8px 4px; border-top:1px solid var(--line); }
+.file:first-child { border-top:0; }
+.file .ic { color:var(--blue); } .file.dir .ic { color:var(--amber); }
+.file .open { flex:1; min-width:0; border:0; background:none; text-align:left; cursor:pointer; font-weight:600; padding:4px 0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.file .open:hover { color:var(--accent); }
+.file small { color:var(--faint); white-space:nowrap; }
+.file .btn { padding:4px 9px; font-size:12px; }
+#editor textarea { min-height:60vh; }
 .backup { display:flex; align-items:center; gap:14px; padding:12px 0; border-top:1px solid var(--line); flex-wrap:wrap; }
 .backup:first-child { border-top:0; }
 .backup .ic { width:40px; height:40px; border-radius:11px; background:#62a8ff18; color:var(--blue); display:grid; place-items:center; }
@@ -140,10 +151,14 @@ dialog .actions { justify-content:flex-end; }
   .shell { grid-template-columns:minmax(0,1fr); }
   aside { position:fixed; inset:auto 0 0 0; height:auto; z-index:20; border-right:0; border-top:1px solid var(--line); padding:6px 6px calc(6px + env(safe-area-inset-bottom)); }
   aside .brand, aside .foot { display:none; }
-  .nav { grid-template-columns:repeat(4,1fr); }
+  .nav { grid-template-columns:repeat(5,1fr); }
   .nav button { flex-direction:column; gap:3px; font-size:11px; padding:7px 2px; }
   .nav button.on { box-shadow:none; }
   .content { padding:18px 14px 96px; }
+  .file small { display:none; }
+  .file { flex-wrap:wrap; gap:8px; }
+  .file .open { flex:1 1 calc(100% - 40px); }
+  .file .btn { order:1; }
   .actions .btn span { display:none; }
   #console { height:calc(100vh - 380px); }
   #toasts { left:14px; right:14px; bottom:86px; }
@@ -171,6 +186,7 @@ dialog .actions { justify-content:flex-end; }
     <nav class="nav">
       <button data-view="home" data-icon="home">Accueil</button>
       <button data-view="consoleview" data-icon="terminal">Console</button>
+      <button data-view="files" data-icon="folder">Fichiers</button>
       <button data-view="settings" data-icon="sliders">Réglages</button>
       <button data-view="saves" data-icon="archive">Sauvegardes</button>
     </nav>
@@ -216,30 +232,32 @@ dialog .actions { justify-content:flex-end; }
       </form>
     </section>
 
-    <section class="stack" data-page="settings" hidden>
-      <form class="stack" id="form">
-        <div class="card"><h3 data-icon="sliders">Serveur</h3>
-          <div class="fields">
-            <div class="field"><label for="f-motd">Nom affiché dans la liste</label><input id="f-motd" data-key="motd" maxlength="59"></div>
-            <div class="field"><label for="f-max">Joueurs maximum</label><input id="f-max" data-key="max-players" type="number" min="1" max="1000" placeholder="20"></div>
-            <div class="field"><label for="f-mode">Mode de jeu des nouveaux</label><select id="f-mode" data-key="gamemode"><option value="">Inchangé</option><option value="survival">Survie</option><option value="creative">Créatif</option><option value="adventure">Aventure</option><option value="spectator">Spectateur</option></select></div>
-            <div class="field"><label for="f-diff">Difficulté</label><select id="f-diff" data-key="difficulty"><option value="">Inchangée</option><option value="peaceful">Paisible</option><option value="easy">Facile</option><option value="normal">Normale</option><option value="hard">Difficile</option></select></div>
-            <div class="field"><label for="f-view">Distance de vue</label><input id="f-view" data-key="view-distance" type="number" min="2" max="7" placeholder="2"><small>De 2 à 7 chunks. Plus haut demande plus de réseau.</small></div>
-            <div class="field"><label for="f-port">Port</label><input id="f-port" data-key="server-port" type="number" min="1" max="65535" placeholder="25566"></div>
-            <div class="field"><label for="f-seed">Graine du monde</label><input id="f-seed" data-key="level-seed" type="number" min="0" placeholder="424242"></div>
-            <div class="field"><label for="f-type">Type de monde</label><select id="f-type" data-key="level-type"><option value="">Normal</option><option value="FLAT">Plat</option><option value="AMPLIFIED">Amplifié</option><option value="LARGEBIOMES">Grands biomes</option></select></div>
-          </div>
-        </div>
-        <div class="card"><h3 data-icon="shield">Règles</h3><div class="switches" id="switches"></div></div>
-        <div class="savebar"><span>Les changements s'appliquent au prochain redémarrage.</span><button class="btn go" data-icon="check">Enregistrer</button></div>
-      </form>
-      <div class="card"><h3 data-icon="file">Fichiers</h3>
+    <section class="stack" data-page="files" hidden>
+      <div class="card" id="browser">
         <div class="savebar" style="margin-bottom:12px">
-          <select id="file" style="max-width:220px;margin-right:auto"><option>server.properties</option><option>whitelist.txt</option><option>ops.txt</option></select>
-          <button class="btn small" id="savefile">Enregistrer le fichier</button>
+          <div class="crumbs" id="crumbs"></div>
+          <button class="btn small" id="newfolder" data-icon="folder">Dossier</button>
+          <button class="btn small" id="newfile" data-icon="file">Fichier</button>
+          <button class="btn blue small" id="upload" data-icon="upload">Envoyer</button>
+          <input type="file" id="picked" multiple hidden>
+        </div>
+        <div id="files"></div>
+      </div>
+      <div class="card" id="editor" hidden>
+        <div class="savebar" style="margin-bottom:12px">
+          <span id="editing"></span>
+          <button class="btn small" id="closefile">Fermer</button>
+          <button class="btn go small" id="savefile" data-icon="check">Enregistrer</button>
         </div>
         <textarea id="text" spellcheck="false" aria-label="Contenu du fichier"></textarea>
       </div>
+    </section>
+
+    <section class="stack" data-page="settings" hidden>
+      <form class="stack" id="form">
+        <div id="groups" class="stack"></div>
+        <div class="savebar"><span>Les changements s'appliquent au prochain redémarrage.</span><button class="btn go" data-icon="check">Enregistrer</button></div>
+      </form>
     </section>
 
     <section class="stack" data-page="saves" hidden>
@@ -253,6 +271,7 @@ dialog .actions { justify-content:flex-end; }
   </main>
 </div>
 
+<dialog id="name"><p id="namelabel"></p><form method="dialog"><input id="namevalue" autocomplete="off" spellcheck="false"><div class="actions" style="margin-top:16px"><button class="btn" value="no" formnovalidate>Annuler</button><button class="btn go" value="yes">Valider</button></div></form></dialog>
 <dialog id="ask"><p id="question"></p><form method="dialog" class="actions"><button class="btn" value="no">Annuler</button><button class="btn go" value="yes">Confirmer</button></form></dialog>
 <div id="toasts" aria-live="polite"></div>
 
@@ -271,9 +290,11 @@ const ICONS = {
   users:'M9 11a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7zM3 20c0-3.5 2.7-6 6-6s6 2.5 6 6M16 4.5a3.5 3.5 0 0 1 0 6.5M18 14c2 .8 3 2.800 3 6',
   cpu:'M7 7h10v10H7zM10 2v3M14 2v3M10 19v3M14 19v3M2 10h3M2 14h3M19 10h3M19 14h3', memory:'M3 7h18v10H3zM7 11v2M11 11v2M15 11v2M6 17v3M18 17v3',
   clock:'M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM12 7v5l3 2', send:'M4 12l16-8-6 16-3-7z', check:'M5 12l5 5L20 7',
+  folder:'M3 6h6l2 2h10v11H3z', upload:'M12 16V4M7 9l5-5 5 5M5 21h14',
   shield:'M12 3l8 3v6c0 5-3.500 8-8 9-4.500-1-8-4-8-9V6z', file:'M6 3h8l4 4v14H6zM14 3v4h4', download:'M12 3v12M7 11l5 5 5-5M5 21h14'
 };
-all('[data-icon]').forEach(node => node.insertAdjacentHTML('afterbegin', '<svg class="icon" viewBox="0 0 24 24"><path d="' + ICONS[node.dataset.icon] + '"/></svg>'));
+const iconMarkup = name => '<svg class="icon" viewBox="0 0 24 24"><path d="' + ICONS[name] + '"/></svg>';
+all('[data-icon]').forEach(node => node.insertAdjacentHTML('afterbegin', iconMarkup(node.dataset.icon)));
 all('[data-block]').forEach(node => node.innerHTML = '<path d="M16 2l13 7-13 7L3 9z" fill="#5ee6a8"/><path d="M3 9l13 7v14L3 23z" fill="#2a8f68"/><path d="M29 9l-13 7v14l13-7z" fill="#1d6b4e"/><path d="M11 8.500l4 2 4-2-4-2zM6 15l3 1.600v3.400L6 18.400zM22 17l3-1.600v3.400L22 20.400z" fill="#ff6b7a" opacity=".9"/>');
 
 // Player names, chat and file names come from outside: only ever textContent.
@@ -316,6 +337,7 @@ function view(name) {
   if (name === "consoleview") { $("console").scrollTop = $("console").scrollHeight; }
   if (name === "settings") settings();
   if (name === "saves") backups();
+  if (name === "files") browse(folder);
 }
 
 function show(inside) {
@@ -416,17 +438,66 @@ async function send(command) {
 }
 
 // ---- settings form: rewrites only the lines you changed ----
-const SWITCHES = [
-  ["pvp", "Combat entre joueurs", "PvP", true], ["white-list", "Liste blanche", "Seuls les pseudos de whitelist.txt entrent", false],
-  ["spawn-monsters", "Monstres", "Apparition des monstres", true], ["spawn-animals", "Animaux", "Apparition des animaux", true],
-  ["allow-nether", "Nether", "Portails vers le Nether", true], ["hardcore", "Hardcore", "Une seule vie", false],
-  ["enable-command-block", "Blocs de commande", "Autoriser les command blocks", false],
+// [key, name, kind, help or placeholder, choices or default]
+const GROUPS = [
+  ["Serveur", "sliders", [
+    ["motd", "Nom affiché dans la liste", "text", "Rattlestone"],
+    ["max-players", "Joueurs maximum", "number", "20"],
+    ["server-port", "Port", "number", "25566"],
+    ["server-ip", "Adresse d'écoute", "text", "toutes"],
+  ]],
+  ["Comptes", "users", [
+    ["premium", "Premium", "switch", "Seuls les comptes Minecraft achetés entrent, avec leur skin", false],
+    ["white-list", "Liste blanche", "switch", "Seuls les pseudos de whitelist.txt entrent", false],
+    ["op-permission-level", "Niveau donné par /op", "choice", "", [["", "4 (tout)"], ["1", "1"], ["2", "2"], ["3", "3"], ["4", "4"]]],
+  ]],
+  ["Jeu", "shield", [
+    ["gamemode", "Mode de jeu des nouveaux", "choice", "", [["", "Par défaut (créatif)"], ["survival", "Survie"], ["creative", "Créatif"], ["adventure", "Aventure"], ["spectator", "Spectateur"]]],
+    ["difficulty", "Difficulté", "choice", "", [["", "Réglée en jeu"], ["peaceful", "Paisible"], ["easy", "Facile"], ["normal", "Normale"], ["hard", "Difficile"]]],
+    ["spawn-protection", "Protection du spawn (blocs)", "number", "0"],
+    ["player-idle-timeout", "Expulsion des inactifs (minutes)", "number", "0"],
+    ["force-gamemode", "Imposer le mode de jeu", "switch", "Il revient à chaque connexion", false],
+    ["pvp", "Combat entre joueurs", "switch", "PvP", true],
+    ["hardcore", "Hardcore", "switch", "Une seule vie", false],
+    ["allow-flight", "Vol autorisé", "switch", "Ne pas corriger un joueur qui flotte", false],
+    ["enable-command-block", "Blocs de commande", "switch", "Autoriser les command blocks", false],
+  ]],
+  ["Monde", "home", [
+    ["level-seed", "Graine du monde", "number", "424242"],
+    ["level-type", "Type de monde", "choice", "", [["", "Normal"], ["FLAT", "Plat"], ["AMPLIFIED", "Amplifié"], ["LARGEBIOMES", "Grands biomes"]]],
+    ["view-distance", "Distance de vue (2 à 7)", "number", "2"],
+    ["spawn-monsters", "Monstres", "switch", "Apparition des monstres", true],
+    ["spawn-animals", "Animaux", "switch", "Apparition des animaux", true],
+    ["allow-nether", "Nether", "switch", "Portails vers le Nether", true],
+  ]],
+  ["Pack de ressources", "download", [
+    ["resource-pack", "Adresse du pack", "text", "aucun"],
+    ["resource-pack-sha1", "Empreinte SHA-1", "text", ""],
+  ]],
 ];
-$("switches").replaceChildren(...SWITCHES.map(([key, name, help, on]) => {
-  const box = el("input", {type: "checkbox", id: "f-" + key});
-  box.dataset.key = key;
-  box.dataset.default = on;
-  return el("label", {className: "switch"}, el("div", {textContent: name}, el("small", {textContent: help})), box);
+
+$("groups").replaceChildren(...GROUPS.map(([title, icon, settings]) => {
+  const fields = el("div", {className: "fields"}), switches = el("div", {className: "switches"});
+  for (const [key, name, type, help, extra] of settings) {
+    if (type === "switch") {
+      const box = el("input", {type: "checkbox", id: "f-" + key});
+      box.dataset.key = key;
+      box.dataset.default = extra;
+      switches.append(el("label", {className: "switch"}, el("div", {textContent: name}, el("small", {textContent: help})), box));
+      continue;
+    }
+    const input = type === "choice" ? el("select", {id: "f-" + key}, ...extra.map(([value, label]) => el("option", {value, textContent: label})))
+      : el("input", {id: "f-" + key, type, placeholder: help});
+    if (type === "number") input.min = 0;
+    input.dataset.key = key;
+    fields.append(el("div", {className: "field"}, el("label", {htmlFor: "f-" + key, textContent: name}), input));
+  }
+  const head = el("h3", {textContent: title});
+  head.insertAdjacentHTML("afterbegin", iconMarkup(icon));
+  const card = el("div", {className: "card"}, head);
+  if (fields.childElementCount) card.append(fields);
+  if (switches.childElementCount) { if (fields.childElementCount) switches.style.marginTop = "14px"; card.append(switches); }
+  return card;
 }));
 
 function properties(text) {
@@ -443,28 +514,143 @@ async function settings() {
   const values = properties((await api("/api/file?name=server.properties")).text);
   all("[data-key]").forEach(input => {
     const value = values[input.dataset.key];
-    if (input.type === "checkbox") input.checked = (value === undefined ? input.dataset.default : value) === "true";
+    if (input.type === "checkbox") input.checked = (value ? value : input.dataset.default) === "true";
     else input.value = value === undefined ? "" : value;
     loaded[input.dataset.key] = valueOf(input);
   });
-  files();
 }
 
 $("form").onsubmit = async e => {
   e.preventDefault();
   const changed = all("[data-key]").filter(i => valueOf(i) !== loaded[i.dataset.key]);
   if (!changed.length) return toast("Rien à enregistrer");
-  let out = (await api("/api/file?name=server.properties")).text.split("\n").filter(l => l !== "");
+  const out = (await api("/api/file?name=server.properties")).text.replace(/\n$/, "").split("\n");
   for (const input of changed) {
-    const key = input.dataset.key, value = valueOf(input);
-    out = out.filter(l => l.split("=")[0].trim() !== key);
-    if (value !== "") out.push(key + "=" + value.replace(/[\r\n]/g, " "));
+    // in place, so the file keeps its comments and order
+    const key = input.dataset.key, line = key + "=" + valueOf(input).replace(/[\r\n]/g, " ");
+    const at = out.findIndex(l => !l.startsWith("#") && l.split("=")[0].trim() === key);
+    if (at < 0) out.push(line); else out[at] = line;
   }
   toast((await api("/api/file", {name: "server.properties", text: out.join("\n") + "\n"})).message);
   settings();
 };
 
-async function files() { $("text").value = (await api("/api/file?name=" + $("file").value)).text; }
+// ---- file explorer: the server folder. Names are only ever textContent. ----
+let folder = "", opened = null, original = "";
+const join = (dir, name) => dir ? dir + "/" + name : name;
+const size = n => n < 1024 ? n + " o" : n < 1048576 ? Math.round(n / 1024) + " Ko" : (n / 1048576).toFixed(1) + " Mo";
+
+async function attempt(action) {
+  try { await action(); }
+  catch (e) { if (e.message !== "connexion") toast(e.message, true); }
+}
+
+function asked(label, value) {
+  return new Promise(done => {
+    $("namelabel").textContent = label;
+    $("namevalue").value = value;
+    $("name").returnValue = "no";
+    $("name").onclose = () => done($("name").returnValue === "yes" ? $("namevalue").value.trim() : "");
+    $("name").showModal();
+    $("namevalue").select();
+  });
+}
+
+async function browse(path) {
+  let list;
+  try { list = await api("/api/files?path=" + encodeURIComponent(path)); }
+  catch (e) { if (path) return browse(""); throw e; }
+  folder = list.path;
+  const crumbs = [["serveur", ""]];
+  folder.split("/").filter(Boolean).forEach(part => crumbs.push([part, join(crumbs[crumbs.length - 1][1], part)]));
+  $("crumbs").replaceChildren(...crumbs.flatMap(([name, to], i) => {
+    const b = el("button", {type: "button", textContent: name});
+    b.onclick = () => attempt(() => browse(to));
+    return i ? [el("span", {textContent: "/"}), b] : [b];
+  }));
+  if (!list.entries.length) { $("files").replaceChildren(el("div", {className: "empty", textContent: "Dossier vide"})); return; }
+  $("files").replaceChildren(...list.entries.map(row_of));
+}
+
+function row_of(entry) {
+  const path = join(folder, entry.name);
+  const icon = el("div", {className: "ic"});
+  icon.innerHTML = iconMarkup(entry.dir ? "folder" : "file");
+  const open = el("button", {type: "button", className: "open", textContent: entry.name});
+  open.onclick = () => attempt(() => entry.dir ? browse(path) : edit(path));
+  const info = el("small", {textContent: (entry.dir ? "" : size(entry.size) + " · ") + new Date(entry.time * 1000).toLocaleString("fr-FR", {dateStyle: "short", timeStyle: "short"})});
+  const row = el("div", {className: "file" + (entry.dir ? " dir" : "")}, icon, open, info);
+  if (!entry.dir) row.append(el("a", {className: "btn small", textContent: "Télécharger", href: "/api/fetch?path=" + encodeURIComponent(path)}));
+  if (entry.locked) { open.disabled = true; return row; }
+  const rename = el("button", {type: "button", className: "btn small", textContent: "Renommer"});
+  rename.onclick = () => attempt(async () => {
+    const name = await asked("Nouveau nom de " + entry.name, entry.name);
+    if (!name || name === entry.name) return;
+    toast((await api("/api/rename", {path, to: join(folder, name)})).message);
+    browse(folder);
+  });
+  const remove = el("button", {type: "button", className: "btn small danger", textContent: "Supprimer"});
+  remove.onclick = () => attempt(async () => {
+    if (!await confirmed("Supprimer " + (entry.dir ? "le dossier " + entry.name + " et tout son contenu" : entry.name) + " ? C'est définitif.")) return;
+    toast((await api("/api/delete", {path})).message);
+    browse(folder);
+  });
+  row.append(rename, remove);
+  return row;
+}
+
+async function edit(path) {
+  const found = await api("/api/read?path=" + encodeURIComponent(path));
+  opened = path;
+  $("text").value = found.text;
+  original = $("text").value;
+  $("editing").textContent = path + (path === "rattlestone-state.txt" ? " — le serveur réécrit ce fichier tant qu'il tourne" : "");
+  $("browser").hidden = true;
+  $("editor").hidden = false;
+}
+
+function closeEditor() {
+  opened = null;
+  $("editor").hidden = true;
+  $("browser").hidden = false;
+}
+
+$("closefile").onclick = () => attempt(async () => {
+  if ($("text").value !== original && !await confirmed("Fermer sans enregistrer les changements ?")) return;
+  closeEditor();
+});
+$("savefile").onclick = () => attempt(async () => {
+  toast((await api("/api/write", {path: opened, text: $("text").value})).message);
+  original = $("text").value;
+});
+$("newfolder").onclick = () => attempt(async () => {
+  const name = await asked("Nom du nouveau dossier", "");
+  if (!name) return;
+  toast((await api("/api/mkdir", {path: join(folder, name)})).message);
+  browse(folder);
+});
+$("newfile").onclick = () => attempt(async () => {
+  const name = await asked("Nom du nouveau fichier", "");
+  if (!name) return;
+  const path = join(folder, name);
+  if ((await api("/api/files?path=" + encodeURIComponent(folder))).entries.some(e => e.name === name)) return toast("Ce nom existe déjà", true);
+  await api("/api/write", {path, text: ""});
+  await browse(folder);
+  edit(path);
+});
+$("upload").onclick = () => $("picked").click();
+$("picked").onchange = () => attempt(async () => {
+  const there = new Set((await api("/api/files?path=" + encodeURIComponent(folder))).entries.map(e => e.name));
+  for (const file of $("picked").files) {
+    if (there.has(file.name) && !await confirmed("Remplacer " + file.name + " ?")) continue;
+    const reply = await fetch("/api/upload?path=" + encodeURIComponent(folder) + "&name=" + encodeURIComponent(file.name),
+      {method: "POST", headers: {"X-Panel": "1"}, body: file});
+    const data = await reply.json();
+    toast(data.message || data.error, !reply.ok);
+  }
+  $("picked").value = "";
+  browse(folder);
+});
 
 async function backups() {
   const list = await api("/api/backups");
@@ -488,7 +674,7 @@ async function backups() {
   }));
 }
 
-all("[data-view]").forEach(b => b.onclick = () => view(b.dataset.view));
+all("[data-view]").forEach(b => b.onclick = () => { closeEditor(); view(b.dataset.view); });
 all("[data-go]").forEach(b => b.onclick = () => view(b.dataset.go));
 all("[data-act]").forEach(button => button.onclick = async () => {
   if (button.dataset.ask && !await confirmed(button.dataset.ask)) return;
@@ -526,8 +712,6 @@ $("copy").onclick = () => {
   box.remove();
   toast(done ? "Adresse copiée" : "Copie impossible", !done);
 };
-$("file").onchange = files;
-$("savefile").onclick = async () => { toast((await api("/api/file", {name: $("file").value, text: $("text").value})).message); settings(); };
 $("logout").onclick = $("leavemobile").onclick = async () => { await api("/api/logout", {}); show(false); };
 $("loginform").onsubmit = async e => {
   e.preventDefault();
