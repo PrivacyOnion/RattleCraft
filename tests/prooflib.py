@@ -110,6 +110,7 @@ class Player(base.MCClient):
         self.sound_log = []        # (time, name, x, y, z, volume, pitch)
         self.block_log = []        # (time, pos, state)
         self.statuses = []         # (eid, status)
+        self.anims = []            # (eid, animation) : 1 = hurt
         self.velocities = []       # (eid, vx, vy, vz)
         self.attached = {}
         self.titles = []
@@ -197,6 +198,8 @@ class Player(base.MCClient):
             if e in E:
                 for k, v in zip("xyz", d): E[e][k] = v / 32
                 E[e]["tps"] = E[e].get("tps", 0) + 1         # teleports received
+        elif pid == 0x0B:
+            eid, i = dec_varint(b, 0); self.anims.append((eid, b[i]))
         elif pid == 0x1A: self.statuses.append(struct.unpack_from(">ib", b, 0))
         elif pid == 0x1B:
             a, v, leash = struct.unpack_from(">iib", b, 0); self.attached[(a, leash)] = v

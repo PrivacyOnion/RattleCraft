@@ -398,7 +398,7 @@ pub fn projectile_tick(world: &World) {
                     let hk = if kind == 60 { HURT_ARROW } else if kind == 64 { HURT_FIRE } else { HURT_ARROW };
                     p.hit_from = Some((p.x - vx, p.z - vz));
                     let landed = player_hurt(p, dmg, hk, false, tick);
-                    if landed || (dmg == 0.0 && mortal(p.gamemode)) {
+                    if (landed || (dmg == 0.0 && mortal(p.gamemode))) && !matches!(kind, 73 | 75) {
                         let h = (vx * vx + vz * vz).sqrt().max(0.001);
                         let f = 0.4 + 0.6 * shot.punch as f64;
                         push = Some((Arc::clone(&p.tx), velocity_payload(target, vx / h * f, 0.36, vz / h * f)));
@@ -446,9 +446,8 @@ pub fn projectile_tick(world: &World) {
                 }
                 let h = (vx * vx + vz * vz).sqrt().max(0.001);
                 let f = 0.4 + 0.6 * shot.punch as f64;
-                for m in g.mobs.iter_mut() {
-                    if m.eid == target && !blocked && kind != 65 { m.x += vx / h * f; m.z += vz / h * f; }
-                }
+                // Une potion ou une fiole jetee ne pousse personne.
+                if !blocked && !matches!(kind, 65 | 73 | 75) { crate::mob_shove(&mut g, target, vx / h * f, vz / h * f); }
             }
             if owner_is_player && (kind == 60 || kind == items::TRIDENT) {
                 advancements::did(world, owner, if kind == 60 { "arrow" } else { "trident" });
@@ -1349,14 +1348,8 @@ pub fn leash_tick(world: &World) {
                 snapped.push((*mob, x, y, z, dim));
             } else if dist > 4.0 {
                 let flat = (dx * dx + dz * dz).sqrt().max(0.001);
-                let (nx, nz) = (x + dx / flat * 0.3, z + dz / flat * 0.3);
-                for m in g.mobs.iter_mut() { if m.eid == *mob { m.x = nx; m.z = nz; } }
-                let store = ent_store_mut(&mut g, dim);
-                let i = store.index_of(*mob);
-                if i >= 0 {
-                    ent_set_f32(&mut store.x, i as usize, nx as f32);
-                    ent_set_f32(&mut store.z, i as usize, nz as f32);
-                }
+                crate::mob_shove(&mut g, *mob, dx / flat * 0.3, dz / flat * 0.3);
+                let (nx, nz) = g.mobs.iter().filter(|m| m.eid == *mob).map(|m| (m.x, m.z)).next().unwrap_or((x, z));
                 moved.push((*mob, nx, y, nz, dim));
             }
         }

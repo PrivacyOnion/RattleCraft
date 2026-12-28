@@ -196,6 +196,8 @@ def elder():
         a.give(36, 276, 1, 0, [(16, 20)]); a.hold(0)
         c = a.ents[eid]; a.tp(round(c["x"] + 1.5, 2), round(c["y"], 2), round(c["z"], 2), 0.2)
         for hits in range(1, 12):
+            c = a.ents[eid]                # it swims away: follow it, within reach
+            a.tp(round(c["x"] + 1.5, 2), round(c["y"], 2), round(c["z"], 2), 0.1)
             a.attack(eid); time.sleep(0.6)
             if "gone" in a.ents[eid]: break
         check("gone" in a.ents[eid] and hits >= 3, f"an elder guardian takes {hits} strong hits")

@@ -4409,6 +4409,29 @@ fn mob_blocked(edits: &ChunkEdits, dim: i32, x: f64, y: f64, z: f64) -> bool {
     solid(by + 1) && !door(by)
 }
 
+// Pousse un mob (recul, laisse) jusqu'au premier mur. Entre dans un mur, il
+// serait ensuite libre de le traverser.
+fn mob_shove(g: &mut Shared, eid: i32, dx: f64, dz: f64) {
+    let at = g.mobs.iter().find(|m| m.eid == eid).map(|m| (m.x, m.y, m.z, m.dim));
+    let Some((x, y, z, dim)) = at else { return };
+    let steps = ((dx * dx + dz * dz).sqrt() / 0.1).ceil().max(1.0) as i32;
+    let (mut nx, mut nz) = (x, z);
+    for k in 1..=steps {
+        let t = k as f64 / steps as f64;
+        let (tx, tz) = (x + dx * t, z + dz * t);
+        if mob_blocked(edits_ref(g, dim), dim, tx, y, tz) { break; }
+        nx = tx;
+        nz = tz;
+    }
+    for m in g.mobs.iter_mut() { if m.eid == eid { m.x = nx; m.z = nz; } }
+    let store = ent_store_mut(g, dim);
+    let i = store.index_of(eid);
+    if i >= 0 {
+        ent_set_f32(&mut store.x, i as usize, nx as f32);
+        ent_set_f32(&mut store.z, i as usize, nz as f32);
+    }
+}
+
 // Teleporte un enderman sur un sol a moins de 32 blocs, dans les deux
 // tables d'entites (le moteur n'est pas toujours autoritaire).
 fn enderman_blink(g: &mut Shared, dim: i32, eid: i32) -> Option<(f64, f64, f64)> {
@@ -9714,7 +9737,8 @@ fn rc24_despawn_hostiles(world: &World) {
             if m.kind == 63 || m.kind == 64 || !rc24_is_spawn_monster(m.kind) {
                 continue;
             }
-            if persistent_eids.contains(&m.eid) {
+            // Un zombie villageois qu'on soigne ne disparait jamais.
+            if persistent_eids.contains(&m.eid) || g.zombie_cures.contains_key(&m.eid) {
                 continue;
             }
             if difficulty <= 0 {
@@ -10759,7 +10783,9 @@ fn world_tick(world: World, queue: LogQueue) {
                     let dist = (dx * dx + dz * dz).sqrt();
                     if dist > 0.2 {
                         let (nx, nz) = (mob.x + dx / dist * speed, mob.z + dz / dist * speed);
-                        if mob.kind != 100 || !mob_blocked(edits_ow, mob.dim, nx, mob.y, nz) {
+                        // Ce code deplace les mobs les premieres secondes : les murs comptent aussi.
+                        if !mob_blocked(edits_ow, mob.dim, nx, mob.y, nz)
+                            || mob_blocked(edits_ow, mob.dim, mob.x, mob.y, mob.z) {
                             mob.x = nx;
                             mob.z = nz;
                         }
@@ -29029,12 +29055,7 @@ fn handle_client(stream: TcpStream, queue: LogQueue, world: World) {
                             }
                             if action_type == 1 && knock > 0 {
                                 let (kvx, kvz) = v19_look_xz(pyaw);
-                                for m in g.mobs.iter_mut() {
-                                    if m.eid == target_eid {
-                                        m.x += kvx * 0.5 * knock as f64;
-                                        m.z += kvz * 0.5 * knock as f64;
-                                    }
-                                }
+                                mob_shove(&mut g, target_eid, kvx * 0.5 * knock as f64, kvz * 0.5 * knock as f64);
                             }
                             let boss_invul = g.bosses.iter().any(|b| b.eid == target_eid && b.invul > 0);
                             let mut ent_events: Vec<(i32, i32, i32, i32, i32)> = Vec::new();

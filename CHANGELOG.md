@@ -28,6 +28,9 @@ called AURA-Rattle, are in [docs/history](docs/history/CHANGELOG-aura-v2-v26.md)
 - `/tell` honours `/ignore`, and selectors in it need an operator. In offline mode, a name is the same
   player whatever its case.
 - Blazes and ghasts sank into the ground and then fell through it.
+- Mobs could end up inside walls and then walk through them: a hit, an arrow, a leash or even a splash potion
+  pushed them in, and no wall stopped them in the first five seconds after a server start. A zombie villager
+  being cured no longer despawns.
 - A mob that was hit did not flash red.
 - Zombies and skeletons at the bottom of a hole open to the sky did not burn in daylight.
 - **A creeper exploded at (0, 64, 0) instead of where it stood,** digging a crater at spawn and leaving its

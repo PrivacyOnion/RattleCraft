@@ -137,6 +137,26 @@ def siege():
         return f"night {nights}: {len(horde)} zombies besiege 21 villagers behind ten doors"
 
 
+@proof("Le recul d'un coup ne fait pas traverser les murs")
+def shoved():
+    with arena() as w:
+        a = w.a; a.cmd("/gamerule doMobSpawning false", 0.2); a.cmd("/kill @e[type=!Player]", 0.5)
+        pen(a, 7, 6, 13, 11, h=3); a.tp(11.5, Y, 8.5)
+        golem = a.summon("IronGolem 8.4 %d 8.5" % Y, 99); eid = golem["eid"]; time.sleep(0.5)
+        a.give(36, 276, 1, 0, [(19, 2)]); a.hold(0)          # a sword with Knockback II
+        lowest, highest = 99.0, 0.0
+        for _ in range(12):
+            x, _, z = where(a, golem); a.tp(round(x + 2.0, 2), Y, round(z, 2), 0.1)
+            a.look(0, 0); a.attack(eid); time.sleep(0.6)      # facing south: blows push to +z
+            x, _, z = where(a, golem); lowest, highest = min(lowest, x), max(highest, z)
+            print("DBG", (x, z), where(a, golem), a.pos, flush=True)
+        hits = sum(1 for t in a.anims if t == (eid, 1))
+        check(hits >= 8, f"only {hits} blows landed")
+        check(highest < 11.0, f"knocked into the wall: z={highest:.2f}, the wall starts at 11.0")
+        check(lowest >= 8.0, f"walked into the wall: x={lowest:.2f}, the wall ends at 8.0")
+        return f"{hits} blows towards a wall, it stays inside: x>={lowest:.2f}, z<={highest:.2f}"
+
+
 @proof("Villageois zombie et guérison")
 def cure():
     with arena(difficulty=3) as w:
