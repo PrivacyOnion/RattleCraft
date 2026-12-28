@@ -512,6 +512,9 @@ def terrain():
         check(m.wait(lambda: found(m, "ancient_debris")[0] > 0, 12),
               f"no ancient debris: {found(m, 'ancient_debris', 'crimson_nylium', 'warped_nylium', 'blackstone')}")
         debris, crimson, warped, black = found(m, "ancient_debris", "crimson_nylium", "warped_nylium", "blackstone")
+        # back up before leaving: the client used after the restart reads the overworld
+        m.command("overworld")
+        time.sleep(1.0)
         m.close()
         # a world saved before this keeps its old terrain
         a.cmd("/overworld", 1.0)

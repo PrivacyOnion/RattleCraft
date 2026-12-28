@@ -37,6 +37,8 @@ import tempfile
 import threading
 import time
 import zlib
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _savefile import read_save
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SRC = os.path.join(REPO_ROOT, "src", "main.rt")
@@ -490,8 +492,7 @@ def run_live_legacy_and_light(bin_path):
             saved_ok = False
             deadline = time.monotonic() + 5.0
             while time.monotonic() < deadline:
-                with open(state_path, encoding="utf-8") as f:
-                    txt = f.read()
+                txt = read_save(tmpdir)
                 if "E 0 2 101 2 16\n" in txt and "E 0 -17 100 -16 2768\n" in txt:
                     saved_ok = True
                     break

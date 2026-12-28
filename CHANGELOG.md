@@ -3,7 +3,7 @@
 Versions follow the [roadmap](ROADMAP.md). Notes up to v26, when the project was
 called AURA-Rattle, are in [docs/history](docs/history/CHANGELOG-aura-v2-v26.md).
 
-## Unreleased (v27)
+## 0.1.0 (v27), the first download
 
 ### Fixed
 
