@@ -469,6 +469,12 @@ SUITES: Tuple[SuiteSpec, ...] = (
         kind="self_managed",
         notes="raids from a bad omen (excluded by --fast)",
     ),
+    SuiteSpec(
+        name="test_proof_advancements.py",
+        file="test_proof_advancements.py",
+        kind="self_managed",
+        notes="advancements and achievements (excluded by --fast)",
+    ),
 )
 
 

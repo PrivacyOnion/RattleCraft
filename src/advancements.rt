@@ -1,0 +1,256 @@
+//! Les progres (1.21.1) et les succes (1.8.9), accordes par ce que fait le
+//! joueur : ce qu'il a sur lui, ou il est, et les gestes signales par `did`.
+//!
+//! Ce qui est obtenu vit dans `Shared::achievements` ("nom:adv/..." pour un
+//! progres, "nom:..." pour un succes) et se sauvegarde avec le monde.
+
+use super::*;
+
+#[derive(Clone, Copy)]
+pub enum Goal {
+    /// Un de ces objets sur soi.
+    Has(&'static [i16]),
+    /// Une piece d'armure parmi celles-ci.
+    Wears(&'static [i16]),
+    /// Les quatre pieces.
+    Suit(&'static [i16]),
+    Dim(i32),
+    Did(&'static str),
+}
+
+pub struct Advancement {
+    /// "story/mine_stone" : l'identifiant vanilla, la cle de ses textes.
+    pub path: &'static str,
+    pub parent: &'static str,
+    /// Objet 1.21.1 de l'icone.
+    pub icon: u32,
+    /// 0 tache, 1 defi, 2 objectif.
+    pub frame: u8,
+    goal: Goal,
+}
+
+const fn a(path: &'static str, parent: &'static str, icon: u32, frame: u8, goal: Goal) -> Advancement {
+    Advancement { path, parent, icon, frame, goal }
+}
+
+use Goal::*;
+
+pub static ALL: [Advancement; 49] = [
+    a("story/root", "", 300, 0, Has(&[58])),
+    a("story/mine_stone", "story/root", 820, 0, Has(&[4, 1])),
+    a("story/upgrade_tools", "story/mine_stone", 825, 0, Has(&[274])),
+    a("story/smelt_iron", "story/upgrade_tools", 811, 0, Has(&[265])),
+    a("story/obtain_armor", "story/smelt_iron", 865, 0, Wears(&[306, 307, 308, 309])),
+    a("story/lava_bucket", "story/smelt_iron", 910, 0, Has(&[327])),
+    a("story/iron_tools", "story/smelt_iron", 835, 0, Has(&[257])),
+    a("story/deflect_arrow", "story/obtain_armor", 1162, 0, Did("block")),
+    a("story/form_obsidian", "story/lava_bucket", 290, 0, Has(&[49])),
+    a("story/mine_diamond", "story/iron_tools", 805, 0, Has(&[264])),
+    a("story/enter_the_nether", "story/form_obsidian", 798, 0, Dim(-1)),
+    a("story/shiny_gear", "story/mine_diamond", 869, 0, Wears(&[310, 311, 312, 313])),
+    a("story/enchant_item", "story/mine_diamond", 1114, 0, Did("enchant")),
+    a("story/enter_the_end", "story/enter_the_nether", 377, 0, Dim(1)),
+    a("nether/root", "", 519, 0, Dim(-1)),
+    a("nether/obtain_blaze_rod", "nether/root", 994, 0, Has(&[369])),
+    a("nether/brew_potion", "nether/obtain_blaze_rod", 998, 0, Did("brew")),
+    a("nether/get_wither_skull", "nether/root", 1104, 0, Has(&[661])),
+    a("nether/summon_wither", "nether/get_wither_skull", 1110, 0, Did("wither")),
+    a("nether/create_beacon", "nether/summon_wither", 396, 0, Has(&[138])),
+    a("nether/obtain_ancient_debris", "nether/root", 80, 0, Has(&[382])),
+    a("nether/netherite_armor", "nether/obtain_ancient_debris", 877, 1, Suit(&[1529, 1530, 1531, 1532])),
+    a("nether/obtain_crying_obsidian", "nether/root", 1227, 0, Has(&[383])),
+    a("nether/charge_respawn_anchor", "nether/obtain_crying_obsidian", 1240, 0, Did("anchor")),
+    a("end/root", "", 377, 0, Dim(1)),
+    a("end/kill_dragon", "end/root", 1108, 0, Did("dragon")),
+    a("end/dragon_egg", "end/kill_dragon", 379, 2, Has(&[122])),
+    a("end/elytra", "end/kill_dragon", 773, 2, Has(&[443])),
+    a("end/dragon_breath", "end/kill_dragon", 1157, 2, Has(&[437])),
+    a("adventure/root", "", 1101, 0, Did("kill")),
+    a("adventure/kill_a_mob", "adventure/root", 833, 0, Did("kill_hostile")),
+    a("adventure/trade", "adventure/root", 806, 0, Did("trade")),
+    a("adventure/sleep_in_bed", "adventure/root", 978, 0, Did("sleep")),
+    a("adventure/shoot_arrow", "adventure/kill_a_mob", 801, 0, Did("arrow")),
+    a("adventure/totem_of_undying", "adventure/kill_a_mob", 1163, 2, Did("totem")),
+    a("adventure/summon_iron_golem", "adventure/trade", 323, 2, Did("golem")),
+    a("adventure/ol_betsy", "adventure/root", 1192, 0, Did("crossbow")),
+    a("adventure/throw_trident", "adventure/kill_a_mob", 1188, 0, Did("trident")),
+    a("adventure/hero_of_the_village", "adventure/root", 806, 1, Did("hero")),
+    a("husbandry/root", "", 445, 0, Did("eat")),
+    a("husbandry/plant_seed", "husbandry/root", 854, 0, Did("plant")),
+    a("husbandry/breed_an_animal", "husbandry/root", 854, 0, Did("breed")),
+    a("husbandry/tame_an_animal", "husbandry/root", 1128, 0, Did("tame")),
+    a("husbandry/fishy_business", "husbandry/root", 931, 0, Did("fish")),
+    a("husbandry/tactical_fishing", "husbandry/fishy_business", 915, 0, Did("scoop")),
+    a("husbandry/safely_harvest_honey", "husbandry/root", 1224, 0, Has(&[1661])),
+    a("husbandry/wax_on", "husbandry/safely_harvest_honey", 1221, 0, Did("wax_on")),
+    a("husbandry/wax_off", "husbandry/wax_on", 826, 0, Did("wax_off")),
+    a("husbandry/obtain_netherite_hoe", "husbandry/plant_seed", 847, 1, Has(&[1528])),
+];
+
+/// La cle des textes : l'identifiant, sauf une exception de vanilla.
+pub fn text_key(path: &str) -> String {
+    if path == "husbandry/obtain_netherite_hoe" { return "husbandry.netherite_hoe".to_string(); }
+    path.replace('/', ".")
+}
+
+/// Les succes 1.8.9 ; leur parent est verifie par `achievement_parent`.
+static SUCCES: [(&str, Goal); 21] = [
+    ("openInventory", Dim(0)), ("mineWood", Has(&[17, 162])), ("buildWorkBench", Has(&[58])),
+    ("buildPickaxe", Has(&[270])), ("buildFurnace", Has(&[61])), ("acquireIron", Has(&[265])),
+    ("buildHoe", Has(&[290])), ("makeBread", Has(&[297])), ("bakeCake", Has(&[354])),
+    ("buildBetterPickaxe", Has(&[274, 257, 278])), ("cookFish", Has(&[350])), ("buildSword", Has(&[268])),
+    ("diamonds", Has(&[264])), ("portal", Dim(-1)), ("blazeRod", Has(&[369])), ("theEnd", Dim(1)),
+    ("bookcase", Has(&[47])), ("killEnemy", Did("kill_hostile")), ("killCow", Has(&[334])),
+    ("enchantments", Has(&[116])), ("potion", Did("brew")),
+];
+
+/// Ce que le joueur a sur lui et ou il est.
+#[derive(Drop)]
+struct Seen {
+    eid: i32,
+    name: String,
+    dim: i32,
+    held: Vec<(i16, i16)>,
+    worn: Vec<i16>,
+}
+
+fn meets(goal: Goal, p: &Seen, done: &str) -> bool {
+    match goal {
+        Has(items) => p.held.iter().any(|h| items.contains(&h.0)),
+        Wears(items) => p.worn.iter().any(|w| items.contains(w)),
+        Suit(items) => items.iter().all(|i| p.worn.contains(i)),
+        Dim(d) => p.dim == d,
+        Did(what) => what == done,
+    }
+}
+
+fn check(world: &World, only: Option<i32>, done: &str) {
+    let seen: Vec<Seen> = {
+        let g = world.lock();
+        g.players.iter()
+            .filter(|p| p.gamemode != 3 && only.map(|e| e == p.eid).unwrap_or(true))
+            .map(|p| Seen {
+                eid: p.eid,
+                name: p.name.clone(),
+                dim: p.dim,
+                held: p.inventory.iter().chain(std::iter::once(&p.off))
+                    .filter(|s| s.0 > 0 && s.1 > 0).map(|s| (s.0, s.2)).collect(),
+                worn: p.armor.iter().filter(|s| s.0 > 0).map(|s| s.0).collect(),
+            }).collect()
+    };
+    for p in seen.iter() {
+        let mut new_adv: Vec<&'static Advancement> = Vec::new();
+        let mut new_ach: Vec<&'static str> = Vec::new();
+        {
+            let mut g = world.lock();
+            for adv in ALL.iter() {
+                if !meets(adv.goal, p, done) { continue; }
+                let key = format!("{}:adv/{}", p.name, adv.path);
+                if !g.achievements.iter().any(|k| *k == key) {
+                    g.achievements.push(key);
+                    new_adv.push(adv);
+                }
+            }
+            for (id, goal) in SUCCES.iter() {
+                if !meets(*goal, p, done) { continue; }
+                let key = format!("{}:{}", p.name, id);
+                if g.achievements.iter().any(|k| *k == key) { continue; }
+                let parent = achievement_parent(id).unwrap_or_default();
+                let up = format!("{}:{}", p.name, parent);
+                if parent.is_empty() || g.achievements.iter().any(|k| *k == up) {
+                    g.achievements.push(key);
+                    new_ach.push(*id);
+                }
+            }
+            if !new_adv.is_empty() || !new_ach.is_empty() {
+                g.dirty = true;
+                g.dirty_seq = g.dirty_seq.wrapping_add(1);
+            }
+        }
+        if !new_adv.is_empty() { announce(world, p.eid, &p.name, &new_adv); }
+        for id in new_ach { celebrate(world, p.eid, &p.name, id); }
+    }
+}
+
+fn link(world: &World, eid: i32) -> Option<(Arc<net::Link>, bool)> {
+    let g = world.lock();
+    g.players.iter().find(|p| p.eid == eid).map(|p| (Arc::clone(&p.tx), p.modern))
+}
+
+/// Les progres d'un joueur 1.21 : tout l'arbre a l'entree, les nouveaux ensuite.
+pub fn send(tx: &Arc<net::Link>, reset: bool, done: &[&str]) {
+    let mut body = Vec::new();
+    write_string(&mut body, "RC|Adv");
+    body.push(reset as u8);
+    body.push(done.len() as u8);
+    for path in done { write_string(&mut body, path); }
+    let _ = send_packet(tx, true, 0x3F, &body);
+}
+
+/// A l'entree d'un joueur.
+pub fn join(world: &World, tx: &Arc<net::Link>, name: &str) {
+    let prefix = format!("{}:adv/", name);
+    let done: Vec<&str> = {
+        let g = world.lock();
+        ALL.iter().filter(|a| {
+            g.achievements.iter().any(|k| k.strip_prefix(&prefix) == Some(a.path))
+        }).map(|a| a.path).collect()
+    };
+    send(tx, true, &done);
+}
+
+fn announce(world: &World, eid: i32, name: &str, new: &[&'static Advancement]) {
+    let (tx, modern) = match link(world, eid) { Some(v) => v, None => return };
+    if !modern { return; }
+    let paths: Vec<&str> = new.iter().map(|a| a.path).collect();
+    send(&tx, false, &paths);
+    let watchers: Vec<Arc<net::Link>> = {
+        let g = world.lock();
+        g.players.iter().filter(|p| p.modern).map(|p| Arc::clone(&p.tx)).collect()
+    };
+    for adv in new.iter().filter(|a| !a.parent.is_empty()) {
+        let kind = match adv.frame { 1 => "challenge", 2 => "goal", _ => "task" };
+        let key = text_key(adv.path);
+        let json = format!("{{\"translate\":\"chat.type.advancement.{}\",\"with\":[{{\"text\":\"{}\"}},{{\"translate\":\"advancements.{}.title\",\"color\":\"{}\"}}]}}",
+            kind, json_escape(name), key, if adv.frame == 1 { "dark_purple" } else { "green" });
+        let mut body = Vec::new();
+        write_string(&mut body, &json);
+        body.push(0);
+        for tx in watchers.iter() { let _ = send_packet(tx, true, 0x02, &body); }
+    }
+}
+
+fn celebrate(world: &World, eid: i32, name: &str, id: &str) {
+    let (tx, modern) = match link(world, eid) { Some(v) => v, None => return };
+    if modern { return; }
+    // La statistique qui fait apparaitre le succes chez le client.
+    let mut body = vec![1];
+    write_string(&mut body, &format!("achievement.{}", id));
+    body.push(1);
+    let _ = send_packet(&tx, true, 0x37, &body);
+    let mut chat = Vec::new();
+    write_string(&mut chat, &achievement_broadcast_json(name, id, false));
+    chat.push(0);
+    broadcast(world, -1, 0x02, &chat);
+}
+
+/// Le joueur vient de faire `what`.
+pub fn did(world: &World, eid: i32, what: &str) {
+    check(world, Some(eid), what);
+}
+
+/// Pour tous les joueurs a moins de `range` blocs (pose d'un golem, boss).
+pub fn near(world: &World, dim: i32, at: (f64, f64, f64), range: f64, what: &str) {
+    let close: Vec<i32> = {
+        let g = world.lock();
+        g.players.iter()
+            .filter(|p| p.dim == dim && (p.x - at.0).powi(2) + (p.z - at.2).powi(2) <= range * range)
+            .map(|p| p.eid).collect()
+    };
+    for eid in close { did(world, eid, what); }
+}
+
+/// Chaque seconde : ce que les joueurs ont sur eux et ou ils sont.
+pub fn tick(world: &World) {
+    check(world, None, "");
+}

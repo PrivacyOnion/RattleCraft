@@ -163,6 +163,7 @@ pub fn tick(world: &World) {
         if lost || won || difficulty == 0 {
             for eid in near.iter() {
                 bar(world, *eid, r.id, 1, 0.0, "");
+                if won { advancements::did(world, *eid, "hero"); }
                 if won { say(world, *eid, "Victoire ! Le village vous celebre."); }
                 else { say(world, *eid, "Defaite : le village est tombe au raid."); }
             }

@@ -450,6 +450,15 @@ pub fn projectile_tick(world: &World) {
                     if m.eid == target && !blocked && kind != 65 { m.x += vx / h * f; m.z += vz / h * f; }
                 }
             }
+            if owner_is_player && (kind == 60 || kind == items::TRIDENT) {
+                advancements::did(world, owner, if kind == 60 { "arrow" } else { "trident" });
+                let (dead, foe) = {
+                    let g = world.lock();
+                    g.mobs.iter().find(|m| m.eid == target).map(|m| (m.hp <= 0, is_hostile(m.kind))).unwrap_or((false, false))
+                };
+                if dead { advancements::did(world, owner, "kill"); }
+                if dead && foe { advancements::did(world, owner, "kill_hostile"); }
+            }
             if kind == 60 {
                 broadcast_dim(world, dim, -1, 0x29, &sound_payload("random.bowhit", at.0, at.1, at.2, 1.0, 70));
             }

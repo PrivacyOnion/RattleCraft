@@ -44,10 +44,13 @@ called AURA-Rattle, are in [docs/history](docs/history/CHANGELOG-aura-v2-v26.md)
 - **Raids**: drink an ominous bottle (pillagers drop it) near villagers. Waves of pillagers,
   vindicators, ravagers, witches and evokers (3, 5 or 7 by difficulty), a boss bar on 1.21.1, gifts on
   victory. A raid in progress is not saved.
+- **Advancements** (49 of the vanilla ones, five tabs) on 1.21.1 and **achievements** on 1.8.9, granted
+  by what you carry and what you do, and saved with the world.
 
 ### Fixed
 
 - A blow stronger than a mob's remaining health now kills it even when it drops nothing.
+- The statistics screen no longer lists other players' achievements as your own.
 - Strays, bogged and pillagers keep their distance and shoot instead of walking into the player.
 - **Blocks of 1.9 to 1.12**: purpur, end stone bricks, end rods, chorus, beetroots, dirt paths, magma, bone and
   nether wart blocks, red nether bricks, observers, shulker boxes, glazed terracotta, concrete and concrete

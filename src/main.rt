@@ -26,6 +26,7 @@ mod stations;
 mod mobs;
 mod items;
 mod raids;
+mod advancements;
 mod combat;
 mod modern;
 mod net;
@@ -6213,6 +6214,7 @@ fn save_state(world: &World) -> bool {
         s.push_str(&format!("WSPAWN {} {} {}\n", g.world_spawn.0, g.world_spawn.1, g.world_spawn.2));
         if g.dragon_defeated { s.push_str("DRAGON 1\n"); }
         for n in g.seen_credits.iter() { s.push_str(&format!("CREDITS {}\n", n)); }
+        for a in g.achievements.iter() { s.push_str(&format!("ACH {}\n", a)); }
         for (cx, cz) in g.settled.iter() { s.push_str(&format!("SETTLED {} {}\n", cx, cz)); }
         s.push_str(&format!("T {} {}\n", g.time, g.weather));
         for (dim, map) in [(0, &g.edits), (-1, &g.edits_nether), (1, &g.edits_end)].iter() {
@@ -6492,6 +6494,8 @@ fn load_state(world: &World) {
             g.dragon_defeated = true;
         } else if kind == "SETTLED" && parts.len() >= 3 {
             g.settled.insert((num(1) as i32, num(2) as i32));
+        } else if kind == "ACH" {
+            if let Some(key) = parts.get(1) { g.achievements.push(key.to_string()); }
         } else if kind == "CREDITS" {
             if let Some(nm) = parts.get(1) { g.seen_credits.push(nm.to_string()); }
         } else if kind == "GEN" && parts.get(1) == Some(&"121") {
@@ -7152,6 +7156,7 @@ fn try_spawn_wither(world: &World, dim: i32, x: i32, y: i32, z: i32) -> bool {
                 set_block_dim(world, dim, cx, y - 2, cz, 0);
                 let eid = spawn_mob(world, 64, cx as f64 + 0.5, (y - 2) as f64, cz as f64 + 0.5, dim);
                 boss_register(world, eid, 64, dim, true);
+                advancements::near(world, dim, (cx as f64, y as f64, cz as f64), 48.0, "wither");
                 {
                     let mut g = world.lock();
                     let mut wst = bridge::entities::wither_live_new();
@@ -9795,7 +9800,7 @@ fn passive_spawn_tick(world: &World) {
 
 // Une citrouille posee sur deux blocs de neige, ou sur un T de fer, donne
 // un golem (vanilla).
-fn build_golem(world: &World, dim: i32, x: i32, y: i32, z: i32) {
+fn build_golem(world: &World, dim: i32, x: i32, y: i32, z: i32) -> bool {
     let id = |dx: i32, dy: i32, dz: i32| -> u16 { block_at_dim(world, dim, x + dx, y + dy, z + dz) >> 4 };
     let mut used: Vec<(i32, i32, i32)> = vec![(0, 0, 0), (0, -1, 0), (0, -2, 0)];
     let kind = if id(0, -1, 0) == 80 && id(0, -2, 0) == 80 {
@@ -9803,15 +9808,16 @@ fn build_golem(world: &World, dim: i32, x: i32, y: i32, z: i32) {
     } else if id(0, -1, 0) == 42 && id(0, -2, 0) == 42 {
         let (ax, az) = if id(1, -1, 0) == 42 && id(-1, -1, 0) == 42 { (1, 0) }
             else if id(0, -1, 1) == 42 && id(0, -1, -1) == 42 { (0, 1) }
-            else { return };
+            else { return false };
         used.push((ax, -1, az));
         used.push((-ax, -1, -az));
         99
     } else {
-        return;
+        return false;
     };
     for (dx, dy, dz) in used { set_block_dim(world, dim, x + dx, y + dy, z + dz, 0); }
     spawn_mob(world, kind, x as f64 + 0.5, (y - 2) as f64, z as f64 + 0.5, dim);
+    kind == 99
 }
 
 // Le golem de neige laisse une couche derriere lui dans les biomes froids.
@@ -10299,7 +10305,7 @@ fn world_tick(world: World, queue: LogQueue) {
         v26_elder_guardian_tick(&world, counter);
         if counter % 2 == 0 { mobs::tick(&world, counter); }
         if counter % 4 == 0 { raids::march(&world); }
-        if counter % 20 == 0 { raids::tick(&world); }
+        if counter % 20 == 0 { raids::tick(&world); advancements::tick(&world); }
         mob_voice_tick(&world, counter);
         let arrivals: Vec<(i32, i32, f64, f64, f64)> = { let mut g = world.lock(); g.arrivals.drain(..).collect() };
         for (kind, variant, x, y, z) in arrivals {
@@ -24679,7 +24685,10 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
     let mut glide_wear: u64 = 0;
     let mut glide_speed: f64 = 0.0;
     let mut rockets: Vec<(i32, u64)> = Vec::new();
-    if modern_client { send_offhand(&world, &tx, eid, join_dim, off, &off_nbt); }
+    if modern_client {
+        send_offhand(&world, &tx, eid, join_dim, off, &off_nbt);
+        advancements::join(&world, &tx, &name);
+    }
     let mut held: usize = join_state.held.clamp(0, 8) as usize;
     let mut keepalive_id: u32 = 0;
     let mut keepalive_sent_ms: u64 = v20_now_ms().max(0) as u64;
@@ -24889,7 +24898,9 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                 st.push(inbox.shield);
                 broadcast_dim(&world, pdim, -1, 0x1A, &st);
             }
+            if inbox.shield == 29 { advancements::did(&world, eid, "block"); }
             if inbox.totem {
+                advancements::did(&world, eid, "totem");
                 // Le totem se consume : regeneration, absorption, resistance au feu.
                 // La main principale d'abord.
                 match inventory.get_mut(36 + held) {
@@ -24931,6 +24942,7 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                 if !stop && survival::is_consumed(uitem, umeta) && now.wrapping_sub(since) >= 32 {
                     stop = true;
                     survival::consume(&world, eid, gamemode, uitem, umeta);
+                    if food_value(uitem) > 0 { advancements::did(&world, eid, "eat"); }
                     if items::is(uitem, "ominous_bottle") { raids::omen(eid); }
                     if gamemode != 1 {
                         let rest = survival::leftover(uitem, umeta);
@@ -26420,6 +26432,7 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                         dx * dx + dy * dy + dz * dz <= 64.0
                     };
                     let face_ok = face <= 5 || face == 255;
+                    let use_name: &str = newer::get(block_at_dim(&world, pdim, x, y, z) >> 4).map(|b| b.name).unwrap_or("");
                     if !face_ok || !reach_ok {
                         // Refus + resync bloc clique et inventaire.
                         let mut payload = Vec::new();
@@ -26473,6 +26486,7 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                                     let e = g.stats.entry(format!("{}:fishCaught", name)).or_insert(0);
                                     *e += 1;
                                 }
+                                advancements::did(&world, eid, "fish");
                                 if gamemode == 0 {
                                     if let Some(slot) = inventory.get_mut(36 + held) {
                                         if ench_wear(slot, &rod_nbt, 1, false, loot.xp as u64 ^ eid as u64) {
@@ -26792,6 +26806,9 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                         let _ = send_packet(&tx, true, 0x30, &window_items_payload_nbt(&inventory, &inv_nbt));
                     } else if face != 255 && matches!(stations::use_on(&world, pdim, (x, y, z), sneaking,
                             &mut inventory, &mut inv_nbt, held, gamemode == 1), stations::Use::Done | stations::Use::Spawn) {
+                        if item == 89 && use_name.starts_with("respawn_anchor") { advancements::did(&world, eid, "anchor"); }
+                        if items::is(item, "honeycomb") { advancements::did(&world, eid, "wax_on"); }
+                        if combat::is_axe(item) && use_name.starts_with("waxed_") { advancements::did(&world, eid, "wax_off"); }
                         if pdim == -1 && block_at_dim(&world, pdim, x, y, z) >> 4 == newer::block_id("respawn_anchor") && item != 89 {
                             spawn_dim = -1; spawn_x = x; spawn_y = y; spawn_z = z; spawn_forced = false; has_spawnpoint = true;
                             let _ = send_packet(&tx, true, 0x02, &chat_payload("Point de reapparition defini"));
@@ -26915,6 +26932,7 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                         let bout = bridge::gameplay::bed_sleep_live(wtime, is_thunder, pdim, monster_near, ddx*ddx+ddy*ddy+ddz*ddz, eid, x, y, z);
                         if bout.can_sleep {
                             mobs::slept(&name, world.lock().tick);
+                            advancements::did(&world, eid, "sleep");
                             spawn_dim = 0; spawn_x = x; spawn_y = y; spawn_z = z; spawn_forced = false; has_spawnpoint = true;
                             broadcast_dim(&world, pdim, -1, 0x0A, &bout.use_bed_0x0a_payload);
                             { let mut g = world.lock(); g.time = bout.morning_time; g.dirty = true; g.dirty_seq = g.dirty_seq.wrapping_add(1); }
@@ -27127,6 +27145,7 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                             let st = v19_plant_state(item, target_id, target_state & 15, face) as u16;
                             let (px2,py2,pz2) = if st >> 4 == 127 { (x,y,z) } else { (bx,by,bz) };
                             set_block_dim(&world, pdim, px2, py2, pz2, st);
+                            if matches!(item, 295 | 391 | 392 | 361 | 362) { advancements::did(&world, eid, "plant"); }
                             if gamemode == 0 {
                                 if let Some(slot) = inventory.get_mut(36 + held) { slot.1 = slot.1.wrapping_sub(1); if slot.1 == 0 { *slot = (-1,0,0,0); } }
                                 let _ = send_packet(&tx, true, 0x30, &window_items_payload(&inventory));
@@ -27168,7 +27187,7 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                             match placed {
                                 Some((sx, sy, sz, state)) => {
                                     if state >> 4 == 137 { admin_cmdblock_place(&world, pdim, sx, sy, sz); }
-                                    if state >> 4 == 86 || state >> 4 == 91 { build_golem(&world, pdim, sx, sy, sz); }
+                                    if (state >> 4 == 86 || state >> 4 == 91) && build_golem(&world, pdim, sx, sy, sz) { advancements::did(&world, eid, "golem"); }
                                     if matches!(newer::like(state >> 4), 63 | 68) {
                                         let _ = send_packet(&tx, true, 0x36, &encode_pos(sx, sy, sz).to_be_bytes());
                                     }
@@ -27247,6 +27266,11 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                     11 => 11, 12 => 12, 13 => 13, 14 => 14, 15 => 15, 16 => 16, 17 => 17, 18 => 18, _ => 0,
                 };
                 let mut accepted = window == expected_window && mode <= 6;
+                if accepted && open_kind == 5 && (0..3).contains(&slot_idx) {
+                    let brewed = world.lock().brewing.get(&(open_pos.0, open_pos.1, open_pos.2, pdim))
+                        .and_then(|v| v.get(slot_idx as usize)).map(|s| s.0 == 373 && s.2 & 63 != 0).unwrap_or(false);
+                    if brewed { advancements::did(&world, eid, "brew"); }
+                }
                 // Construire la vue unifiee de la fenetre.
                 let container_len: usize = match open_kind {
                     1 => 27, 2 => 3, 3 => 10, 4 => 2, 5 => 4,
@@ -27655,6 +27679,7 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                                 ent_execute_trade_slots(&world,
                                     trade_eid, trade_offer,
                                     &trade_slots, cursor) {
+                                advancements::did(&world, eid, "trade");
                                 trade_slots = ns;
                                 if mode == 1 {
                                     let left = v23_insert_ranges(
@@ -28300,6 +28325,7 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                         }
                         if hand.0 == 325 {
                             if let Some(full) = items::scoop(target_eid) {
+                                advancements::did(&world, eid, "scoop");
                                 {
                                     let mut g = world.lock();
                                     g.mobs.retain(|m| m.eid != target_eid);
@@ -28436,6 +28462,8 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                         };
                         let mut crit_seen = false;
                         let mut leash_drop = false;
+                        // Apprivoiser ou faire se reproduire, dit apres le verrou.
+                        let mut deed: &str = "";
                         let (mob_kind, mob_hp, mx, my, mz, ent_events,
                              interact_handled, interact_action,
                              interact_replacement, interact_metadata,
@@ -28576,6 +28604,9 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                                     let (handled, act, repl, mut evs, meta, trade) =
                                         ent_interact_locked(&mut g, eid, &name,
                                             target_eid, held_slot.0, held_slot.2);
+                                    if evs.iter().any(|e| e.1 == 14) { deed = "breed"; }
+                                    if handled && (held_slot.0 == 352 || held_slot.0 == 349)
+                                        && g.ent_owner_names.contains_key(&target_eid) { deed = "tame"; }
                                     ent_events.append(&mut evs);
                                     interact = (handled, act, repl, meta, trade);
                                 }
@@ -28590,6 +28621,7 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                              interact.3, interact.4, extra_pkt)
                         };
                         ent_apply_events(&world, ent_events);
+                        if !deed.is_empty() { advancements::did(&world, eid, deed); }
                         if crit_seen {
                             broadcast_dim(&world, pdim, -1, 0x0B, &rules::entities::animation_payload_0x0b(target_eid, 4));
                         }
@@ -28666,6 +28698,9 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                                     let e = g.stats.entry(format!("{}:mobKills", name)).or_insert(0);
                                     *e += 1;
                                 }
+                                advancements::did(&world, eid, "kill");
+                                if is_hostile(mob_kind) { advancements::did(&world, eid, "kill_hostile"); }
+                                if mob_kind == 63 { advancements::near(&world, pdim, (mx, my, mz), 256.0, "dragon"); }
                                 // Le dragon (63) les lache avec les autres morts, dans world_tick.
                                 let orb_xp = if mob_kind == 64 { 50 } else { 0 };
                                 survival::xp_orbs(&world, pdim, mx, my, mz, orb_xp);
@@ -28797,8 +28832,9 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                             }
                         }
                         let mut achs: Vec<String> = Vec::new();
-                        for a in g.achievements.iter() {
-                            let key = if a.starts_with("achievement.") { a.clone() } else { format!("achievement.{}", a) };
+                        for a in g.achievements.iter().filter_map(|a| a.strip_prefix(&prefix)) {
+                            if a.starts_with("adv/") { continue; }
+                            let key = format!("achievement.{}", a);
                             ls.push(bridge::gameplay::LiveStat { name: key.clone(), value: 1 });
                             achs.push(key);
                         }
@@ -28982,6 +29018,7 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                                     *dst = nbt;
                                 }
                             }
+                            advancements::did(&world, eid, "enchant");
                             let _ = send_packet(&tx, true, 0x1F,
                                 &experience_payload_full(xp_level,
                                     xp_progress, xp_total));

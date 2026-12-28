@@ -1243,6 +1243,65 @@ fn boss_bar(conn: &mut Conn, eid: i32, kind: u8, out: &mut Vec<(u32, Vec<u8>)>) 
         .varint(color).varint(0).u8(0).b));
 }
 
+// Les progres : l'arbre (a la remise a zero) puis ce qui est obtenu. Les
+// textes sont des cles que le client traduit.
+fn advancements_packet(reset: bool, done: &[String]) -> Vec<u8> {
+    use crate::advancements::{text_key, ALL};
+    let mut w = W::new().u8(reset as u8);
+    w = w.varint(if reset { ALL.len() as u32 } else { 0 });
+    if reset {
+        // Une colonne par generation, une ligne par feuille, dans chaque onglet.
+        let mut rows: HashMap<&str, f32> = HashMap::new();
+        let mut y: HashMap<&str, f32> = HashMap::new();
+        for a in ALL.iter() {
+            let tab = a.path.split('/').next().unwrap_or("");
+            let leaf = !ALL.iter().any(|c| c.parent == a.path);
+            let row = rows.entry(tab).or_insert(0.0);
+            if leaf { y.insert(a.path, *row); *row += 1.0; }
+        }
+        for a in ALL.iter() {
+            let mut depth = 0.0f32;
+            let mut up = a.parent;
+            while !up.is_empty() {
+                depth += 1.0;
+                up = ALL.iter().find(|p| p.path == up).map(|p| p.parent).unwrap_or("");
+            }
+            // Un noeud se place a la hauteur de sa premiere feuille.
+            let mut at = a.path;
+            while !y.contains_key(at) {
+                at = match ALL.iter().find(|c| c.parent == at) { Some(c) => c.path, None => break };
+            }
+            let tab = a.path.split('/').next().unwrap_or("");
+            let key = text_key(a.path);
+            w = w.string(&format!("minecraft:{}", a.path));
+            w = w.u8(!a.parent.is_empty() as u8);
+            if !a.parent.is_empty() { w = w.string(&format!("minecraft:{}", a.parent)); }
+            w = w.u8(1)
+                .raw(&component(&format!("{{\"translate\":\"advancements.{}.title\"}}", key)))
+                .raw(&component(&format!("{{\"translate\":\"advancements.{}.description\"}}", key)))
+                .varint(1).varint(a.icon).varint(0).varint(0)
+                .varint(a.frame as u32);
+            let root = a.parent.is_empty();
+            // fond, toast
+            w = w.i32(if root { 1 } else { 2 });
+            if root {
+                let ground = if tab == "story" { "stone" } else { tab };
+                w = w.string(&format!("minecraft:textures/gui/advancements/backgrounds/{}.png", ground));
+            }
+            w = w.f32(depth).f32(*y.get(at).unwrap_or(&0.0));
+            w = w.varint(1).varint(1).string("done").u8(0);
+        }
+    }
+    w = w.varint(0);
+    w = w.varint(done.len() as u32);
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64).unwrap_or(0);
+    for path in done {
+        w = w.string(&format!("minecraft:{}", path)).varint(1).string("done").u8(1).i64(now);
+    }
+    w.b
+}
+
 // La vie d'un boss dans ses metadonnees 1.8, si elle y est.
 fn health_of(data: &[u8]) -> Option<f32> {
     let mut r = R::new(data);
@@ -1960,7 +2019,11 @@ fn translate_out(conn: &mut Conn, id: u32, payload: &[u8]) -> Vec<(u32, Vec<u8>)
         }
         0x3F => {
             let channel = r.string();
-            if channel == "RC|Raid" {
+            if channel == "RC|Adv" {
+                let reset = r.u8() != 0;
+                let done: Vec<String> = (0..r.u8()).map(|_| r.string()).collect();
+                out.push((0x74, advancements_packet(reset, &done)));
+            } else if channel == "RC|Raid" {
                 // La barre d'un raid : creer, retirer, vie, titre.
                 let action = r.u8();
                 let id = r.i32();
