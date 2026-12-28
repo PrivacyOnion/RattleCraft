@@ -42,6 +42,8 @@ called AURA-Rattle, are in [docs/history](docs/history/CHANGELOG-aura-v2-v26.md)
 
 ### Added
 
+- **1.20.5 and 1.20.6 clients can join** (protocol 766), with their own item and enchantment numbers,
+  registries and jukebox songs. 1.21 clients already could (same protocol as 1.21.1).
 - Web panel: a file explorer (browse, edit, upload, download, rename, delete inside the server folder),
   a form for every setting, and it restarts itself when an update changes it. `panel/update.sh` updates an
   installed server without reinstalling.

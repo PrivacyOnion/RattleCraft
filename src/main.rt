@@ -24265,8 +24265,8 @@ fn v23_return_items(world: &World,
         }
     }
 }
-// Fin du login 1.21.1 puis phase de configuration (registres, etiquettes).
-fn modern_login(stream: &mut auth::Input, tx: &Arc<net::Link>, uuid: &str, name: &str) -> bool {
+// Fin du login 1.20.6 / 1.21.1 puis phase de configuration (registres, etiquettes).
+fn modern_login(stream: &mut auth::Input, tx: &Arc<net::Link>, uuid: &str, name: &str, protocol: u32) -> bool {
     let digits: Vec<u8> = uuid.bytes().filter(|c| *c != b'-').collect();
     let raw: Vec<u8> = digits.chunks(2)
         .map(|p| u8::from_str_radix(std::str::from_utf8(p).unwrap_or("0"), 16).unwrap_or(0))
@@ -24291,7 +24291,7 @@ fn modern_login(stream: &mut auth::Input, tx: &Arc<net::Link>, uuid: &str, name:
     if !wait(stream) {
         return false;
     }
-    for (id, payload) in modern::configuration() {
+    for (id, payload) in modern::configuration(protocol) {
         if !send_frame(tx, true, id, &payload) {
             return false;
         }
@@ -24299,7 +24299,7 @@ fn modern_login(stream: &mut auth::Input, tx: &Arc<net::Link>, uuid: &str, name:
     if !wait(stream) {
         return false;
     }
-    modern::register(tx);
+    modern::register(tx, protocol);
     true
 }
 
@@ -24380,7 +24380,11 @@ fn handle_client(stream: TcpStream, queue: LogQueue, world: World) {
                 } else {
                     format!(",\"favicon\":\"data:image/png;base64,{}\"", favicon)
                 };
-                let (version, number) = if protocol == modern::PROTOCOL { ("1.21.1", protocol) } else { ("1.8.9", 47) };
+                let (version, number) = match protocol {
+                    modern::PROTOCOL => ("1.21.1", protocol),
+                    modern::PROTOCOL_1_20_6 => ("1.20.6", protocol),
+                    _ => ("1.8.9", 47),
+                };
                 let json = format!(
                     "{{\"version\":{{\"name\":\"{}\",\"protocol\":{}}},\"players\":{{\"max\":{},\"online\":{}}},\"description\":{{\"text\":\"{}\"}}{}}}",
                     version, number, max_players, online, json_escape(&motd), favicon_json
@@ -24409,7 +24413,7 @@ fn handle_client(stream: TcpStream, queue: LogQueue, world: World) {
     if next_state != 2 {
         return;
     }
-    let modern_client = protocol == modern::PROTOCOL;
+    let modern_client = modern::speaks(protocol);
     if !modern_client && (v20_handshake_decision(protocol, next_state) == 2 || v20_handshake_decision(protocol, next_state) == 3) {
         let payload = v20_login_disconnect_payload(&v20_outdated_reason(protocol));
         let _ = send_packet(&tx, false, 0, &payload);
@@ -24489,7 +24493,7 @@ fn handle_client(stream: TcpStream, queue: LogQueue, world: World) {
     }
     // Login Success
     if modern_client {
-        if !modern_login(&mut input, &tx, &uuid, &name) {
+        if !modern_login(&mut input, &tx, &uuid, &name, protocol) {
             return;
         }
     } else {
@@ -30071,7 +30075,7 @@ fn main() {
             return;
         }
     };
-    println!("Rattlestone v26 ecoute sur {}:{} (1.8.9 et 1.21.1, {}, seed {})", address, port, if auth::premium() { "premium" } else { "offline" }, world_seed());
+    println!("Rattlestone v26 ecoute sur {}:{} (1.8.9, 1.20.5-1.20.6 et 1.21-1.21.1, {}, seed {})", address, port, if auth::premium() { "premium" } else { "offline" }, world_seed());
     load_state(&world);
     if bench_tick_config().0 {
         let g = world.lock();
@@ -34000,7 +34004,7 @@ fn v20_outdated_reason(protocol: u32) -> String {
             v20_protocol_name(protocol), protocol)
     } else {
         format!(
-            "Serveur 1.8.9 et 1.21.1 : ton client {} (protocole {}) n'est pas encore supporte",
+            "Serveur 1.8.9, 1.20.5/6 et 1.21/1.21.1 : ton client {} (protocole {}) n'est pas encore supporte",
             v20_protocol_name(protocol), protocol)
     }
 }

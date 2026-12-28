@@ -11,6 +11,13 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 pub const PROTOCOL: u32 = 767;
+// 1.20.6 : memes numeros de paquets, de blocs et d'entites. Ce qui differe
+// (objets, enchantements, registres, disques) passe par `older`.
+pub const PROTOCOL_1_20_6: u32 = 766;
+
+pub fn speaks(protocol: u32) -> bool {
+    protocol == PROTOCOL || protocol == PROTOCOL_1_20_6
+}
 
 // ------------------------------------------------------------------ tables
 #[derive(Drop)]
@@ -25,6 +32,10 @@ struct Tables {
     joined: HashMap<(u32, u8), u32>,     // (bloc, cotes joints) -> etat
     registries: Vec<Vec<u8>>,
     tags: Vec<u8>,
+    older_items: HashMap<u32, u32>,        // objet 1.21.1 -> 1.20.6
+    older_items_back: HashMap<u32, u32>,
+    older_enchantments: HashMap<u32, u32>, // 1.8 -> 1.20.6
+    older_registries: Vec<Vec<u8>>,
 }
 
 fn unhex(text: &str) -> Vec<u8> {
@@ -55,6 +66,10 @@ fn tables() -> &'static Tables {
             joined: HashMap::new(),
             registries: Vec::new(),
             tags: Vec::new(),
+            older_items: HashMap::new(),
+            older_items_back: HashMap::new(),
+            older_enchantments: HashMap::new(),
+            older_registries: Vec::new(),
         };
         for line in include_str!("modern.txt").lines() {
             let parts: Vec<&str> = line.split(' ').collect();
@@ -82,6 +97,13 @@ fn tables() -> &'static Tables {
                 }
                 "R" => t.registries.push(unhex(word(1))),
                 "T" => t.tags = unhex(word(1)),
+                "O" => {
+                    t.older_items.insert(num(1), num(2));
+                    // Plusieurs objets inconnus valent "pierre" : la pierre reste la pierre.
+                    if num(2) != 1 { t.older_items_back.insert(num(2), num(1)); }
+                }
+                "n" => { t.older_enchantments.insert(num(1), num(2)); }
+                "r" => t.older_registries.push(unhex(word(1))),
                 _ => {}
             }
         }
@@ -117,6 +139,22 @@ fn tables() -> &'static Tables {
 
 pub fn block_state(old: u16) -> u32 {
     tables().blocks.get(old as usize).copied().unwrap_or(1)
+}
+
+// Un numero d'objet 1.21.1 tel que ce client le lit, et l'inverse.
+fn item_out(older: bool, id: u32) -> u32 {
+    if !older { return id; }
+    tables().older_items.get(&id).copied().unwrap_or(id)
+}
+
+fn item_in(older: bool, id: u32) -> u32 {
+    if !older { return id; }
+    tables().older_items_back.get(&id).copied().unwrap_or(id)
+}
+
+fn enchantment_of(older: bool, old: u32) -> Option<u32> {
+    let t = tables();
+    if older { t.older_enchantments.get(&old).copied() } else { t.enchantments.get(&old).copied() }
 }
 
 // ------------------------------------------------------- lecture, ecriture
@@ -487,8 +525,8 @@ fn read_old_slot(r: &mut R) -> ((i16, u8, i16), Extra) {
     ((id, count, damage), extra)
 }
 
-fn new_slot(w: W, item: (i16, u8, i16)) -> W {
-    new_slot_with(w, item, &Extra::none())
+fn new_slot(w: W, older: bool, item: (i16, u8, i16)) -> W {
+    new_slot_with(w, older, item, &Extra::none())
 }
 
 // Potions 1.8 (effet dans la valeur d'usure) vers le registre "potion" de
@@ -519,7 +557,7 @@ fn potion_meta(id: u32) -> i32 {
 
 const SPLASH_POTION: u32 = 1158; // l'objet "splash_potion" de 1.21.1
 
-fn new_slot_with(w: W, item: (i16, u8, i16), extra: &Extra) -> W {
+fn new_slot_with(w: W, older: bool, item: (i16, u8, i16), extra: &Extra) -> W {
     let (id, count, damage) = item;
     if id < 0 || count == 0 { return w.varint(0); }
     let t = tables();
@@ -541,11 +579,11 @@ fn new_slot_with(w: W, item: (i16, u8, i16), extra: &Extra) -> W {
     let written = id == 387;
     let writable = id == 386 && !extra.pages.is_empty();
     let ench: Vec<(u32, u32)> = extra.ench.iter()
-        .filter_map(|(old, level)| t.enchantments.get(old).map(|new| (*new, *level)))
+        .filter_map(|(old, level)| enchantment_of(older, *old).map(|new| (new, *level)))
         .collect();
     let added = (wear > 0) as u32 + (!ench.is_empty()) as u32 + (!extra.name.is_empty()) as u32
         + potion.is_some() as u32 + map.is_some() as u32 + written as u32 + writable as u32 + extra.charged as u32;
-    let mut w = w.varint(count as u32).varint(new_id).varint(added).varint(0);
+    let mut w = w.varint(count as u32).varint(item_out(older, new_id)).varint(added).varint(0);
     if wear > 0 {
         w = w.varint(3).varint(wear as u32); // composant "damage"
     }
@@ -563,7 +601,7 @@ fn new_slot_with(w: W, item: (i16, u8, i16), extra: &Extra) -> W {
     }
     if extra.charged {
         // "charged_projectiles" : une fleche, l'arbalete se montre chargee.
-        w = new_slot(w.varint(29).varint(1), (262, 1, 0));
+        w = new_slot(w.varint(29).varint(1), older, (262, 1, 0));
     }
     if let Some(kind) = potion {
         // "potion_contents" : la potion, sans couleur ni effets a la carte.
@@ -590,10 +628,10 @@ fn old_slot(item: (i16, u8, i16)) -> Vec<u8> {
 
 // Un slot envoye par le client : il faut traverser ses composants pour lire
 // la suite du paquet.
-fn read_new_slot(r: &mut R) -> (i16, u8, i16) {
+fn read_new_slot(r: &mut R, older: bool) -> (i16, u8, i16) {
     let count = r.varint();
     if count == 0 { return (-1, 0, 0); }
-    let id = r.varint();
+    let id = item_in(older, r.varint());
     let added = r.varint().min(32);
     let removed = r.varint().min(32);
     let mut damage = 0i16;
@@ -653,6 +691,7 @@ fn read_new_slot(r: &mut R) -> (i16, u8, i16) {
 // --------------------------------------------------------------- connexions
 #[derive(Drop)]
 struct Conn {
+    older: bool,       // client 1.20.6 (protocole 766)
     off: Vec<u8>,      // la case de la main secondaire, au format 1.8
     dim: i32,
     center: (i32, i32),
@@ -689,8 +728,9 @@ fn key(tx: &Arc<Link>) -> usize {
     Arc::as_ptr(tx) as usize
 }
 
-pub fn register(tx: &Arc<Link>) {
+pub fn register(tx: &Arc<Link>, protocol: u32) {
     conns().lock().insert(key(tx), Arc::new(Mutex::new(Conn {
+        older: protocol == PROTOCOL_1_20_6,
         off: Vec::new(), dim: 0, center: (i32::MAX, i32::MAX), teleport: 0, held: 0,
         window: vec![(-1, 0, 0); 46],
         open: Vec::new(), size: 0, brewing: false, menu: 0, action: 0, chunks: HashMap::new(),
@@ -708,7 +748,7 @@ pub fn forget(tx: &Arc<Link>) {
 
 /// Une case d'une recette : les objets qu'elle accepte ; None si aucun
 /// n'existe en 1.21.1.
-fn ingredient(w: W, id: i16, meta: i16) -> Option<W> {
+fn ingredient(w: W, older: bool, id: i16, meta: i16) -> Option<W> {
     if id <= 0 { return Some(w.varint(0)); }
     let t = tables();
     let mut metas: Vec<i32> = Vec::new();
@@ -721,7 +761,7 @@ fn ingredient(w: W, id: i16, meta: i16) -> Option<W> {
     }
     if metas.is_empty() { return None; }
     let mut w = w.varint(metas.len() as u32);
-    for m in metas { w = new_slot(w, (id, 1, m as i16)); }
+    for m in metas { w = new_slot(w, older, (id, 1, m as i16)); }
     Some(w)
 }
 
@@ -744,9 +784,11 @@ fn command_tree() -> Vec<u8> {
 }
 
 /// Declare Recipes et la mise a jour du livre : craft, taille de pierre, forge.
-fn recipe_packets() -> &'static (Vec<u8>, Vec<u8>) {
+fn recipe_packets(older: bool) -> &'static (Vec<u8>, Vec<u8>) {
     static PACKETS: std::sync::OnceLock<(Vec<u8>, Vec<u8>)> = std::sync::OnceLock::new();
-    PACKETS.get_or_init(|| {
+    static OLDER: std::sync::OnceLock<(Vec<u8>, Vec<u8>)> = std::sync::OnceLock::new();
+    let cache = if older { &OLDER } else { &PACKETS };
+    cache.get_or_init(|| {
         let mut all: Vec<Vec<u8>> = Vec::new();
         let mut book: Vec<String> = Vec::new();
         'craft: for (n, r) in crate::craft::table().iter().enumerate() {
@@ -758,31 +800,32 @@ fn recipe_packets() -> &'static (Vec<u8>, Vec<u8>) {
                 w = w.varint(0).string("").varint(3).varint(r.w as u32).varint(r.h as u32);
                 for i in 0..r.w * r.h {
                     let c = r.cells.get(i).copied().unwrap_or((-1, 0));
-                    let Some(next) = ingredient(w, c.0, c.1) else { continue 'craft };
+                    let Some(next) = ingredient(w, older, c.0, c.1) else { continue 'craft };
                     w = next;
                 }
-                w = new_slot(w, out).flag(false);
+                w = new_slot(w, older, out).flag(false);
             } else {
                 w = w.varint(1).string("").varint(3).varint(r.cells.len() as u32);
                 for c in r.cells.iter() {
-                    let Some(next) = ingredient(w, c.0, c.1) else { continue 'craft };
+                    let Some(next) = ingredient(w, older, c.0, c.1) else { continue 'craft };
                     w = next;
                 }
-                w = new_slot(w, out);
+                w = new_slot(w, older, out);
             }
             all.push(w.b);
             book.push(name);
         }
         for (n, c) in crate::stations::cuts().iter().enumerate() {
             let w = W::new().string(&format!("rc:s{}", n)).varint(19).string("");
-            if let Some(w) = ingredient(w, c.from.0, c.from.1) { all.push(new_slot(w, (c.out.0, c.count, c.out.1)).b); }
+            if let Some(w) = ingredient(w, older, c.from.0, c.from.1) { all.push(new_slot(w, older, (c.out.0, c.count, c.out.1)).b); }
         }
         let template = crate::newer::item_id("netherite_upgrade_smithing_template").unwrap_or(-1);
         let ingot = crate::newer::item_id("netherite_ingot").unwrap_or(-1);
         for i in crate::newer::items().iter().filter(|i| i.like != i.id) {
             let w = W::new().string(&format!("rc:n{}", i.id)).varint(20);
-            let made = ingredient(w, template, 0).and_then(|w| ingredient(w, i.like, 0)).and_then(|w| ingredient(w, ingot, 0));
-            if let Some(w) = made { all.push(new_slot(w, (i.id, 1, 0)).b); }
+            let made = ingredient(w, older, template, 0).and_then(|w| ingredient(w, older, i.like, 0))
+                .and_then(|w| ingredient(w, older, ingot, 0));
+            if let Some(w) = made { all.push(new_slot(w, older, (i.id, 1, 0)).b); }
         }
         let mut declare = W::new().varint(all.len() as u32);
         for r in all.iter() { declare = declare.raw(r); }
@@ -1102,12 +1145,14 @@ fn particles_out(r: &mut R, out: &mut Vec<(u32, Vec<u8>)>) {
 }
 
 // Effets du monde (0x28) : memes numeros pour la plupart, disques a part.
-fn world_effect(r: &mut R, out: &mut Vec<(u32, Vec<u8>)>) {
+fn world_effect(older: bool, r: &mut R, out: &mut Vec<(u32, Vec<u8>)>) {
     let effect = r.i32();
     let (x, y, z) = pos_read_old(r.i64() as u64);
     let data = r.i32();
     let (effect, data) = match effect {
         1005 if data < 0 => (1011, 0),
+        // La 1.20.6 nomme le disque par son objet.
+        1005 if older => (1010, tables().items.get(&(data, 0)).map(|id| item_out(true, *id) as i32).unwrap_or(0)),
         // Place du disque dans le registre jukebox_song envoye a la connexion.
         1005 => (1010, [1, 4, 3, 5, 8, 9, 10, 15, 16, 18, 0, 17].get((data - 2256).clamp(0, 11) as usize)
             .copied().unwrap_or(1)),
@@ -1264,7 +1309,7 @@ fn boss_bar(conn: &mut Conn, eid: i32, kind: u8, out: &mut Vec<(u32, Vec<u8>)>) 
 
 // Les progres : l'arbre (a la remise a zero) puis ce qui est obtenu. Les
 // textes sont des cles que le client traduit.
-fn advancements_packet(reset: bool, done: &[String]) -> Vec<u8> {
+fn advancements_packet(older: bool, reset: bool, done: &[String]) -> Vec<u8> {
     use crate::advancements::{text_key, ALL};
     let mut w = W::new().u8(reset as u8);
     w = w.varint(if reset { ALL.len() as u32 } else { 0 });
@@ -1298,7 +1343,7 @@ fn advancements_packet(reset: bool, done: &[String]) -> Vec<u8> {
             w = w.u8(1)
                 .raw(&component(&format!("{{\"translate\":\"advancements.{}.title\"}}", key)))
                 .raw(&component(&format!("{{\"translate\":\"advancements.{}.description\"}}", key)))
-                .varint(1).varint(a.icon).varint(0).varint(0)
+                .varint(1).varint(item_out(older, a.icon)).varint(0).varint(0)
                 .varint(a.frame as u32);
             let root = a.parent.is_empty();
             // fond, toast
@@ -1516,7 +1561,7 @@ fn metadata(conn: &Conn, eid: i32, r: &mut R) -> Option<Vec<u8>> {
         } else if index == 10 && ty == 0 && player {
             w = w.u8(17).varint(0).u8(byte as u8); any = true;
         } else if index == 10 && ty == 5 && item {
-            w = new_slot_with(w.u8(8).varint(7), slot.0, &slot.1); any = true;
+            w = new_slot_with(w.u8(8).varint(7), conn.older, slot.0, &slot.1); any = true;
         } else if index == 12 && ty == 0 && matches!(kind, 54 | 90 | 91 | 92 | 93 | 95 | 96 | 98 | 100 | 101 | 120) {
             w = w.u8(16).varint(8).flag((byte as u8 as i8) < 0); any = true;
         } else if index == 16 && ty == 0 && kind == 91 {
@@ -1718,7 +1763,7 @@ fn translate_out(conn: &mut Conn, id: u32, payload: &[u8]) -> Vec<(u32, Vec<u8>)
             out.push((0x2B, spawn_info(w, dim, gamemode).flag(false).b));
             // Les recettes : le client n'affiche ni le tailleur de pierre, ni
             // la forge, ni le livre de recettes sans elles.
-            let (declare, unlock) = recipe_packets();
+            let (declare, unlock) = recipe_packets(conn.older);
             out.push((0x77, declare.clone()));
             out.push((0x41, unlock.clone()));
             // Sans la liste, le client dit toute commande inconnue et Tab ne
@@ -1739,7 +1784,7 @@ fn translate_out(conn: &mut Conn, id: u32, payload: &[u8]) -> Vec<(u32, Vec<u8>)
             let item = read_old_slot(&mut r);
             // -2 : la main secondaire (les clients 1.8.9 ne la recoivent pas).
             let new = if slot == -2 { 1u8 } else if slot <= 0 { 0u8 } else { slot.min(4) as u8 + 1 };
-            out.push((0x5B, new_slot_with(W::new().varint(eid).u8(new), item.0, &item.1).b));
+            out.push((0x5B, new_slot_with(W::new().varint(eid).u8(new), conn.older, item.0, &item.1).b));
         }
         0x05 => {
             let (x, y, z) = pos_read_old(r.i64() as u64);
@@ -1995,7 +2040,7 @@ fn translate_out(conn: &mut Conn, id: u32, payload: &[u8]) -> Vec<(u32, Vec<u8>)
             if slot >= 0 {
                 if let Some(s) = slots.get_mut(slot as usize) { *s = item; }
             }
-            out.push((0x15, new_slot_with(W::new().u8(window).varint(0).i16(slot), item, &extra).b));
+            out.push((0x15, new_slot_with(W::new().u8(window).varint(0).i16(slot), conn.older, item, &extra).b));
         }
         0x30 => {
             let window = r.u8();
@@ -2023,7 +2068,7 @@ fn translate_out(conn: &mut Conn, id: u32, payload: &[u8]) -> Vec<(u32, Vec<u8>)
             }
             extras.resize_with(items.len(), || Extra::none());
             let mut w = W::new().u8(window).varint(0).varint(items.len() as u32);
-            for (item, extra) in items.into_iter().zip(extras.iter()) { w = new_slot_with(w, item, extra); }
+            for (item, extra) in items.into_iter().zip(extras.iter()) { w = new_slot_with(w, conn.older, item, extra); }
             out.push((0x13, w.varint(0).b));
         }
         0x31 => {
@@ -2032,7 +2077,7 @@ fn translate_out(conn: &mut Conn, id: u32, payload: &[u8]) -> Vec<(u32, Vec<u8>)
             let mut value = r.i16();
             // Table d'enchantement : les cases 4 a 6 nomment un enchantement.
             if conn.menu == 13 && (4..=6).contains(&property) && value >= 0 {
-                value = tables().enchantments.get(&(value as u32)).map(|v| *v as i16).unwrap_or(-1);
+                value = enchantment_of(conn.older, value as u32).map(|v| v as i16).unwrap_or(-1);
             }
             out.push((0x14, W::new().u8(window).i16(property).i16(value).b));
         }
@@ -2057,7 +2102,7 @@ fn translate_out(conn: &mut Conn, id: u32, payload: &[u8]) -> Vec<(u32, Vec<u8>)
             if channel == "RC|Adv" {
                 let reset = r.u8() != 0;
                 let done: Vec<String> = (0..r.u8()).map(|_| r.string()).collect();
-                out.push((0x74, advancements_packet(reset, &done)));
+                out.push((0x74, advancements_packet(conn.older, reset, &done)));
             } else if channel == "RC|Raid" {
                 // La barre d'un raid : creer, retirer, vie, titre.
                 let action = r.u8();
@@ -2078,7 +2123,7 @@ fn translate_out(conn: &mut Conn, id: u32, payload: &[u8]) -> Vec<(u32, Vec<u8>)
                 let rider = r.i32();
                 let at = (r.f64(), r.f64(), r.f64());
                 out.push((0x01, spawn(eid, &entity_uuid(eid), entity_type("firework_rocket"), at, 0, 0, 0, (0, 0, 0))));
-                let w = new_slot_with(W::new().varint(eid as u32).u8(8).varint(7), (401, 1, 0), &Extra::none());
+                let w = new_slot_with(W::new().varint(eid as u32).u8(8).varint(7), conn.older, (401, 1, 0), &Extra::none());
                 out.push((0x58, w.u8(9).varint(20).varint(rider as u32 + 1).u8(0xFF).b));
             } else if channel == "MC|TrList" {
                 let window = r.i32();
@@ -2090,14 +2135,15 @@ fn translate_out(conn: &mut Conn, id: u32, payload: &[u8]) -> Vec<(u32, Vec<u8>)
                     let second = if r.u8() != 0 { Some(read_old_slot(&mut r).0) } else { None };
                     let disabled = r.u8() != 0;
                     let (uses, max) = (r.i32(), r.i32());
+                    let older = conn.older;
                     let cost = |w: W, item: (i16, u8, i16)| {
                         let t = tables();
                         let id = t.items.get(&(item.0 as i32, item.2 as i32)).copied()
                             .or_else(|| t.items.get(&(item.0 as i32, 0)).copied()).unwrap_or(1);
-                        w.varint(id).varint(item.1 as u32).varint(0)
+                        w.varint(item_out(older, id)).varint(item.1 as u32).varint(0)
                     };
                     w = cost(w, first);
-                    w = new_slot_with(w, sold, &extra);
+                    w = new_slot_with(w, older, sold, &extra);
                     w = w.flag(second.is_some());
                     if let Some(item) = second { w = cost(w, item); }
                     w = w.flag(disabled).i32(uses).i32(max).i32(0).i32(0).f32(0.05).i32(0);
@@ -2155,7 +2201,7 @@ fn translate_out(conn: &mut Conn, id: u32, payload: &[u8]) -> Vec<(u32, Vec<u8>)
             out.push((0x06, W::new().varint(eid).i64(pos_new(x, y, z)).u8(r.u8()).b));
         }
         0x27 => explosion(conn, &mut r, &mut out),
-        0x28 => world_effect(&mut r, &mut out),
+        0x28 => world_effect(conn.older, &mut r, &mut out),
         0x2A => particles_out(&mut r, &mut out),
         0x2C => {
             let eid = r.varint() as i32;
@@ -2236,7 +2282,7 @@ pub fn incoming(tx: &Arc<Link>, body: &[u8]) -> (Option<Vec<u8>>, Vec<(u32, Vec<
             for _ in 0..n {
                 if r.done() { break; }
                 let at = r.i16();
-                let item = read_new_slot(&mut r);
+                let item = read_new_slot(&mut r, conn.older);
                 let slots = if window == 0 { &mut conn.window } else { &mut conn.open };
                 if at >= 0 {
                     if let Some(s) = slots.get_mut(at as usize) { *s = item; }
@@ -2344,7 +2390,7 @@ pub fn incoming(tx: &Arc<Link>, body: &[u8]) -> (Option<Vec<u8>>, Vec<(u32, Vec<
         }
         0x32 => {
             let slot = r.i16();
-            let item = read_new_slot(&mut r);
+            let item = read_new_slot(&mut r, conn.older);
             if slot >= 0 {
                 if let Some(s) = conn.window.get_mut(slot as usize) { *s = item; }
             }
@@ -2402,9 +2448,10 @@ pub fn incoming(tx: &Arc<Link>, body: &[u8]) -> (Option<Vec<u8>>, Vec<(u32, Vec<
 
 // ------------------------------------------------- login et configuration
 /// Registres et etiquettes de la phase de configuration, dans l'ordre.
-pub fn configuration() -> Vec<(u32, Vec<u8>)> {
+pub fn configuration(protocol: u32) -> Vec<(u32, Vec<u8>)> {
     let t = tables();
-    let mut out: Vec<(u32, Vec<u8>)> = t.registries.iter().map(|r| (0x07u32, r.clone())).collect();
+    let registries = if protocol == PROTOCOL_1_20_6 { &t.older_registries } else { &t.registries };
+    let mut out: Vec<(u32, Vec<u8>)> = registries.iter().map(|r| (0x07u32, r.clone())).collect();
     out.push((0x0D, t.tags.clone()));
     out.push((0x03, Vec::new()));
     out

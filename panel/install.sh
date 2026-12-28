@@ -91,5 +91,5 @@ fi
 address=$(hostname -I 2>/dev/null | awk '{print $1}')
 say "Termine"
 echo "Page web : http://${address:-adresse-de-la-machine}:$PANEL_PORT"
-echo "Dans Minecraft (1.8.9 ou 1.21.1) : ${address:-adresse-de-la-machine}:25565"
+echo "Dans Minecraft (1.8.9, ou 1.20.5 a 1.21.1) : ${address:-adresse-de-la-machine}:25565"
 echo "Pour mettre a jour : bash $HOME_DIR/source/panel/update.sh"

@@ -5,7 +5,7 @@
 <br><br>
 
 **A Minecraft 1.8.9 server written from scratch in [Rattle](https://github.com/rattle-foundation/rattle).**<br>
-1.21.1 players can join it too. No Java. No dependencies. One 4.6 MB binary.
+1.20.5 to 1.21.1 players can join it too. No Java. No dependencies. One 4.6 MB binary.
 
 <br>
 
@@ -37,7 +37,7 @@ The target is simple to state and hard to reach: **behave exactly like vanilla 1
 | Measure | Value |
 |:--|:--|
 | **Vanilla 1.8.9 scoreboard** | 321 of 329 features proven by a live test, 2 partial, 6 outside the target |
-| **Client versions** | 1.8.9, and 1.21.1 through a translation layer |
+| **Client versions** | 1.8.9, and 1.20.5 to 1.21.1 through a translation layer |
 | **CPU, 3 players and 200 mobs** | 6 % of one core |
 | **Memory at boot** | about 10 MB |
 | **Status ping, median** | 0.024 ms on loopback |
@@ -50,14 +50,14 @@ The target is simple to state and hard to reach: **behave exactly like vanilla 1
 
 ## Size
 
-**97,597 lines** of code and documentation.
+**97,715 lines** of code and documentation.
 
 | Part | Files | Lines |
 |:--|--:|--:|
-| The server, in Rattle | 27 | 61,963 |
-| Tests, tools and benchmark, in Python | 79 | 31,294 |
-| Documentation | 14 | 4,340 |
-| **Total** | **120** | **97,597** |
+| The server, in Rattle | 27 | 62,014 |
+| Tests, tools and benchmark, in Python | 79 | 31,359 |
+| Documentation | 14 | 4,342 |
+| **Total** | **120** | **97,715** |
 
 <sub>Every line of the tracked <code>.rt</code>, <code>.py</code> and <code>.md</code> files, blank lines and comments included. Generated tables, images and saves are not counted.</sub>
 
@@ -114,13 +114,13 @@ Worlds can be exported to and imported from the vanilla Anvil format.
 
 ### Minecraft 1.21.1
 
-A 1.21.1 client plays in the same world as 1.8.9 players. The server translates at the edge, and newer content is being added version by version. A 1.21.1 player fights the 1.9 way, a 1.8.9 player the 1.8 way. The blocks of 1.9 to 1.12 are in: a 1.8.9 player sees each of them as the nearest old block, and using it still does the real thing.
+A 1.21.1 client plays in the same world as 1.8.9 players (1.21, 1.20.6 and 1.20.5 too). The server translates at the edge, and newer content is being added version by version. A 1.21.1 player fights the 1.9 way, a 1.8.9 player the 1.8 way. The blocks of 1.9 to 1.12 are in: a 1.8.9 player sees each of them as the nearest old block, and using it still does the real thing.
 
 | Works | Missing |
 |:--|:--|
 | World, blocks, chat, players and mobs | New items, mobs and world generation of 1.13 and later |
 | Inventory, crafting, chests, furnaces | The −64 to 319 world height |
-| Enchanting, anvil, beacon, brewing potions | Command suggestions and the recipe book |
+| Enchanting, anvil, beacon, brewing potions, command suggestions, recipe book | Versions 1.9 to 1.20.4 |
 | Blocks of 1.9 to 1.12: purpur, end stone bricks, concrete, terracotta, magma, beetroot, paths, shulker box storage, observers… | Dyeing shulker boxes |
 | Every block and item of 1.13 to 1.21 (592 blocks, 210 items), and deepslate, copper, cherry groves, netherite in new worlds | Armour trims, waterlogging, what many new items and function blocks do |
 | 1.9 combat for 1.21.1 players: cooldown, sweep, shields, totems, off hand, elytra | Eating from the off hand |
@@ -171,7 +171,7 @@ cargo-rattle build --release
 
 **3. Join**
 
-Open Minecraft **1.8.9** or **1.21.1**, choose *Multiplayer*, then *Direct Connect*, and enter `localhost:25565`.
+Open Minecraft **1.8.9**, or any version from **1.20.5** to **1.21.1**, choose *Multiplayer*, then *Direct Connect*, and enter `localhost:25565`.
 
 **4. Grant operator rights**
 

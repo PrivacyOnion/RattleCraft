@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""A 1.21.1 client (protocol 767) plays next to a 1.8.9 one.
+"""A 1.21.1 client (protocol 767), or a 1.20.6 one (766), plays next to a 1.8.9 one.
 
 The expected block states, items and entity types are the vanilla 1.21.1
 numbers, written here by hand so that the server's own tables are checked."""
@@ -135,7 +135,8 @@ def container(data, at, size, direct_from):
 
 
 class Modern:
-    def __init__(self, port, name):
+    def __init__(self, port, name, protocol=767):
+        self.protocol = protocol
         self.sock = socket.create_connection(("127.0.0.1", port), timeout=20)
         self.buffer = b""
         self.threshold = None
@@ -188,7 +189,7 @@ class Modern:
 
     # -- login and configuration
     def login(self, port):
-        self.send(0, varint(767) + string("127.0.0.1") + struct.pack(">H", port) + varint(2))
+        self.send(0, varint(self.protocol) + string("127.0.0.1") + struct.pack(">H", port) + varint(2))
         self.send(0, string(self.name) + bytes(16))
         pid, body = self.receive()
         check(pid == 3, f"expected Set Compression, got {pid} {body[:80]}")
@@ -339,8 +340,8 @@ class Modern:
         self.sock.close()
 
 
-def join(w):
-    m = Modern(w.srv.port, "Bob")        # Bob is an operator
+def join(w, protocol=767):
+    m = Modern(w.srv.port, "Bob", protocol)        # Bob is an operator
     check(m.wait(lambda: m.pos and m.blocks, 10), f"never spawned: pos {m.pos}, {len(m.blocks)} blocks")
     return m
 
@@ -367,6 +368,45 @@ def status():
         version = json.loads(text)["version"]
         check(version == {"name": "1.21.1", "protocol": 767}, f"status says {version}")
     return "the server list shows 1.21.1 to a 1.21.1 client"
+
+
+# 1.20.6 numbers some items differently: the diamond sword is one lower than in 1.21.1.
+OLDER_SWORD = 837
+
+
+@proof("1.20.6 : statut, registres et numéros d'objets")
+def older_version():
+    with Arena(size=16) as w:
+        s = socket.create_connection(("127.0.0.1", w.srv.port), timeout=5)
+        hello = varint(0) + varint(766) + string("127.0.0.1") + struct.pack(">H", w.srv.port) + varint(1)
+        s.sendall(varint(len(hello)) + hello + b"\x01\x00")
+        data = b""
+        while b'"players"' not in data:
+            got = s.recv(4096)
+            check(got, "no status")
+            data += got
+        s.close()
+        version = json.loads(data[data.index(b"{"):data.rindex(b"}") + 1])["version"]
+        check(version == {"name": "1.20.6", "protocol": 766}, f"status says {version}")
+        a = w.a
+        m = join(w, 766)
+        check(len(m.registries) == 8 and "minecraft:enchantment" not in m.registries, f"registries {m.registries}")
+        check(m.wait(lambda: m.block(8, 100, 8) == STONE, 10), f"platform is {m.block(8, 100, 8)}")
+        m.command("gamemode 1")
+        time.sleep(0.4)
+        m.creative(36, OLDER_SWORD, 1); m.send(0x2F, struct.pack(">h", 0))
+        time.sleep(1)
+        m.close()
+        time.sleep(0.8)
+        again = join(w, 766)
+        check(again.wait(lambda: again.slots.get(36) == (OLDER_SWORD, 1), 5), f"1.20.6 reads back {again.slots.get(36)}")
+        again.close()
+        time.sleep(0.8)
+        newer_one = join(w)
+        check(newer_one.wait(lambda: newer_one.slots.get(36) == (ITEM_SWORD, 1), 5),
+              f"1.21.1 reads {newer_one.slots.get(36)} for the same sword")
+        newer_one.close()
+    return "a 1.20.6 client joins, gets its own registries, and both versions read the same sword"
 
 
 @proof("1.21.1 : connexion, monde et blocs reliés à leurs voisins")
