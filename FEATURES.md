@@ -235,7 +235,7 @@
 > **Mesures v26** : RSS boot **1 956 Ko** / après bench **12 784 Ko**, ping médiane **0,024 ms**,
 > login+25 chunks froid **1 615,0 ms** / chaud **9,4 ms**, stress 50 statut **17,4 ms** (0 erreur).
 > **Score strict honnête après audit RC-11 (dénominateur exact 329, zéro faux vert) : 177 ✅, 145 🟡, 7 ❌ / 329 = 75.8 %**
-> (avant RC-11 : 294 ✅, 28 🟡, 7 ❌ = 93.6 % ; périmètre 1.8.9 offline : **77.5 % sur 322** ; audit complet : `docs/audit-rc11-294-greens.md`, 59 A / 118 B / 117 C rétrogradés en 🟡 ; 5/5 plugins hors dénominateur 329, audités en annexe).
+> (avant RC-11 : 294 ✅, 28 🟡, 7 ❌ = 93.6 % ; périmètre 1.8.9 offline : **77.5 % sur 322** ; audit RC-11, 59 A / 118 B / 117 C rétrogradés en 🟡 ; 5/5 plugins hors dénominateur 329, audités en annexe).
 > **v27 en cours : 321 ✅, 2 🟡, 6 ❌ / 329 = 97.9 %** (preuves en jeu : `tests/test_proof_*.py`).
 > Les 28 🟡 restants sont ceux dont la preuve live a échoué (ex. structures éloignées, TNT mèche 80t, randomTick/neige, spawner).
 > Les 7 ❌ (4 hors 1.8.9 + 3 bloqués sans TLS natif malgré `auth-proxy=` loopback prêt) restent documentés ligne par ligne.

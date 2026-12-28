@@ -16,6 +16,7 @@ use std::thread;
 use std::time::Duration;
 
 mod rules;
+mod savedir;
 mod bridge;
 mod blocks;
 mod bulk;
@@ -6277,30 +6278,12 @@ fn save_is_valid(text: &str) -> bool {
     false
 }
 
-#[unconfined]
-fn write_file_synced(path: &str, data: &[u8]) -> Result<(), String> {
-    let mut f = match std::fs::File::create(path) {
-        Ok(f) => f,
-        Err(e) => return Err(format!("create {}: {:?}", path, e)),
-    };
-    if let Err(e) = f.write_all(data) {
-        return Err(format!("write {}: {:?}", path, e));
-    }
-    if let Err(e) = f.flush() {
-        return Err(format!("flush {}: {:?}", path, e));
-    }
-    if let Err(e) = f.sync_all() {
-        return Err(format!("sync_all {}: {:?}", path, e));
-    }
-    Ok(())
-}
+// The world read from a single file of an earlier version: once saved as a
+// folder, that file is moved aside.
+static FROM_SINGLE_FILE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 #[unconfined]
 fn save_state(world: &World) -> bool {
-    let main_path = "rattlestone-state.txt";
-    let tmp_path = "rattlestone-state.txt.tmp";
-    let bak_path = "rattlestone-state.txt.bak";
-    let bak_tmp_path = "rattlestone-state.txt.bak.tmp";
     let save_lock = {
         let g = world.lock();
         Arc::clone(&g.save_lock)
@@ -6312,7 +6295,7 @@ fn save_state(world: &World) -> bool {
         let mut s = String::new();
         // v15: WORLDGEN 2 = Zoom/FuzzyZoom vanilla exacts ; les edits
         // d'un state v1 restent charges mais le terrain genere change.
-        s.push_str("WORLDGEN 3\nSAVEFORMAT 4\nMOBSAVED 1\n");
+        s.push_str("WORLDGEN 3\nSAVEFORMAT 5\nMOBSAVED 1\n");
         if worldgen::enabled() { s.push_str("GEN 121\n"); }
         s.push_str(&format!("WSPAWN {} {} {}\n", g.world_spawn.0, g.world_spawn.1, g.world_spawn.2));
         if g.dragon_defeated { s.push_str("DRAGON 1\n"); }
@@ -6429,37 +6412,14 @@ fn save_state(world: &World) -> bool {
             }
         }
         s.push_str(&v19_save_lines(&g));
-        let cksum = save_checksum(&s);
-        s.push_str(&format!("END_STATE {:016x}\n", cksum));
         (s, seq)
     };
-    if let Err(e) = write_file_synced(tmp_path, text.as_bytes()) {
-        let _ = std::fs::remove_file(tmp_path);
+    if let Err(e) = savedir::store(&text) {
         eprintln!("[save] ERREUR ecriture sauvegarde: {}", e);
         return false;
     }
-    if std::fs::metadata(main_path).is_ok() {
-        match std::fs::read_to_string(main_path) {
-            Ok(existing) if save_is_valid(&existing) => {
-                if let Err(e) = write_file_synced(bak_tmp_path, existing.as_bytes()) {
-                    let _ = std::fs::remove_file(bak_tmp_path);
-                    eprintln!("[save] ATTENTION: echec ecriture backup: {}", e);
-                } else if let Err(e) = std::fs::rename(bak_tmp_path, bak_path) {
-                    let _ = std::fs::remove_file(bak_tmp_path);
-                    eprintln!("[save] ATTENTION: echec rename backup: {:?}", e);
-                }
-            }
-            Ok(_) => {
-                eprintln!("[save] ATTENTION: {} existant invalide, backup existant conserve", main_path);
-            }
-            Err(e) => {
-                eprintln!("[save] ATTENTION: lecture {} impossible pour backup: {:?}", main_path, e);
-            }
-        }
-    }
-    if let Err(e) = std::fs::rename(tmp_path, main_path) {
-        eprintln!("[save] ERREUR rename: {:?}", e);
-        return false;
+    if FROM_SINGLE_FILE.swap(false, std::sync::atomic::Ordering::SeqCst) {
+        savedir::retire_single_file();
     }
     {
         let mut g = world.lock();
@@ -6529,13 +6489,16 @@ fn load_state(world: &World) {
         ("rattlestone-state.txt", "rattlestone-state.txt.bak", "rattlestone-state.txt.tmp")
     };
     // Un monde neuf a le terrain de la 1.21 ; un monde d'avant garde le sien.
-    if !has_new && !has_craft && !has_aura { worldgen::enable(); }
-    if !has_new && (has_craft || has_aura) {
-        println!("[save] ancienne sauvegarde {} lue, la prochaine sera rattlestone-state.txt", main_path);
+    let has_folder = savedir::exists();
+    if !has_folder && !has_new && !has_craft && !has_aura { worldgen::enable(); }
+    if !has_folder && !has_new && (has_craft || has_aura) {
+        println!("[save] ancienne sauvegarde {} lue, la prochaine sera dans {}/", main_path, savedir::DIR);
     }
     let mut loaded_text: Option<String> = None;
-    let main_exists = std::fs::metadata(main_path).is_ok();
-    if main_exists {
+    let main_exists = !has_folder && std::fs::metadata(main_path).is_ok();
+    if has_folder {
+        loaded_text = savedir::load();
+    } else if main_exists {
         match std::fs::read_to_string(main_path) {
             Ok(t) if save_is_valid(&t) => {
                 loaded_text = Some(t);
@@ -6582,6 +6545,7 @@ fn load_state(world: &World) {
         Some(t) => t,
         None => return,
     };
+    if !has_folder && has_new { FROM_SINGLE_FILE.store(true, std::sync::atomic::Ordering::SeqCst); }
     let mut g = world.lock();
     let mut last_villager_eid: i32 = -1;
     for line in text.lines() {
@@ -11978,7 +11942,7 @@ fn admin_send_admin_state(tx: &Arc<net::Link>, world: &World, eid: i32, name: &s
     }
 }
 
-// ---------- Persistance (lignes du fichier rattlestone-state.txt) ----------
+// ---------- Persistance (lignes de la sauvegarde, voir savedir.rt) ----------
 fn admin_save_lines(g: &Shared) -> String {
     let mut lines: Vec<String> = Vec::new();
     for e in g.ops.iter() {

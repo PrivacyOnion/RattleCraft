@@ -20,7 +20,7 @@ NOTES = """Rattlestone {version}
 3. To become operator, type in the server window: op YourName
 
 The first start writes server.properties, the settings file, next to the server.
-The world is saved in rattlestone-state.txt: copy that file to back it up.
+The world is saved in the save folder: copy it to back it up.
 To stop, type stop in the server window.
 
 Needs a 64-bit Intel or AMD processor with AVX2.

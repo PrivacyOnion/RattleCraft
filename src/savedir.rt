@@ -1,0 +1,239 @@
+// The world on disk, one folder instead of one file:
+//
+//   save/level.txt            time, weather, spawn point, generator
+//   save/overworld/r.X.Z.txt  blocks changed, by region of 512 x 512
+//   save/nether/  save/end/
+//   save/containers.txt       chests, furnaces, signs...
+//   save/players/<name>.txt   one file per player, ender chest included
+//   save/entities.txt         mobs, villagers, dropped items
+//   save/progress.txt         advancements
+//   save/server.txt           operators, whitelist, bans, scoreboard, teams
+//   save/manifest.txt         checksum of every file above
+//
+// Each line keeps the form it had in the single file, so loading is unchanged:
+// the files are read back in the order above and handed to the same parser.
+//
+// A save is written whole in save.tmp, then swapped in by renaming, and the one
+// before is kept in save.bak. A crash leaves at least one complete save.
+
+use std::collections::HashMap;
+use std::io::Write;
+
+pub const DIR: &str = "save";
+const TMP: &str = "save.tmp";
+const BAK: &str = "save.bak";
+const DAMAGED: &str = "save.damaged";
+const MANIFEST: &str = "manifest.txt";
+
+const README: &str = "This is the world. Each file is described by its name.\n\n\
+To back it up, copy the whole folder. To edit it by hand: stop the server, make\n\
+your change, then delete manifest.txt, or the change is taken for damage and the\n\
+previous save (save.bak) is loaded instead.\n";
+
+#[unconfined]
+fn write_synced(path: &str, data: &[u8]) -> Result<(), String> {
+    let mut f = match std::fs::File::create(path) {
+        Ok(f) => f,
+        Err(e) => return Err(format!("create {}: {:?}", path, e)),
+    };
+    if let Err(e) = f.write_all(data) { return Err(format!("write {}: {:?}", path, e)); }
+    if let Err(e) = f.flush() { return Err(format!("flush {}: {:?}", path, e)); }
+    if let Err(e) = f.sync_all() { return Err(format!("sync_all {}: {:?}", path, e)); }
+    Ok(())
+}
+
+// A player's file name: only characters every system accepts. Two names that
+// give the same one share the file, which is fine: every line carries its name.
+fn file_name(player: &str) -> String {
+    let mut out = String::new();
+    for c in player.chars().take(40) {
+        if c.is_ascii_alphanumeric() || c == '_' { out.push(c.to_ascii_lowercase()); }
+        else { out.push('-'); }
+    }
+    let device = matches!(out.as_str(), "" | "con" | "prn" | "aux" | "nul")
+        || (out.len() == 4 && (out.starts_with("com") || out.starts_with("lpt")));
+    if device { format!("_{}", out) } else { out }
+}
+
+// The file a line belongs to.
+fn home_of(line: &str) -> String {
+    let mut words = line.split_whitespace();
+    let kind = words.next().unwrap_or("");
+    match kind {
+        "WORLDGEN" | "SAVEFORMAT" | "MOBSAVED" | "GEN" | "WSPAWN" | "DRAGON" | "T" | "SETTLED" => "level.txt".to_string(),
+        "E" => {
+            let folder = match words.next().unwrap_or("0") { "-1" => "nether", "1" => "end", _ => "overworld" };
+            let x = words.next().unwrap_or("0").parse::<i32>().unwrap_or(0);
+            let _y = words.next();
+            let z = words.next().unwrap_or("0").parse::<i32>().unwrap_or(0);
+            format!("{}/r.{}.{}.txt", folder, x >> 9, z >> 9)
+        }
+        "C" | "FU" | "BR" | "FUS" | "BRT" | "BEA" | "SIGN" | "NOTE" | "DEC" | "MAUX" => "containers.txt".to_string(),
+        "P" | "P2" | "PINV" | "POFF" | "PCUR" | "PEFF" | "EC" => {
+            format!("players/{}.txt", file_name(words.next().unwrap_or("")))
+        }
+        "M2" | "VILL" | "ITEM" | "FALL" => "entities.txt".to_string(),
+        "ACH" | "CREDITS" => "progress.txt".to_string(),
+        _ => "server.txt".to_string(),
+    }
+}
+
+// The order the parser needs: the header first, and a villager after its mob.
+fn rank(path: &str) -> u8 {
+    match path {
+        "level.txt" => 0,
+        p if p.starts_with("overworld/") => 1,
+        p if p.starts_with("nether/") => 2,
+        p if p.starts_with("end/") => 3,
+        "containers.txt" => 4,
+        p if p.starts_with("players/") => 5,
+        "entities.txt" => 6,
+        "progress.txt" => 7,
+        _ => 8,
+    }
+}
+
+fn split(text: &str) -> Vec<(String, String)> {
+    let mut files: HashMap<String, String> = HashMap::new();
+    for line in text.lines() {
+        let file = files.entry(home_of(line)).or_insert_with(String::new);
+        file.push_str(line);
+        file.push('\n');
+    }
+    let mut out: Vec<(String, String)> = Vec::new();
+    for (path, body) in files.iter() { out.push((path.clone(), body.clone())); }
+    out.sort_by(|a, b| (rank(&a.0), &a.0).cmp(&(rank(&b.0), &b.0)));
+    out
+}
+
+pub fn exists() -> bool {
+    [DIR, TMP, BAK].iter().any(|d| std::fs::metadata(d).is_ok())
+}
+
+// Every file the manifest names, joined; None if one is missing or changed.
+#[unconfined]
+fn read_listed(dir: &str, manifest: &str) -> Option<String> {
+    let mut text = String::new();
+    let mut count: usize = 0;
+    for line in manifest.lines() {
+        let mut words = line.split_whitespace();
+        let first = words.next()?;
+        let second = words.next()?;
+        if first == "END" {
+            return if second.parse::<usize>().ok()? == count { Some(text) } else { None };
+        }
+        if second.contains("..") { return None; }
+        let body = std::fs::read_to_string(format!("{}/{}", dir, second)).ok()?;
+        if u64::from_str_radix(first, 16).ok()? != crate::save_checksum(&body) { return None; }
+        text.push_str(&body);
+        count += 1;
+    }
+    None
+}
+
+// The files of a folder whose manifest was removed to edit it by hand.
+#[unconfined]
+fn read_found(dir: &str) -> Option<String> {
+    let mut paths: Vec<String> = Vec::new();
+    for folder in ["", "overworld/", "nether/", "end/", "players/"].iter() {
+        if let Ok(entries) = std::fs::read_dir(format!("{}/{}", dir, folder)) {
+            for entry in entries.flatten() {
+                let name = entry.file_name().to_string_lossy().to_string();
+                if name.ends_with(".txt") && name != MANIFEST && name != "README.txt" {
+                    paths.push(format!("{}{}", folder, name));
+                }
+            }
+        }
+    }
+    if !paths.iter().any(|p| p == "level.txt") { return None; }
+    paths.sort_by(|a, b| (rank(a), a).cmp(&(rank(b), b)));
+    let mut text = String::new();
+    for path in paths.iter() {
+        text.push_str(&std::fs::read_to_string(format!("{}/{}", dir, path)).ok()?);
+        if !text.ends_with('\n') { text.push('\n'); }
+    }
+    Some(text)
+}
+
+#[unconfined]
+fn read(dir: &str, whole_only: bool) -> Option<String> {
+    match std::fs::read_to_string(format!("{}/{}", dir, MANIFEST)) {
+        Ok(manifest) => read_listed(dir, &manifest),
+        Err(_) => if whole_only { None } else { read_found(dir) },
+    }
+}
+
+/// The newest complete save, as the lines of the single-file format.
+#[unconfined]
+pub fn load() -> Option<String> {
+    let main = std::fs::metadata(DIR).is_ok();
+    if main {
+        if let Some(text) = read(DIR, false) { return Some(text); }
+        eprintln!("[save] ATTENTION: {} endommage/invalide, tentative de repli sur {}", DIR, BAK);
+    }
+    // Without save/, a finished save.tmp is newer than save.bak: the server
+    // stopped between the two renames.
+    let order = if main { [(BAK, false), (TMP, true)] } else { [(TMP, true), (BAK, false)] };
+    for (dir, whole_only) in order.iter() {
+        if let Some(text) = read(dir, *whole_only) {
+            eprintln!("[save] restaure depuis {}", dir);
+            return Some(text);
+        }
+    }
+    if main { eprintln!("[save] ERREUR: aucune sauvegarde valide trouvee"); }
+    None
+}
+
+#[unconfined]
+fn write_tree(text: &str) -> Result<(), String> {
+    let _ = std::fs::remove_dir_all(TMP);
+    if let Err(e) = std::fs::create_dir_all(TMP) { return Err(format!("create {}: {:?}", TMP, e)); }
+    let mut manifest = String::new();
+    let files = split(text);
+    for (path, body) in files.iter() {
+        if let Some(slash) = path.find('/') {
+            let folder = format!("{}/{}", TMP, &path[..slash]);
+            if let Err(e) = std::fs::create_dir_all(&folder) { return Err(format!("create {}: {:?}", folder, e)); }
+        }
+        write_synced(&format!("{}/{}", TMP, path), body.as_bytes())?;
+        manifest.push_str(&format!("{:016x} {}\n", crate::save_checksum(body), path));
+    }
+    manifest.push_str(&format!("END {}\n", files.len()));
+    write_synced(&format!("{}/README.txt", TMP), README.as_bytes())?;
+    // Written last: its presence says the folder is complete.
+    write_synced(&format!("{}/{}", TMP, MANIFEST), manifest.as_bytes())
+}
+
+#[unconfined]
+pub fn store(text: &str) -> Result<(), String> {
+    if let Err(e) = write_tree(text) {
+        let _ = std::fs::remove_dir_all(TMP);
+        return Err(e);
+    }
+    if std::fs::metadata(DIR).is_ok() {
+        // A damaged save is set aside, never rotated over the good backup.
+        let aside = if read(DIR, false).is_some() { BAK } else { DAMAGED };
+        let _ = std::fs::remove_dir_all(aside);
+        if let Err(e) = std::fs::rename(DIR, aside) { return Err(format!("rename {} {}: {:?}", DIR, aside, e)); }
+    }
+    if let Err(e) = std::fs::rename(TMP, DIR) { return Err(format!("rename {} {}: {:?}", TMP, DIR, e)); }
+    Ok(())
+}
+
+/// The single-file save of an earlier version has been read and saved again:
+/// move it out of the way, without destroying it.
+#[unconfined]
+pub fn retire_single_file() {
+    let _ = std::fs::create_dir_all("old-save");
+    for name in ["rattlestone-state.txt", "rattlestone-state.txt.bak", "rattlestone-state.txt.tmp"].iter() {
+        if std::fs::metadata(name).is_err() { continue; }
+        let mut target = format!("old-save/{}", name);
+        let mut n = 2;
+        while std::fs::metadata(&target).is_ok() {
+            target = format!("old-save/{}.{}", name, n);
+            n += 1;
+        }
+        let _ = std::fs::rename(name, &target);
+    }
+    println!("[save] le monde est maintenant dans {}/ ; l'ancien fichier est garde dans old-save/", DIR);
+}

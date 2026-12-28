@@ -3,6 +3,8 @@
 from prooflib import *
 import math
 import struct
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _savefile import read_save
 
 Y = FLOOR + 1
 
@@ -333,10 +335,10 @@ def save_on_stop():
 @proof("Autosave périodique si modifications")
 def autosave():
     with Arena() as w:
-        w.a.setblock(9, FLOOR + 3, 9, 57); path = os.path.join(w.srv.tmpdir, "rattlestone-state.txt")
+        w.a.setblock(9, FLOOR + 3, 9, 57)
         want = f"9 {FLOOR + 3} 9 {57 << 4}"; t = time.monotonic(); text = ""
         while time.monotonic() - t < 75 and want not in text:
-            time.sleep(1); text = open(path).read() if os.path.exists(path) else ""
+            time.sleep(1); text = read_save(w.srv.tmpdir)
         check(want in text, "block not in the save file after 75 s")
         dt = time.monotonic() - t; w.srv.proc.kill(); w.srv.proc.wait(); w.srv.log_f.close()
         for p in w.players: p.close()

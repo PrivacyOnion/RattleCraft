@@ -777,7 +777,7 @@ async function edit(path) {
   opened = path;
   $("text").value = found.text;
   original = $("text").value;
-  $("editing").textContent = path + (path === "rattlestone-state.txt" ? " — le serveur réécrit ce fichier tant qu'il tourne" : "");
+  $("editing").textContent = path + (path.startsWith("save/") ? " — le serveur réécrit le monde tant qu'il tourne" : "");
   $("browser").hidden = true;
   $("editor").hidden = false;
   $("text").setSelectionRange(0, 0);

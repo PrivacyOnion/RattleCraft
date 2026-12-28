@@ -33,7 +33,8 @@ import urllib.parse
 import zipfile
 
 PAGE = (pathlib.Path(__file__).with_name("page.html")).read_bytes()
-STATE_FILE = "rattlestone-state.txt"
+WORLD = "save"                          # the world folder
+SINGLE_FILE = "rattlestone-state.txt"   # the world of an earlier version
 EDITABLE = ("server.properties", "whitelist.txt", "ops.txt")
 SESSION_SECONDS = 7 * 24 * 3600
 PROGRAM = ("rattlestone", "rattlestone.new", ".version")   # never written from the file page
@@ -308,24 +309,50 @@ class Server:
         percent = 100 * (cpu - before) / (now - then) if then and now > then and cpu >= before else 0.0
         return round(percent, 1), round(pages * os.sysconf("SC_PAGE_SIZE") / 1e6, 1)
 
+    def archive_world(self, prefix: str) -> str | None:
+        """Copy the world into backups/; its name, or None when there is none."""
+        folder = self.home / "backups"
+        folder.mkdir(exist_ok=True)
+        stamp = time.strftime("%Y%m%d-%H%M%S")
+        world, single = self.dir / WORLD, self.dir / SINGLE_FILE
+        if world.is_dir():
+            target = folder / f"{prefix}-{stamp}.zip"
+            partial = folder / f"{prefix}-{stamp}.part"
+            # The server swaps the folder when it saves: start over if that happened meanwhile.
+            for _ in range(5):
+                try:
+                    before = (world / "manifest.txt").stat().st_mtime_ns
+                    with zipfile.ZipFile(partial, "w", zipfile.ZIP_DEFLATED) as archive:
+                        for file in sorted(world.rglob("*")):
+                            if file.is_file():
+                                archive.write(file, file.relative_to(self.dir))
+                    if (world / "manifest.txt").stat().st_mtime_ns == before:
+                        os.replace(partial, target)
+                        return target.name
+                except FileNotFoundError:
+                    pass
+                time.sleep(1)
+            partial.unlink(missing_ok=True)
+            return None
+        if single.is_file():
+            target = folder / f"{prefix}-{stamp}.txt"
+            shutil.copy2(single, target)
+            return target.name
+        return None
+
     def backup(self) -> str:
-        world = self.dir / STATE_FILE
         if self.running():
             self.command("save-all")
             time.sleep(2)
-        if not world.is_file():
-            return "Pas encore de monde à sauvegarder"
-        folder = self.home / "backups"
-        folder.mkdir(exist_ok=True)
-        name = time.strftime("monde-%Y%m%d-%H%M%S.txt")
-        shutil.copy2(world, folder / name)
-        return "Sauvegarde " + name
+        name = self.archive_world("monde")
+        return "Sauvegarde " + name if name else "Pas encore de monde à sauvegarder"
 
     def backups(self) -> list:
         folder = self.home / "backups"
         if not folder.is_dir():
             return []
-        return [{"name": p.name, "size": p.stat().st_size} for p in sorted(folder.glob("*.txt"), reverse=True)]
+        found = [p for p in folder.iterdir() if p.suffix in (".zip", ".txt")]
+        return [{"name": p.name, "size": p.stat().st_size} for p in sorted(found, key=lambda p: p.stat().st_mtime, reverse=True)]
 
     def backup_path(self, name: str):
         # only a name that is in the list: nothing to escape the folder with
@@ -337,10 +364,22 @@ class Server:
             return "Sauvegarde inconnue"
         if self.running():
             return "Arrête le serveur avant de restaurer"
-        world = self.dir / STATE_FILE
-        if world.is_file():
-            shutil.copy2(world, self.home / "backups" / time.strftime("avant-restauration-%Y%m%d-%H%M%S.txt"))
-        shutil.copy2(source, world)
+        if source.suffix == ".zip":
+            with zipfile.ZipFile(source) as archive:
+                names = archive.namelist()
+                if f"{WORLD}/level.txt" not in names or any(
+                        not n.startswith(WORLD + "/") or ".." in n.split("/") for n in names):
+                    return "Cette archive n'est pas une sauvegarde du monde"
+        self.archive_world("avant-restauration")
+        for folder in (WORLD, WORLD + ".tmp", WORLD + ".bak"):
+            shutil.rmtree(self.dir / folder, ignore_errors=True)
+        for extra in ("", ".bak", ".tmp"):
+            (self.dir / (SINGLE_FILE + extra)).unlink(missing_ok=True)
+        if source.suffix == ".zip":
+            with zipfile.ZipFile(source) as archive:
+                archive.extractall(self.dir)
+        else:
+            shutil.copy2(source, self.dir / SINGLE_FILE)   # the server turns it into a folder
         return "Monde restauré depuis " + name
 
     def update(self) -> str:

@@ -62,6 +62,10 @@ called AURA-Rattle, are in [docs/history](docs/history/CHANGELOG-aura-v2-v26.md)
 
 ### Changed
 
+- **The world is a folder.** `save/` holds one file per region, per player and per kind of data, instead of a
+  single `rattlestone-state.txt`. An existing world is converted at its first save, and the old file is kept
+  in `old-save/`. Going back to an older version means restoring that file.
+- The internal issue scripts and audit report are no longer in the repository.
 - The default port is 25565, Minecraft's own, instead of 25566.
 - `premium=true` takes its randomness from the system call, which also exists on Windows.
 - **The project is RattleCraft everywhere.** The binary is `target/release/rattlecraft`

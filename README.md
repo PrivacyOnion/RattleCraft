@@ -50,14 +50,14 @@ The target is simple to state and hard to reach: **behave exactly like vanilla 1
 
 ## Size
 
-**100,680 lines** of code and documentation.
+**99,843 lines** of code and documentation.
 
 | Part | Files | Lines |
 |:--|--:|--:|
-| The server, in Rattle | 32 | 63,940 |
-| Tests, tools and benchmark, in Python | 83 | 32,267 |
-| Documentation | 16 | 4,473 |
-| **Total** | **131** | **100,680** |
+| The server, in Rattle | 33 | 64,143 |
+| Tests, tools and benchmark, in Python | 84 | 32,387 |
+| Documentation | 14 | 3,313 |
+| **Total** | **131** | **99,843** |
 
 <sub>Every line of the tracked <code>.rt</code>, <code>.py</code> and <code>.md</code> files, blank lines and comments included. Generated tables, images and saves are not counted.</sub>
 
@@ -147,7 +147,7 @@ A 1.21.1 client plays in the same world as 1.8.9 players (1.21, 1.20.6 and 1.20.
 | Blocks of 1.9 to 1.12: purpur, end stone bricks, concrete, terracotta, magma, beetroot, paths, shulker box storage, observers… | Dyeing shulker boxes |
 | Every block and item of 1.13 to 1.21 (592 blocks, 210 items), and deepslate, copper, cherry groves, netherite in new worlds | Armour trims, waterlogging |
 | The mobs added after 1.8, trident, crossbow, mace, and the newer function blocks | Some mob details |
-| 1.9 combat for 1.21.1 players: cooldown, sweep, shields, totems, off hand, elytra | A play-through with the official client |
+| 1.9 combat for 1.21.1 players: cooldown, sweep, shields, totems, off hand, elytra | |
 | Villager trading, books, maps | |
 | Signs, scoreboards, titles, boss bars | |
 | Particles, sounds, explosions, riding | |
@@ -212,7 +212,25 @@ A fresh server starts with **no operators** — players have level `0` until you
   help
   ```
 
-The world is saved in `rattlestone-state.txt`, in the folder where you start the server. If only an old `rattlecraft-state.txt` or `aura-rattle-state.txt` is there, it is loaded once and left untouched.
+### The world on disk
+
+The world is in the `save` folder, next to where you start the server:
+
+```text
+save/
+  level.txt          time, weather, spawn point
+  overworld/         blocks changed, one file per 512 x 512 region
+  nether/  end/
+  containers.txt     chests, furnaces, signs
+  players/           one file per player, inventory and ender chest
+  entities.txt       mobs, villagers, dropped items
+  progress.txt       advancements
+  server.txt         operators, whitelist, bans, scoreboard, teams
+```
+
+To back it up, copy the folder; `save.bak` is the save before the last one. To edit it by hand, stop the
+server, make the change, then delete `save/manifest.txt`. A world saved by an earlier version, in a single
+file, is converted at the first save and the old file is kept in `old-save/`.
 
 > [!NOTE]
 > With `premium=false` (the default), anyone can join under any username: set `premium=true`, or pair operator rights with the whitelist.
@@ -261,7 +279,7 @@ For a server icon, put a 64 × 64 `server-icon.png` in the same folder. There is
 Rattlestone is an experiment. It is fun to run with friends on a private network, and not ready for the open internet.
 
 - **Names are not verified unless `premium=true`.** In offline mode anyone can join under any name: use the whitelist, and put the server behind a VPN or a trusted tunnel. The premium login uses the server's own RSA and AES code, which nobody has audited, and has not been tried with a real account.
-- **It has not been played through with the real game client**, in either version. Tests speak the protocol directly.
+- **Most of it is tested by programs that speak the protocol,** not by hours of play. Report what feels wrong with the real client.
 - **Rattle itself is a research preview.** Its authors say it is unaudited and not meant for production.
 
 <br>

@@ -40,10 +40,13 @@ main() {
     say "Compilation"
     (cd "$source" && cargo-rattle build --release)
 
-    local world="$HOME_DIR/server/rattlestone-state.txt"
-    if [ -f "$world" ]; then
-        mkdir -p "$HOME_DIR/backups"
-        cp "$world" "$HOME_DIR/backups/avant-maj-$(date +%Y%m%d-%H%M%S).txt"
+    local server="$HOME_DIR/server" stamp
+    stamp=$(date +%Y%m%d-%H%M%S)
+    mkdir -p "$HOME_DIR/backups"
+    if [ -d "$server/save" ]; then
+        (cd "$server" && python3 -m zipfile -c "$HOME_DIR/backups/avant-maj-$stamp.zip" save)
+    elif [ -f "$server/rattlestone-state.txt" ]; then
+        cp "$server/rattlestone-state.txt" "$HOME_DIR/backups/avant-maj-$stamp.txt"
     fi
     cp "$source/target/release/rattlestone" "$binary.new"
     mv "$binary.new" "$binary"

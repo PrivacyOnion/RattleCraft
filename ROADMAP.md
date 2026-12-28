@@ -76,7 +76,7 @@ In the tables below, ✅ is done and tested, 🟡 is partly done, ⬜ is open.
 
 > **Finish line:** every green line has a test that a real vanilla 1.8.9 server would also pass.
 
-The scoreboard dropped from 294 to 177 with the [audit](docs/audit-rc11-294-greens.md). That is the point: a lower number that is true is worth more. It lists the 117 lines to prove again.
+The scoreboard dropped from 294 to 177 with the RC-11 audit. That is the point: a lower number that is true is worth more. It left 117 lines to prove again.
 
 | Issue | Work | Priority | State |
 |:--|:--|:--:|:--|
@@ -211,4 +211,4 @@ modern game expects.
 4. Fix the code and run every suite.
 5. Update the scoreboard in the same pull request.
 
-Full descriptions of every item are in the [issue playbook](agents/CREATE-ISSUES.md#catalogue).
+Each item is tracked in the [issues](https://github.com/PrivacyOnion/Rattlestone/issues).

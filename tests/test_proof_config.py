@@ -6,6 +6,8 @@ import struct
 import time
 
 from prooflib import *
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _savefile import read_save
 
 Y = FLOOR + 1
 
@@ -83,7 +85,7 @@ def small_settings():
         again.join(mode=1)
         check(getattr(again, "joined_in", None) == 0, f"rejoined in mode {getattr(again, 'joined_in', None)}")
         again.cmd("/save-all", 1.0)
-        state = open(os.path.join(w.srv.tmpdir, "rattlestone-state.txt")).read()
+        state = read_save(w.srv.tmpdir)
         check("AO Dave 2" in state.splitlines(), "/op did not give level 2")
         try:
             socket.create_connection(("127.0.0.2", w.srv.port), timeout=1).close()

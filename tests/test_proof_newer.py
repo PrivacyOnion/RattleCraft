@@ -12,7 +12,10 @@ import prooflib
 from test_proof_modern import Modern, container, read_varint, show, varint
 from test_proof_craft import craft_here
 prooflib.PROOFS.clear()  # that module's proofs are run by its own suite
+import shutil
 from prooflib import *
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _savefile import read_save
 
 Y = 101
 ROOT = Path(__file__).resolve().parent.parent
@@ -513,16 +516,18 @@ def terrain():
         # a world saved before this keeps its old terrain
         a.cmd("/overworld", 1.0)
         a.cmd("/save-all", 1.0)
-        state = Path(w.srv.tmpdir) / "rattlestone-state.txt"
+        home = Path(w.srv.tmpdir)
         for p in w.players:
             p.close()
         w.players = []
         w.srv.stop_keep()
-        text = state.read_text()
+        level = home / "save" / "level.txt"
+        text = level.read_text()
         check("GEN 121\n" in text, "a new world does not note its generator")
-        state.write_text(text.replace("GEN 121\n", ""))
-        for extra in (".bak", ".tmp"):
-            Path(str(state) + extra).unlink(missing_ok=True)
+        # edited by hand: without its manifest the folder is taken as it is
+        level.write_text(text.replace("GEN 121\n", ""))
+        (home / "save" / "manifest.txt").unlink()
+        shutil.rmtree(home / "save.bak", ignore_errors=True)
         w.srv.start()
         w.a = a = w.player("Anna")
         a.tp(56.5, Y, 56.5)

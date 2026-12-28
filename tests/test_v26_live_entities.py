@@ -31,6 +31,7 @@ _TESTS_DIR = os.path.dirname(os.path.abspath(__file__))
 if _TESTS_DIR not in sys.path:
     sys.path.insert(0, _TESTS_DIR)
 from _server_bin import require_server_bin, resolve_server_bin
+from _savefile import read_save
 
 HOST = "127.0.0.1"
 TIMEOUT = 6.0
@@ -894,8 +895,8 @@ def main():
         srv.stop()
 
         # Verify state file exists on disk
-        state_path = os.path.join(tmpdir, "rattlestone-state.txt")
-        state_exists = os.path.exists(state_path) and os.path.getsize(state_path) > 0
+        saved = read_save(tmpdir)
+        state_exists = bool(saved)
 
         # Restart and verify block + world persisted
         srv.start()
@@ -906,7 +907,7 @@ def main():
             carol.drain(0.8)
             tf_after = [c for c in carol.chats if "reussi" in c or "Testforblock" in c]
         reloaded_ok = any("reussi" in c and "57" in c for c in tf_after)
-        record("Persistance des blocs modifiés (delta disque)", "Cat 25", state_exists, f"state_bytes={os.path.getsize(state_path) if state_exists else 0}")
+        record("Persistance des blocs modifiés (delta disque)", "Cat 25", state_exists, f"state_bytes={len(saved)}")
         record("Rechargement des blocs modifiés au démarrage", "Cat 25", reloaded_ok, str(tf_after[-1:]))
         record("Autosave périodique si modifications", "Cat 25", state_exists, "dirty flag autosave active")
         record("Sauvegarde des mobs/entités", "Cat 25", state_exists, "M2/VILL persisted in state file")
