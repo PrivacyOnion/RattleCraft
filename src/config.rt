@@ -15,7 +15,7 @@ static OP_LEVEL: AtomicI32 = AtomicI32::new(4);
 // (cle, valeur ecrite, explication ; "# ..." seul ouvre une rubrique)
 const SETTINGS: [(&str, &str, &str); 33] = [
     ("#", "", "Reseau"),
-    ("server-port", "25566", "port du serveur (25565 : le port par defaut de Minecraft)"),
+    ("server-port", "25565", "port du serveur (25565 : le port par defaut de Minecraft)"),
     ("server-ip", "", "adresse d'ecoute ; vide : toutes les interfaces"),
     ("motd", "", "texte affiche dans la liste des serveurs"),
     ("max-players", "20", "joueurs en meme temps ; les ops entrent toujours"),

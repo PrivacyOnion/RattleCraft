@@ -50,14 +50,14 @@ The target is simple to state and hard to reach: **behave exactly like vanilla 1
 
 ## Size
 
-**100,438 lines** of code and documentation.
+**100,680 lines** of code and documentation.
 
 | Part | Files | Lines |
 |:--|--:|--:|
-| The server, in Rattle | 32 | 63,943 |
-| Tests, tools and benchmark, in Python | 81 | 32,069 |
-| Documentation | 14 | 4,426 |
-| **Total** | **127** | **100,438** |
+| The server, in Rattle | 32 | 63,940 |
+| Tests, tools and benchmark, in Python | 83 | 32,267 |
+| Documentation | 16 | 4,473 |
+| **Total** | **131** | **100,680** |
 
 <sub>Every line of the tracked <code>.rt</code>, <code>.py</code> and <code>.md</code> files, blank lines and comments included. Generated tables, images and saves are not counted.</sub>
 
@@ -156,56 +156,45 @@ A 1.21.1 client plays in the same world as 1.8.9 players (1.21, 1.20.6 and 1.20.
 
 ## Run it
 
-You need **Linux x86-64 with AVX2** and **Python 3.11 or newer**.
+You need a **64-bit Intel or AMD processor with AVX2** (most PCs since 2013).
 
-**1. Install Rattle (`v0.1.0-preview.2`)**
+### Download
 
-Rattlestone is built and tested against Rattle **`v0.1.0-preview.2`** (`commit af85f4ed9041`, `rattle-foundation/rattle`).
+1. Get the archive for your system from the [releases page](https://github.com/PrivacyOnion/RattleCraft/releases): Windows (`.zip`) or Linux (`.tar.gz`). A `.sha256` file beside it lets you check the download.
+2. Unpack it and run `start.bat` (Windows) or `./start.sh` (Linux). There is nothing to install.
+3. In Minecraft **1.8.9** to **1.12.2**, or **1.20.5** to **1.21.1**, choose *Multiplayer*, then *Direct Connect*, and enter `localhost`.
+
+The Windows program is not code-signed, so SmartScreen may warn on the first start. There is no macOS build: Rattle does not target it yet.
+
+### Build from source
+
+Needs Python 3.11 or newer and Rattle **`v0.1.0-preview.2`** (`commit af85f4ed9041`).
 
 ```sh
 curl -fsSL https://rattle-foundation.github.io/install.sh | sh -s -- --version v0.1.0-preview.2
 . ~/.rattle/env
-cargo-rattle --version # expected: cargo rattle 0.1.0-preview.2+af85f4ed9041
-```
 
-**2. Build and start the server**
-
-```sh
 git clone https://github.com/PrivacyOnion/RattleCraft.git
 cd RattleCraft
 cargo-rattle build --release
-./target/release/rattlestone 25565
+./target/release/rattlestone
 ```
 
-> [!TIP]
-> On a Linux box (mini PC, VPS) one command installs the server, a web panel (start/stop, console,
-> players, file explorer with an editor, drag and drop and zip downloads, every setting, backups, update)
-> and starts both at boot. Run it as your normal user:
->
-> ```sh
-> bash <(curl -fsSL https://raw.githubusercontent.com/PrivacyOnion/RattleCraft/claude/awesome-archimedes-uxq2cz/panel/install.sh)
-> ```
->
-> To update later, without installing anything again (the world and settings are kept):
->
-> ```sh
-> bash ~/rattlestone/source/panel/update.sh
-> ```
->
-> The panel is on port `8080`, plain HTTP: keep it on your home network and do not forward that port.
+On Windows, install Rattle with `install.ps1` from the same site.
 
-**3. Join**
+### Web panel (optional)
 
-Open Minecraft **1.8.9** to **1.12.2**, or **1.20.5** to **1.21.1**, choose *Multiplayer*, then *Direct Connect*, and enter `localhost:25565`.
+The server does not need it. To run a dedicated Linux machine from a browser, see [docs/PANEL.md](docs/PANEL.md).
 
-**4. Grant operator rights**
+### Grant operator rights
+
 
 A fresh server starts with **no operators** — players have level `0` until you explicitly promote someone. Use any of these three ways:
 
 - **Command line** (repeatable, overrides saved level):
   ```sh
-  ./target/release/rattlestone 25565 --op YourName
-  ./target/release/rattlestone 25565 --op=Alice:4 --op Bob:2
+  ./rattlestone --op YourName
+  ./rattlestone --op=Alice:4 --op Bob:2
   ```
 - **`ops.txt`** next to where you start the server (one player per line, optional `:level` from `0` to `4`, default `4`, `#` comments; merged without duplicates and keeps existing operators from `rattlestone-state.txt`):
   ```
@@ -240,7 +229,7 @@ in-game command set. Restart after a change.
 | Key | Default | Notes |
 |:--|:--|:--|
 | `premium` | `false` | `true`: only bought Minecraft accounts, encrypted, with their skin. Needs `curl`. `online-mode` is accepted too. |
-| `server-port` | `25566` | Vanilla uses 25565. A port on the command line wins. |
+| `server-port` | `25565` | A port on the command line wins. |
 | `server-ip` | all | Address listened on |
 | `motd` | `Rattlestone v26 …` | Text in the server list |
 | `max-players` | `20` | From 1 to 1000 |

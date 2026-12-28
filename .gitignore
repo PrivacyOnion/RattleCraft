@@ -11,3 +11,4 @@ plugins/*.state
 profile-results-*.txt
 target/
 agents/reports/
+dist/

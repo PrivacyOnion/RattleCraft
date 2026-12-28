@@ -43,11 +43,11 @@ pub fn premium() -> bool {
 pub fn enable(session: &str) -> Result<(), String> {
     let found = Command::new("curl").arg("--version").stdin(Stdio::null()).output();
     if !found.map(|o| o.status.success()).unwrap_or(false) {
-        return Err("premium=true demande la commande curl (sudo apt install curl)".to_string());
+        return Err("premium=true demande la commande curl".to_string());
     }
     let mut rng = match crate::rng_from_entropy() {
         Some(r) => r,
-        None => return Err("premium=true : /dev/urandom illisible".to_string()),
+        None => return Err("premium=true : pas de generateur aleatoire du systeme".to_string()),
     };
     let key = crate::rsa_keygen_1024(&mut rng);
     let public = crate::spki_der(&key.n, &key.e);

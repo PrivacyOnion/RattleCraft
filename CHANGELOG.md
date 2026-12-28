@@ -62,6 +62,8 @@ called AURA-Rattle, are in [docs/history](docs/history/CHANGELOG-aura-v2-v26.md)
 
 ### Changed
 
+- The default port is 25565, Minecraft's own, instead of 25566.
+- `premium=true` takes its randomness from the system call, which also exists on Windows.
 - **The project is RattleCraft everywhere.** The binary is `target/release/rattlecraft`
   and the save file is `rattlecraft-state.txt`. An old `aura-rattle-state.txt` is loaded
   when no new file exists, and is never changed (RC-06).
@@ -72,6 +74,8 @@ called AURA-Rattle, are in [docs/history](docs/history/CHANGELOG-aura-v2-v26.md)
 
 ### Added
 
+- Downloads for Linux and Windows, built and started once by GitHub Actions, with their SHA-256.
+- `SECURITY.md` and a bug report form. The web panel has its own page, `docs/PANEL.md`, and is optional.
 - **Panel file explorer:** search, sorting by column, drag and drop with a progress bar, folders downloaded as
   zip, moving files, and an editor with line numbers, Ctrl+S and a warning before losing changes.
 

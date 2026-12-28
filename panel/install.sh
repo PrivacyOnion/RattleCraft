@@ -7,7 +7,7 @@
 # Safe to run again: it updates and keeps the world, settings and login.
 set -euo pipefail
 
-BRANCH="${BRANCH:-claude/awesome-archimedes-uxq2cz}"
+BRANCH="${BRANCH:-main}"
 REPO="${REPO:-https://github.com/PrivacyOnion/RattleCraft.git}"
 HOME_DIR="${RATTLESTONE_DIR:-$HOME/rattlestone}"
 PANEL_PORT="${PANEL_PORT:-8080}"

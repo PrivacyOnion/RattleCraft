@@ -1,0 +1,83 @@
+name: build
+
+# Builds the server for Linux and Windows and checks that each one starts.
+# A tag such as v0.1.0 also prepares a draft release: publishing it stays manual.
+on:
+  push:
+    branches: [main, "claude/**"]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  RATTLE_VERSION: v0.1.0-preview.2
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            platform: linux-x86_64
+          - os: windows-latest
+            platform: windows-x86_64
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Build on Linux
+        if: runner.os == 'Linux'
+        run: |
+          curl -fsSL https://rattle-foundation.github.io/install.sh | sh -s -- --version "$RATTLE_VERSION"
+          . ~/.rattle/env
+          cargo-rattle build --release
+
+      - name: Build on Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          & ([scriptblock]::Create((irm https://rattle-foundation.github.io/install.ps1))) -Version $env:RATTLE_VERSION
+          & "$env:USERPROFILE\.rattle\current\cargo-rattle.exe" build --release
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Start it and join
+        shell: bash
+        run: |
+          exe=target/release/rattlestone
+          [ -f "$exe.exe" ] && exe="$exe.exe"
+          python tools/smoke.py "$exe"
+
+      - name: Package
+        shell: bash
+        run: |
+          if [ "$GITHUB_REF_TYPE" = tag ]; then version="$GITHUB_REF_NAME"; else version="${GITHUB_SHA:0:7}"; fi
+          python tools/package.py "${{ matrix.platform }}" "$version"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rattlestone-${{ matrix.platform }}
+          path: dist/*
+
+  release:
+    if: github.ref_type == 'tag'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Draft the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --draft --generate-notes --title "Rattlestone $GITHUB_REF_NAME"

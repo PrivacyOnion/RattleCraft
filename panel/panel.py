@@ -289,7 +289,7 @@ class Server:
         try:
             return int(self.setting("server-port"))
         except ValueError:
-            return 25566              # the server's own default
+            return 25565              # the server's own default
 
     def usage(self) -> tuple:
         """(percent of one core, resident MB) of the server, from /proc."""
