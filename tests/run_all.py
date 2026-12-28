@@ -401,7 +401,13 @@ SUITES: Tuple[SuiteSpec, ...] = (
         name="test_proof_modern.py",
         file="test_proof_modern.py",
         kind="self_managed",
-        notes="proofs for 1.21.1 clients (excluded by --fast)",
+        notes="proofs for 1.20.6 and 1.21.1 clients (excluded by --fast)",
+    ),
+    SuiteSpec(
+        name="test_proof_middle.py",
+        file="test_proof_middle.py",
+        kind="self_managed",
+        notes="proofs for 1.12.2 clients (excluded by --fast)",
     ),
     SuiteSpec(
         name="test_proof_content.py",

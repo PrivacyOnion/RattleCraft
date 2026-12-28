@@ -5,7 +5,7 @@
 <br><br>
 
 **A Minecraft 1.8.9 server written from scratch in [Rattle](https://github.com/rattle-foundation/rattle).**<br>
-1.20.5 to 1.21.1 players can join it too. No Java. No dependencies. One 4.6 MB binary.
+Clients from 1.9 to 1.12.2 and from 1.20.5 to 1.21.1 can join too. No Java. No dependencies. One 4.6 MB binary.
 
 <br>
 
@@ -37,7 +37,7 @@ The target is simple to state and hard to reach: **behave exactly like vanilla 1
 | Measure | Value |
 |:--|:--|
 | **Vanilla 1.8.9 scoreboard** | 321 of 329 features proven by a live test, 2 partial, 6 outside the target |
-| **Client versions** | 1.8.9, and 1.20.5 to 1.21.1 through a translation layer |
+| **Client versions** | 1.8.9 natively; 1.9 to 1.12.2 and 1.20.5 to 1.21.1 through translation layers |
 | **CPU, 3 players and 200 mobs** | 6 % of one core |
 | **Memory at boot** | about 10 MB |
 | **Status ping, median** | 0.024 ms on loopback |
@@ -50,14 +50,14 @@ The target is simple to state and hard to reach: **behave exactly like vanilla 1
 
 ## Size
 
-**97,715 lines** of code and documentation.
+**98,603 lines** of code and documentation.
 
 | Part | Files | Lines |
 |:--|--:|--:|
-| The server, in Rattle | 27 | 62,014 |
-| Tests, tools and benchmark, in Python | 79 | 31,359 |
-| Documentation | 14 | 4,342 |
-| **Total** | **120** | **97,715** |
+| The server, in Rattle | 29 | 62,656 |
+| Tests, tools and benchmark, in Python | 81 | 31,597 |
+| Documentation | 14 | 4,350 |
+| **Total** | **124** | **98,603** |
 
 <sub>Every line of the tracked <code>.rt</code>, <code>.py</code> and <code>.md</code> files, blank lines and comments included. Generated tables, images and saves are not counted.</sub>
 
@@ -112,6 +112,12 @@ Small sandboxed text scripts that reload when you save the file. They have no fi
 
 Worlds can be exported to and imported from the vanilla Anvil format.
 
+### Minecraft 1.9 to 1.12.2
+
+These clients get what a 1.8.9 client gets, rewritten for their version (`src/modern/v112.rt`): same world,
+same blocks and items, 1.8 combat. Blocks and items newer than 1.8 appear as their nearest old neighbour,
+there is no off hand, and riding boats or mounts has not been checked.
+
 ### Minecraft 1.21.1
 
 A 1.21.1 client plays in the same world as 1.8.9 players (1.21, 1.20.6 and 1.20.5 too). The server translates at the edge, and newer content is being added version by version. A 1.21.1 player fights the 1.9 way, a 1.8.9 player the 1.8 way. The blocks of 1.9 to 1.12 are in: a 1.8.9 player sees each of them as the nearest old block, and using it still does the real thing.
@@ -120,7 +126,7 @@ A 1.21.1 client plays in the same world as 1.8.9 players (1.21, 1.20.6 and 1.20.
 |:--|:--|
 | World, blocks, chat, players and mobs | New items, mobs and world generation of 1.13 and later |
 | Inventory, crafting, chests, furnaces | The −64 to 319 world height |
-| Enchanting, anvil, beacon, brewing potions, command suggestions, recipe book | Versions 1.9 to 1.20.4 |
+| Enchanting, anvil, beacon, brewing potions, command suggestions, recipe book | Versions 1.13 to 1.20.4 |
 | Blocks of 1.9 to 1.12: purpur, end stone bricks, concrete, terracotta, magma, beetroot, paths, shulker box storage, observers… | Dyeing shulker boxes |
 | Every block and item of 1.13 to 1.21 (592 blocks, 210 items), and deepslate, copper, cherry groves, netherite in new worlds | Armour trims, waterlogging, what many new items and function blocks do |
 | 1.9 combat for 1.21.1 players: cooldown, sweep, shields, totems, off hand, elytra | Eating from the off hand |
@@ -171,7 +177,7 @@ cargo-rattle build --release
 
 **3. Join**
 
-Open Minecraft **1.8.9**, or any version from **1.20.5** to **1.21.1**, choose *Multiplayer*, then *Direct Connect*, and enter `localhost:25565`.
+Open Minecraft **1.8.9** to **1.12.2**, or **1.20.5** to **1.21.1**, choose *Multiplayer*, then *Direct Connect*, and enter `localhost:25565`.
 
 **4. Grant operator rights**
 
@@ -284,7 +290,8 @@ flowchart LR
 | `src/main.rt` | Network, tick loop, saving, commands and the plugin host |
 | `src/rules/` | Vanilla rules as plain functions: world, gameplay, entities and protocol |
 | `src/bridge/` | Code that connects those rules to the running server |
-| `src/modern.rt` | The 1.21.1 translation, with tables built by `tools/gen_modern.py` |
+| `src/modern.rt` | The 1.20.5 to 1.21.1 translation, with tables built by `tools/gen_modern.py` |
+| `src/modern/v112.rt` | The 1.9 to 1.12.2 translation, with packet numbers built by `tools/gen_middle.py` |
 | `src/legacy.rt` | What a 1.8.9 player sees for blocks and items newer than its game |
 | `tests/` | Fake 1.8.9 and 1.21.1 clients, in Python, that test the server over TCP |
 | `plugins/` | Five small example plugins |

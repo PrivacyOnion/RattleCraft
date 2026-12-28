@@ -10,6 +10,8 @@ use crate::net::Link;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
+pub mod v112;
+
 pub const PROTOCOL: u32 = 767;
 // 1.20.6 : memes numeros de paquets, de blocs et d'entites. Ce qui differe
 // (objets, enchantements, registres, disques) passe par `older`.
@@ -692,6 +694,7 @@ fn read_new_slot(r: &mut R, older: bool) -> (i16, u8, i16) {
 #[derive(Drop)]
 struct Conn {
     older: bool,       // client 1.20.6 (protocole 766)
+    version: u32,      // protocole d'un client 1.9 a 1.12.2 (v112), sinon 0
     off: Vec<u8>,      // la case de la main secondaire, au format 1.8
     dim: i32,
     center: (i32, i32),
@@ -731,6 +734,7 @@ fn key(tx: &Arc<Link>) -> usize {
 pub fn register(tx: &Arc<Link>, protocol: u32) {
     conns().lock().insert(key(tx), Arc::new(Mutex::new(Conn {
         older: protocol == PROTOCOL_1_20_6,
+        version: if v112::name(protocol).is_some() { protocol } else { 0 },
         off: Vec::new(), dim: 0, center: (i32::MAX, i32::MAX), teleport: 0, held: 0,
         window: vec![(-1, 0, 0); 46],
         open: Vec::new(), size: 0, brewing: false, menu: 0, action: 0, chunks: HashMap::new(),
@@ -843,6 +847,7 @@ pub fn outgoing(tx: &Arc<Link>, id: u32, payload: &[u8]) -> Option<Vec<(u32, Vec
     if COUNT.load(Ordering::SeqCst) == 0 { return None; }
     let conn = conn_of(tx)?;
     let mut guard = conn.lock();
+    if guard.version != 0 { return Some(v112::outgoing(&mut guard, id, payload)); }
     Some(translate_out(&mut guard, id, payload))
 }
 
@@ -2242,6 +2247,7 @@ pub fn incoming(tx: &Arc<Link>, body: &[u8]) -> (Option<Vec<u8>>, Vec<(u32, Vec<
     };
     let mut guard = shared.lock();
     let conn: &mut Conn = &mut guard;
+    if conn.version != 0 { return v112::incoming(conn, body); }
     let mut r = R::new(body);
     let id = r.varint();
     let mut replies: Vec<(u32, Vec<u8>)> = Vec::new();

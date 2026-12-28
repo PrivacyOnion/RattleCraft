@@ -42,6 +42,7 @@ called AURA-Rattle, are in [docs/history](docs/history/CHANGELOG-aura-v2-v26.md)
 
 ### Added
 
+- **Clients from 1.9 to 1.12.2 can join** (protocols 107 to 340), with the 1.8 rules of play.
 - **1.20.5 and 1.20.6 clients can join** (protocol 766), with their own item and enchantment numbers,
   registries and jukebox songs. 1.21 clients already could (same protocol as 1.21.1).
 - Web panel: a file explorer (browse, edit, upload, download, rename, delete inside the server folder),
