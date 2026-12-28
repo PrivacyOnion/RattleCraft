@@ -24,6 +24,10 @@ pub fn info(id: u16) -> Info {
             t[id] = Info { hardness: p[1].parse::<f32>().unwrap_or(1.5), resistance: p[2].parse::<f32>().unwrap_or(0.0),
                            material: p[3].as_bytes()[0], level: p[4].parse::<i32>().unwrap_or(0), sound };
         }
+        for b in crate::newer::table().iter() {
+            let sound = match b.sound { "wood" => 1, "gravel" => 2, "grass" => 3, "glass" => 7, _ => 0 };
+            t.push(Info { hardness: b.hardness, resistance: b.resistance, material: b.material, level: b.level, sound });
+        }
         t
     });
     match table.get(id as usize) { Some(v) => *v, None => Info { hardness: 1.5, resistance: 6.0, material: b'r', level: 0, sound: 0 } }
@@ -42,7 +46,7 @@ pub const SWORD: u8 = 5;
 pub const HOE: u8 = 6;
 
 pub fn tool_kind(item: i16) -> u8 {
-    match item {
+    match crate::newer::like_item(item) {
         270 | 274 | 257 | 278 | 285 => PICK,
         271 | 275 | 258 | 279 | 286 => AXE,
         269 | 273 | 256 | 277 | 284 => SHOVEL,
@@ -54,9 +58,10 @@ pub fn tool_kind(item: i16) -> u8 {
 }
 // Niveau de recolte : bois et or 0, pierre 1, fer 2, diamant 3.
 pub fn tool_level(item: i16) -> i32 {
-    match item { 272..=275 | 291 => 1, 256..=258 | 267 | 292 => 2, 276..=279 | 293 => 3, _ => 0 }
+    match crate::newer::like_item(item) { 272..=275 | 291 => 1, 256..=258 | 267 | 292 => 2, 276..=279 | 293 => 3, _ => 0 }
 }
 fn tier_speed(item: i16) -> f32 {
+    if crate::newer::is_netherite(item) { return 9.0; }
     match item {
         268..=271 => 2.0, 272..=275 => 4.0, 256..=258 | 267 => 6.0, 276..=279 => 8.0, 283..=286 => 12.0, _ => 1.0,
     }
@@ -122,10 +127,29 @@ fn ore(rng: &mut u64, n: i32, fortune: i32) -> i32 {
 
 // Objets laisses par un bloc casse avec cet outil (la recolte est deja verifiee).
 pub fn drops(state: u16, item: i16, fortune: i32, silk: bool, rng: &mut u64) -> Vec<(i16, i16, i32)> {
+    // Un NBT forge peut porter n'importe quel niveau : au-dela de 10, rien de plus.
+    let fortune = fortune.clamp(0, 10);
     let id = state >> 4;
     let meta = (state & 15) as i16;
     let b = id as i16;
     let shears = item == 359;
+    if let Some(new) = crate::newer::get(id) {
+        let own = crate::newer::item_of(id);
+        // Un pot rend le pot et sa plante.
+        if new.kind == crate::newer::POT {
+            let mut out = one(390, 0);
+            out.extend(one(new.plant.0, new.plant.1));
+            return out;
+        }
+        if new.kind == crate::newer::SLAB { return pile(own, 0, if meta == 1 { 2 } else { 1 }); }
+        // Toucher de soie, ou cisailles sur des feuilles : le bloc lui-meme.
+        if silk || (shears && new.material == b'l') { return one(own, 0); }
+        return match new.drop {
+            Some((what, damage, low, high)) if what > 0 => { let n = roll(rng, low, high); one_n(what, damage, ore(rng, n, fortune)) }
+            Some(_) => Vec::new(),
+            None => one(own, 0),
+        };
+    }
     if silk {
         match id {
             1 | 98 | 179 | 24 => return one(b, meta),
@@ -233,6 +257,16 @@ pub fn drops(state: u16, item: i16, fortune: i32, silk: bool, rng: &mut u64) -> 
         181 => one_n(182, 0, 2),
         182 => one(182, 0),
         193..=197 => one(427 + (b - 193), 0),
+        199 => pile(432, 0, roll(rng, 0, 1)),
+        204 => one_n(205, 0, 2),
+        207 => if meta >= 3 {
+            let mut all = one(434, 0);
+            all.extend(pile(435, 0, roll(rng, 0, 3)));
+            all
+        } else { one(435, 0) },
+        208 => one(3, 0),
+        209..=212 | 217 => Vec::new(),
+        251 | 252 => one(b, meta),
         _ => one(b, 0),
     }
 }
@@ -285,15 +319,19 @@ pub fn step_sound(id: u16) -> &'static str {
 pub fn full_cube(id: u16) -> bool {
     !matches!(id, 0 | 6 | 8..=11 | 18 | 26 | 27 | 28 | 30 | 31 | 32 | 34 | 36..=40 | 44 | 50 | 51 | 53 | 54 | 55 | 59 | 60
         | 63..=72 | 75..=78 | 81 | 83 | 85 | 88 | 90 | 92..=94 | 96 | 101 | 102 | 104..=109 | 111 | 113..=120 | 122 | 126..=128
-        | 130..=132 | 134..=136 | 139..=151 | 154 | 156 | 157 | 160 | 161 | 163 | 164 | 167 | 171 | 175..=178 | 180 | 182..=197)
+        | 130..=132 | 134..=136 | 139..=151 | 154 | 156 | 157 | 160 | 161 | 163 | 164 | 167 | 171 | 175..=178 | 180 | 182..=197
+        | 198..=200 | 203 | 205 | 207..=209 | 217 | 219..=234)
+        && !(id >= crate::newer::FIRST && !crate::newer::is_full(id))
 }
 // Dessus solide : bloc plein, dalle haute, escalier a l'envers, entonnoir.
 pub fn top_support(state: u16) -> bool {
     let id = state >> 4;
     let meta = state & 15;
     if full_cube(id) || id == 154 || id == 88 || id == 20 || id == 95 { return true; }
-    if matches!(id, 44 | 126 | 182) { return meta & 8 != 0; }
-    if matches!(id, 53 | 67 | 108 | 109 | 114 | 128 | 134..=136 | 156 | 163 | 164 | 180) { return meta & 4 != 0; }
+    if crate::newer::is_slab(id) { return meta == 8 || meta == 1; }
+    if crate::newer::is_stairs(id) { return meta & 4 != 0; }
+    if matches!(id, 44 | 126 | 182 | 205) { return meta & 8 != 0; }
+    if matches!(id, 53 | 67 | 108 | 109 | 114 | 128 | 134..=136 | 156 | 163 | 164 | 180 | 203) { return meta & 4 != 0; }
     false
 }
 fn side_support(state: u16) -> bool {
@@ -311,9 +349,26 @@ pub fn can_stay(world: &World, dim: i32, x: i32, y: i32, z: i32, state: u16) -> 
     let top = top_support(below);
     let wall = |dx: i32, dz: i32| -> bool { side_support(at(dx, 0, dz)) };
     let by_face = |f: u16| -> bool { match f { 2 => wall(0, 1), 3 => wall(0, -1), 4 => wall(1, 0), 5 => wall(-1, 0), _ => true } };
-    match id {
+    let under_like = crate::newer::like(under);
+    if let Some(new) = crate::newer::get(id) {
+        use crate::newer::{CANDLE, CORALFAN, CROP, HANG, LANTERN, PLANT, TALL, WATERPLANT, SIGN};
+        match new.kind {
+            SIGN => return under != 0 && !matches!(under, 8..=11),
+            PLANT => return matches!(new.name, "light" | "glow_lichen" | "sculk_vein" | "soul_fire" | "powder_snow"
+                                     | "bubble_column") || under != 0,
+            WATERPLANT => return under != 0,
+            CORALFAN => return match meta { 1 => wall(-1, 0), 2 => wall(1, 0), 3 => wall(0, -1), 4 => wall(0, 1), _ => under != 0 },
+            CANDLE => return top,
+            LANTERN => return if meta == 1 { at(0, 1, 0) != 0 } else { top || under_like == 139 || (188..=192).contains(&under_like) },
+            CROP => return matches!(under, 2 | 3 | 60) || new.name.starts_with("attached_"),
+            HANG => return at(0, 1, 0) != 0,
+            TALL => return if meta & 8 != 0 { under == id } else { matches!(under, 2 | 3 | 60) },
+            _ => {}
+        }
+    }
+    match crate::newer::like(id) {
         50 | 75 | 76 => match meta { 1 => wall(-1, 0), 2 => wall(1, 0), 3 => wall(0, -1), 4 => wall(0, 1),
-                                     _ => top || under == 85 || under == 113 || under == 139 || (188..=192).contains(&under) },
+                                     _ => top || under == 85 || under == 113 || under_like == 139 || (188..=192).contains(&under_like) },
         77 | 143 => match meta & 7 { 1 => wall(-1, 0), 2 => wall(1, 0), 3 => wall(0, -1), 4 => wall(0, 1),
                                      5 => top, _ => side_support(at(0, 1, 0)) },
         69 => match meta & 7 { 1 => wall(-1, 0), 2 => wall(1, 0), 3 => wall(0, -1), 4 => wall(0, 1),
@@ -324,7 +379,7 @@ pub fn can_stay(world: &World, dim: i32, x: i32, y: i32, z: i32, state: u16) -> 
         175 => if meta & 8 != 0 { under == 175 } else { matches!(under, 2 | 3 | 60) },
         32 => matches!(under, 12 | 159 | 172 | 3),
         39 | 40 => full_cube(under),
-        59 | 141 | 142 | 104 | 105 => under == 60,
+        59 | 141 | 142 | 104 | 105 | 207 => under == 60,
         115 => under == 88,
         81 => (under == 12 || under == 81) && [(1, 0), (-1, 0), (0, 1), (0, -1)].iter()
             .all(|d| { let n = at(d.0, 0, d.1) >> 4; !full_cube(n) && n != 81 }),
@@ -363,7 +418,7 @@ pub fn settle(world: &World, dim: i32, x: i32, y: i32, z: i32) {
         if state == 0 || can_stay(world, dim, nx, ny, nz, state) { continue; }
         let id = state >> 4;
         // La moitie haute d'une porte ou d'une plante ne laisse rien : le bas le fait.
-        let quiet = (matches!(id, 64 | 71 | 193..=197) || id == 175) && state & 8 != 0;
+        let quiet = matches!(crate::newer::like(id), 64 | 71 | 193..=197 | 175) && state & 8 != 0;
         let survival = gamerule_bool(world, "doTileDrops", true);
         let mut rng = hash2i(nx, nz, (ny as u64) ^ { let g = world.lock(); g.tick });
         let mut lost = drops(state, -1, 0, false, &mut rng);
@@ -389,19 +444,28 @@ pub fn effect_2001(x: i32, y: i32, z: i32, state: u16) -> Vec<u8> {
 }
 
 // Le contenu d'un conteneur casse se repand.
-pub fn spill_tile(world: &World, dim: i32, x: i32, y: i32, z: i32, state: u16) {
+pub fn spill_tile(world: &World, dim: i32, x: i32, y: i32, z: i32, state: u16) -> bool {
     let id = state >> 4;
     let key = (x, y, z, dim);
+    // Pas pendant qu'un clic lit puis reecrit ce conteneur.
+    let _tiles = crate::containers().lock();
+    // Une boite de shulker ne repand rien : elle tombe avec son contenu.
+    if matches!(id, 219..=234) {
+        let tag = { let mut g = world.lock(); g.chests.remove(&key).map(|v| tags::pack_box(&v)).unwrap_or(0) };
+        if tag == 0 { return false; }
+        spawn_drop_stack(world, id as i16, 0, 1, tag, x as f64 + 0.5, y as f64 + 0.5, z as f64 + 0.5, dim, 10, 0.0, 0.2, 0.0);
+        return true;
+    }
     let mut lost: Vec<(i16, u8, i16, i32)> = Vec::new();
     let table = if id == 54 { chest_loot_table_at(world, dim, x, y, z) } else { -1 };
     {
         let mut g = world.lock();
         match id {
-            54 | 146 | 23 | 158 | 154 => match g.chests.remove(&key) {
+            _ if matches!(id, 54 | 146 | 23 | 158 | 154) || crate::newer::is_barrel(id) || crate::stations::holds_items(id) => match g.chests.remove(&key) {
                 Some(v) => lost = v,
                 None => if table >= 0 { lost = chest_loot_v5(table, hash2i(x, z, (y as u64).wrapping_add(424242))); }
             },
-            61 | 62 => { if let Some(v) = g.furnaces.remove(&key) { lost = v; } g.furnace_state.remove(&key); }
+            _ if matches!(crate::newer::like(id), 61 | 62) => { if let Some(v) = g.furnaces.remove(&key) { lost = v; } g.furnace_state.remove(&key); }
             117 => { if let Some(v) = g.brewing.remove(&key) { lost = v; } g.brew_timer.remove(&key); }
             _ => {}
         }
@@ -413,6 +477,7 @@ pub fn spill_tile(world: &World, dim: i32, x: i32, y: i32, z: i32, state: u16) {
         let vz = (v19_rand_below(&mut rng, 200) - 100) as f64 / 1000.0;
         spawn_drop_stack(world, s.0, s.2, s.1 as i32, s.3, x as f64 + 0.5, y as f64 + 0.5, z as f64 + 0.5, dim, 10, vx, 0.2, vz);
     }
+    false
 }
 
 // ---------------------------------------------------------------- pose
@@ -424,9 +489,11 @@ pub fn step(q: u16) -> (i32, i32) { match q & 3 { 0 => (0, 1), 1 => (-1, 0), 2 =
 pub fn block_of_item(item: i16) -> i32 {
     match item {
         1..=255 => item as i32,
+        _ if crate::newer::item_block(item).is_some() => crate::newer::item_block(item).unwrap_or(0) as i32,
         287 => 132, 323 => 63, 324 => 64, 330 => 71, 331 => 55, 338 => 83, 354 => 92, 355 => 26, 356 => 93,
         379 => 117, 380 => 118, 390 => 140, 397 => 144, 404 => 149, 425 => 176,
         427..=431 => 193 + (item as i32 - 427),
+        435 => 207,
         _ => -1,
     }
 }
@@ -441,12 +508,25 @@ pub fn placed_state(item: i16, meta: i16, face: u8, cursor_y: f32, at: (i32, i32
     let dmg = (meta & 15) as u16;
     let upper = face == 0 || (face != 1 && cursor_y > 0.5);
     let toward = match q { 0 => 2u16, 1 => 5, 2 => 3, _ => 4 };
-    let m: u16 = match id {
-        53 | 67 | 108 | 109 | 114 | 128 | 134 | 135 | 136 | 156 | 163 | 164 | 180 =>
+    let m: u16 = match crate::newer::like(id) {
+        53 | 67 | 108 | 109 | 114 | 128 | 134 | 135 | 136 | 156 | 163 | 164 | 180 | 203 =>
             (match q { 0 => 2u16, 1 => 1, 2 => 3, _ => 0 }) | if upper { 4 } else { 0 },
         44 | 126 | 182 => (dmg & 7) | if upper { 8 } else { 0 },
+        205 => if upper { 8 } else { 0 },
         17 | 162 => (dmg & if id == 17 { 3 } else { 1 }) | match face { 4 | 5 => 4, 2 | 3 => 8, _ => 0 },
-        170 => match face { 4 | 5 => 4, 2 | 3 => 8, _ => 0 },
+        170 | 202 | 216 => match face { 4 | 5 => 4, 2 | 3 => 8, _ => 0 },
+        // Barre de l'End et boite de Shulker : elles pointent hors de la face cliquee.
+        198 | 219..=234 => face as u16,
+        // L'observateur regarde ou regarde le joueur.
+        218 => {
+            let near = (player.0 - (at.0 as f64 + 0.5)).abs() < 2.0 && (player.2 - (at.2 as f64 + 0.5)).abs() < 2.0;
+            let eye = player.1 + 1.62;
+            (if near && eye - at.1 as f64 > 2.0 { 1 } else if near && at.1 as f64 - eye > 0.0 { 0 } else { toward }) ^ 1
+        }
+        _ if crate::newer::is_stairs(id) =>
+            (match q { 0 => 2u16, 1 => 1, 2 => 3, _ => 0 }) | if upper { 4 } else { 0 },
+        _ if crate::newer::is_slab(id) => if upper { 8 } else { 0 },
+        _ if crate::newer::kind(id) == Some(crate::newer::PILLAR) => match face { 4 | 5 => 4, 2 | 3 => 8, _ => 0 },
         155 => if dmg >= 2 { match face { 4 | 5 => 3, 2 | 3 => 4, _ => 2 } } else { dmg },
         50 | 75 | 76 => match face { 5 => 1, 4 => 2, 3 => 3, 2 => 4, 1 => 5, _ => return None },
         77 | 143 => match face { 5 => 1, 4 => 2, 3 => 3, 2 => 4, 1 => 5, _ => 0 },
@@ -456,12 +536,12 @@ pub fn placed_state(item: i16, meta: i16, face: u8, cursor_y: f32, at: (i32, i32
         65 => { if face < 2 { return None; } face as u16 }
         63 => {
             if face == 0 { return None; }
-            if face >= 2 { id = 68; face as u16 }
+            if face >= 2 { id = crate::newer::get(id).map(|b| b.wall).unwrap_or(68); face as u16 }
             else { ((((yaw + 180.0) * 16.0 / 360.0) + 0.5).floor() as i32 & 15) as u16 }
         }
         176 => {
             if face == 0 { return None; }
-            if face >= 2 { id = 177; face as u16 }
+            if face >= 2 { id = crate::newer::get(id).map(|b| b.wall).unwrap_or(177); face as u16 }
             else { ((((yaw + 180.0) * 16.0 / 360.0) + 0.5).floor() as i32 & 15) as u16 }
         }
         54 | 146 | 130 | 61 => toward,
@@ -478,12 +558,37 @@ pub fn placed_state(item: i16, meta: i16, face: u8, cursor_y: f32, at: (i32, i32
             side | if face == 0 || (face != 1 && cursor_y > 0.5) { 8 } else { 0 }
         }
         145 => ((dmg.min(2)) << 2) | ((q + 1) & 3),
-        86 | 91 | 120 => (q + 2) & 3,
+        86 | 91 | 120 | 235..=250 => (q + 2) & 3,
         144 => { if face == 0 { return None; } face as u16 }
         106 => match face { 2 => 1, 3 => 4, 4 => 8, 5 => 2, _ => return None },
         64 | 71 | 193..=197 => (q + 1) & 3,
         26 => q,
-        1 | 3 | 5 | 6 | 12 | 18 | 19 | 24 | 31 | 35 | 38 | 95 | 97 | 98 | 139 | 159 | 160 | 161 | 168 | 171 | 175 | 179 => dmg,
+        101 if id >= crate::newer::FIRST => match face { 4 | 5 => 4, 2 | 3 => 8, _ => 0 },
+        _ if crate::newer::kind(id) == Some(crate::newer::LANTERN) => if face == 0 { 1 } else { 0 },
+        _ if crate::newer::kind(id) == Some(crate::newer::ROD) => face as u16,
+        _ if crate::newer::kind(id) == Some(crate::newer::CORALFAN) =>
+            match face { 5 => 1, 4 => 2, 3 => 3, 2 => 4, 1 => 0, _ => return None },
+        _ if crate::newer::kind(id) == Some(crate::newer::SPIN) => toward,
+        _ if crate::newer::kind(id) == Some(crate::newer::CAMPFIRE) => (q + 2) & 3,
+        // Les blocs a face : elle regarde le joueur.
+        _ if crate::newer::kind(id).is_some_and(|k| k == crate::newer::SHAPE || k == crate::newer::BLOCK) => {
+            let facing = (q + 2) & 3;
+            match crate::newer::get(id).map(|b| b.name).unwrap_or("") {
+                "grindstone" => facing + 4 * if face == 1 { 0 } else if face == 0 { 2 } else { 1 },
+                "bell" => facing + 4 * if face == 1 { 0 } else if face == 0 { 1 } else { 2 },
+                "lectern" | "big_dripleaf" | "vault" | "calibrated_sculk_sensor" | "decorated_pot" | "bee_nest"
+                    | "beehive" | "chiseled_bookshelf" => facing,
+                "shulker_box" => face as u16,
+                _ => 0,
+            }
+        }
+        _ if crate::newer::is_barrel(id) => {
+            let near = (player.0 - (at.0 as f64 + 0.5)).abs() < 2.0 && (player.2 - (at.2 as f64 + 0.5)).abs() < 2.0;
+            let eye = player.1 + 1.62;
+            if near && eye - at.1 as f64 > 2.0 { 1 } else if near && at.1 as f64 - eye > 0.0 { 0 } else { toward }
+        }
+        _ if crate::newer::kind(id).is_some_and(|k| k >= crate::newer::SIGN) => 0,
+        1 | 3 | 5 | 6 | 12 | 18 | 19 | 24 | 31 | 35 | 38 | 95 | 97 | 98 | 139 | 159 | 160 | 161 | 168 | 171 | 175 | 179 | 251 | 252 => dmg,
         _ => 0,
     };
     Some((id << 4) | (m & 15))
@@ -492,9 +597,15 @@ pub fn placed_state(item: i16, meta: i16, face: u8, cursor_y: f32, at: (i32, i32
 // Deux dalles de la meme essence font un bloc double.
 pub fn double_slab(state: u16, item: i16, meta: i16, face: u8, clicked: bool) -> Option<u16> {
     let id = state >> 4;
-    if item != id as i16 || !matches!(id, 44 | 126 | 182) || (state & 7) != (meta & 7) as u16 { return None; }
+    if crate::newer::is_slab(id) {
+        // Une dalle sur la sienne : la double est la meta 1.
+        if item != crate::newer::item_of(id) || state & 7 != 0 { return None; }
+        if clicked && !((face == 1 && state & 8 == 0) || (face == 0 && state & 8 != 0)) { return None; }
+        return Some((id << 4) | 1);
+    }
+    if item != id as i16 || !matches!(id, 44 | 126 | 182 | 205) || (state & 7) != (meta & 7) as u16 { return None; }
     if clicked && !((face == 1 && state & 8 == 0) || (face == 0 && state & 8 != 0)) { return None; }
-    let double = match id { 44 => 43u16, 126 => 125, _ => 181 };
+    let double = match id { 44 => 43u16, 126 => 125, 205 => 204, _ => 181 };
     Some((double << 4) | (state & 7))
 }
 
@@ -519,9 +630,9 @@ pub fn mining_ticks(world: &World, eid: i32, item: i16, id: u16, efficiency: i32
 // L'autre moitie d'une porte, d'un lit ou d'une grande plante.
 fn other_half(world: &World, dim: i32, x: i32, y: i32, z: i32, state: u16) -> Option<(i32, i32, i32)> {
     let id = state >> 4;
-    let pos = if matches!(id, 64 | 71 | 193..=197) || id == 175 {
+    let pos = if matches!(crate::newer::like(id), 64 | 71 | 193..=197 | 175) {
         (x, if state & 8 != 0 { y - 1 } else { y + 1 }, z)
-    } else if id == 26 {
+    } else if crate::newer::like(id) == 26 {
         let (dx, dz) = step(state & 3);
         if state & 8 != 0 { (x - dx, y, z - dz) } else { (x + dx, y, z + dz) }
     } else { return None };
@@ -539,7 +650,7 @@ pub fn break_block(world: &World, dim: i32, x: i32, y: i32, z: i32, eid: i32,
     let mut rng = hash2i(x, z, (y as u64) ^ { let g = world.lock(); g.tick.wrapping_mul(31) } ^ (eid as u64) << 32);
     let harvest = survival && can_harvest(item, id) && gamerule_bool(world, "doTileDrops", true);
     // Pour une moitie haute, c'est le bas qui decide du butin.
-    let source = if (matches!(id, 64 | 71 | 193..=197) || id == 175) && state & 8 != 0 && other.is_some() { other_state } else { state };
+    let source = if (matches!(crate::newer::like(id), 64 | 71 | 193..=197) || id == 175) && state & 8 != 0 && other.is_some() { other_state } else { state };
     let mut lost: Vec<(i16, i16, i32)> = if harvest { drops(source, item, fortune, silk, &mut rng) } else { Vec::new() };
     // Un bloc infeste libere son poisson d'argent et ne lache rien.
     if id == 97 && survival && !silk {
@@ -548,7 +659,8 @@ pub fn break_block(world: &World, dim: i32, x: i32, y: i32, z: i32, eid: i32,
     }
     let tag = dress(world, (x, y, z, dim), id, &mut lost);
     let worth = if harvest && !silk { xp(id, &mut rng) } else { 0 };
-    spill_tile(world, dim, x, y, z, state);
+    // Une boite pleine tombe avec son contenu, meme en creatif.
+    if spill_tile(world, dim, x, y, z, state) { lost.clear(); }
     broadcast_dim(world, dim, eid, 0x28, &effect_2001(x, y, z, state));
     set_block_dim(world, dim, x, y, z, 0);
     if let Some(p) = other {
@@ -568,17 +680,21 @@ pub fn break_block(world: &World, dim: i32, x: i32, y: i32, z: i32, eid: i32,
 
 // Les donnees d'un bloc disparaissent avec lui.
 pub fn forget(world: &World, x: i32, y: i32, z: i32, dim: i32, id: u16) {
-    let key = (x, y, z, dim);
     let mut g = world.lock();
-    if !matches!(id, 54 | 146 | 23 | 158 | 154) { g.chests.remove(&key); }
-    if !matches!(id, 61 | 62) { g.furnaces.remove(&key); g.furnace_state.remove(&key); }
+    forget_in(&mut g, (x, y, z, dim), id);
+}
+
+// Le meme, pour qui tient deja le verrou.
+pub(super) fn forget_in(g: &mut Shared, key: (i32, i32, i32, i32), id: u16) {
+    if !matches!(id, 54 | 146 | 23 | 158 | 154 | 219..=234) && !crate::newer::is_barrel(id) && !crate::stations::holds_items(id) { g.chests.remove(&key); }
+    if !matches!(crate::newer::like(id), 61 | 62) { g.furnaces.remove(&key); g.furnace_state.remove(&key); }
     if id != 117 { g.brewing.remove(&key); g.brew_timer.remove(&key); }
-    if !matches!(id, 63 | 68) { g.signs.remove(&key); }
+    if !matches!(crate::newer::like(id), 63 | 68) { g.signs.remove(&key); }
     if id != 138 { g.beacons.remove(&key); }
     if !matches!(id, 144 | 176 | 177) { g.decor.remove(&key); }
 }
 
-fn replaceable(state: u16) -> bool {
+pub(super) fn replaceable(state: u16) -> bool {
     let id = state >> 4;
     matches!(id, 0 | 8..=11 | 31 | 32 | 51 | 106) || (id == 78 && state & 7 == 0) || (id == 175 && matches!(state & 7, 2 | 3))
 }
@@ -587,8 +703,8 @@ fn replaceable(state: u16) -> bool {
 fn occupied(world: &World, dim: i32, at: (i32, i32, i32), state: u16) -> bool {
     let id = state >> 4;
     if !v23_solid(id) || matches!(id, 26 | 55 | 92 | 132 | 144 | 171 | 63 | 68 | 176 | 177) { return false; }
-    let height = if matches!(id, 44 | 126 | 182) && state & 8 == 0 { 0.5 } else { 1.0 };
-    let low = if matches!(id, 44 | 126 | 182) && state & 8 != 0 { 0.5 } else { 0.0 };
+    let height = if matches!(crate::newer::like(id), 44 | 126 | 182 | 205) && state & 8 == 0 { 0.5 } else { 1.0 };
+    let low = if matches!(crate::newer::like(id), 44 | 126 | 182 | 205) && state & 8 != 0 { 0.5 } else { 0.0 };
     let (bx, by, bz) = (at.0 as f64, at.1 as f64, at.2 as f64);
     let hit = |x: f64, y: f64, z: f64, half: f64, tall: f64| -> bool {
         x + half > bx && x - half < bx + 1.0 && z + half > bz && z - half < bz + 1.0
@@ -622,6 +738,12 @@ pub fn place(world: &World, dim: i32, clicked: (i32, i32, i32), face: u8, cursor
         sound_at(world, dim, clicked, double >> 4);
         return Some((clicked.0, clicked.1, clicked.2, double));
     }
+    // Jusqu'a quatre bougies dans la meme case.
+    if crate::newer::kind(cstate >> 4) == Some(crate::newer::CANDLE) && item == crate::newer::item_of(cstate >> 4) && cstate & 3 < 3 {
+        set_block_dim(world, dim, clicked.0, clicked.1, clicked.2, cstate + 1);
+        sound_at(world, dim, clicked, cstate >> 4);
+        return Some((clicked.0, clicked.1, clicked.2, cstate + 1));
+    }
     // Une couche de neige s'empile sur une autre.
     if item == 78 && cstate >> 4 == 78 && cstate & 7 < 7 && face == 1 {
         set_block_dim(world, dim, clicked.0, clicked.1, clicked.2, cstate + 1);
@@ -647,10 +769,10 @@ pub fn place(world: &World, dim: i32, clicked: (i32, i32, i32), face: u8, cursor
     if matches!(id, 18 | 161) { state |= 4; }
     if matches!(id, 66 | 27 | 28 | 157) { state = (id << 4) | rail_place_meta(world, dim, at.0, at.1, at.2, item, yaw); }
     // Une canne ou une torche posee sans appui est refusee.
-    if !(matches!(id, 64 | 71 | 193..=197 | 175)) && !can_stay(world, dim, at.0, at.1, at.2, state) { return None; }
+    if !(matches!(crate::newer::like(id), 64 | 71 | 193..=197 | 175)) && !can_stay(world, dim, at.0, at.1, at.2, state) { return None; }
     if occupied(world, dim, at, state) { return None; }
     let above = (at.0, at.1 + 1, at.2);
-    if matches!(id, 64 | 71 | 193..=197) {
+    if matches!(crate::newer::like(id), 64 | 71 | 193..=197) {
         if at.1 >= 255 || !top_support(block_at_dim(world, dim, at.0, at.1 - 1, at.2))
             || !replaceable(block_at_dim(world, dim, above.0, above.1, above.2)) || occupied(world, dim, above, state) { return None; }
         // Porte double : la seconde s'ouvre en miroir.
@@ -658,12 +780,12 @@ pub fn place(world: &World, dim: i32, clicked: (i32, i32, i32), face: u8, cursor
         let hinge = if block_at_dim(world, dim, at.0 + dx, at.1, at.2 + dz) >> 4 == id { 1u16 } else { 0 };
         set_block_dim(world, dim, at.0, at.1, at.2, state);
         set_block_dim(world, dim, above.0, above.1, above.2, (id << 4) | 8 | hinge);
-    } else if id == 175 {
+    } else if crate::newer::like(id) == 175 {
         if !matches!(block_at_dim(world, dim, at.0, at.1 - 1, at.2) >> 4, 2 | 3 | 60)
             || !replaceable(block_at_dim(world, dim, above.0, above.1, above.2)) { return None; }
         set_block_dim(world, dim, at.0, at.1, at.2, state);
-        set_block_dim(world, dim, above.0, above.1, above.2, (175 << 4) | 8);
-    } else if id == 26 {
+        set_block_dim(world, dim, above.0, above.1, above.2, (id << 4) | 8);
+    } else if crate::newer::like(id) == 26 {
         let (dx, dz) = step(state & 3);
         let head = (at.0 + dx, at.1, at.2 + dz);
         if !replaceable(block_at_dim(world, dim, head.0, head.1, head.2))
@@ -675,6 +797,14 @@ pub fn place(world: &World, dim: i32, clicked: (i32, i32, i32), face: u8, cursor
         set_block_dim(world, dim, at.0, at.1, at.2, state);
     }
     if matches!(id, 66 | 27 | 28 | 157) { rail_refresh_neighbors(world, dim, at.0, at.1, at.2); }
+    if matches!(id, 219..=234) {
+        let own = if nbt.len() > 1 { nbt.to_vec() } else { tags::blob(slot.3) };
+        if let Some(content) = tags::unpack_box(&own) {
+            let mut g = world.lock();
+            g.chests.insert((at.0, at.1, at.2, dim), content);
+            g.dirty = true; g.dirty_seq = g.dirty_seq.wrapping_add(1);
+        }
+    }
     if id == 144 || id == 176 || id == 177 {
         let rot = ((((yaw + 180.0) * 16.0 / 360.0) + 0.5).floor() as i32) & 15;
         let tag = if id == 144 { rot } else if nbt.len() > 1 { tags::intern(nbt) } else { slot.3.min(0) };

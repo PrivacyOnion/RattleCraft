@@ -1,0 +1,610 @@
+// Clients 1.9 a 1.12.2 (protocoles 107 a 340). Ils recoivent ce qu'un client 1.8.9
+// recevrait (memes numeros de blocs et d'objets), remis au format 1.12 : autre
+// numerotation des paquets, chunks a palette, positions en virgule
+// flottante, metadonnees renumerotees. Le combat reste celui de la 1.8.
+//
+// Tout est ecrit au format 1.12.2, avec les quelques differences des versions
+// d'avant ; les numeros de paquets sont ensuite ceux du client (v112/ids.rt).
+
+use super::{entity_uuid, fixed, old_slot, pos_old, read_old_slot, sound_name, Conn, R, W};
+
+mod ids;
+
+/// Le nom de la version d'un protocole que ce module sert.
+pub fn name(protocol: u32) -> Option<&'static str> {
+    Some(match protocol {
+        107 => "1.9", 108 => "1.9.1", 109 => "1.9.2", 110 => "1.9.4", 210 => "1.10.2",
+        315 => "1.11", 316 => "1.11.2", 335 => "1.12", 338 => "1.12.1", 340 => "1.12.2",
+        _ => return None,
+    })
+}
+
+const SECTION: usize = 4096;
+const BITS: usize = 13;             // id * 16 + meta, sans palette
+const LONGS: usize = SECTION * BITS / 64;
+
+type Out = Vec<(u32, Vec<u8>)>;
+
+/// Un paquet 1.8 du serveur, traduit ; rien si la 1.12 n'en a pas l'usage.
+pub(super) fn outgoing(conn: &mut Conn, id: u32, payload: &[u8]) -> Out {
+    // D'abord la meme simplification que pour un 1.8.9 (blocs d'apres la 1.8).
+    let plainer = crate::legacy::outgoing(id, payload);
+    let payload: &[u8] = plainer.as_deref().unwrap_or(payload);
+    let mut out: Out = Vec::new();
+    translate(conn, id, payload, &mut out);
+    if let Some((numbers, _)) = ids::tables(conn.version) {
+        for frame in out.iter_mut() {
+            frame.0 = numbers.iter().find(|n| n.0 as u32 == frame.0).map(|n| n.1 as u32).unwrap_or(255);
+        }
+        out.retain(|frame| frame.0 != 255);
+    }
+    out
+}
+
+// Paquets dont seul le numero change.
+fn renumbered(id: u32) -> Option<u32> {
+    Some(match id {
+        0x02 => 0x0F, 0x03 => 0x47, 0x05 => 0x46, 0x06 => 0x41, 0x07 => 0x35, 0x09 => 0x3A,
+        0x0A => 0x30, 0x0B => 0x06, 0x12 => 0x3E, 0x13 => 0x32, 0x14 => 0x25, 0x16 => 0x28,
+        0x19 => 0x36, 0x1A => 0x1B, 0x1F => 0x40, 0x22 => 0x10, 0x23 => 0x0B, 0x24 => 0x0A,
+        0x25 => 0x08, 0x27 => 0x1C, 0x28 => 0x21, 0x2A => 0x22, 0x2B => 0x1E, 0x2D => 0x13,
+        0x2E => 0x12, 0x2F => 0x16, 0x30 => 0x14, 0x31 => 0x15, 0x32 => 0x11, 0x35 => 0x09,
+        0x36 => 0x2A, 0x38 => 0x2E, 0x39 => 0x2C, 0x3A => 0x0E, 0x3B => 0x42, 0x3C => 0x45,
+        0x3D => 0x3B, 0x40 => 0x1A, 0x41 => 0x0D, 0x42 => 0x2D, 0x43 => 0x39, 0x44 => 0x38,
+        0x47 => 0x4A, 0x48 => 0x34,
+        _ => return None,
+    })
+}
+
+// La main et l'armure tenues par ce client, pour les paquets ou il ne les dit pas.
+fn remember(conn: &mut Conn, id: u32, payload: &[u8]) {
+    let mut r = R::new(payload);
+    match id {
+        0x2F => {
+            let window = r.u8();
+            let slot = r.i16();
+            let (item, _) = read_old_slot(&mut r);
+            if window == 0 && slot >= 0 {
+                if let Some(s) = conn.window.get_mut(slot as usize) { *s = item; }
+            }
+        }
+        0x30 => {
+            if r.u8() != 0 { return; }
+            let n = r.i16().clamp(0, 46);
+            for slot in 0..n {
+                let (item, _) = read_old_slot(&mut r);
+                if let Some(s) = conn.window.get_mut(slot as usize) { *s = item; }
+            }
+        }
+        0x09 => conn.held = (r.u8() as i16).clamp(0, 8),
+        _ => {}
+    }
+}
+
+fn translate(conn: &mut Conn, id: u32, payload: &[u8], out: &mut Out) {
+    let mut r = R::new(payload);
+    remember(conn, id, payload);
+    match id {
+        0x00 => {
+            let n = r.varint();
+            let w = if conn.version >= 340 { W::new().i64(n as i64) } else { W::new().varint(n) };
+            out.push((0x1F, w.b));
+        }
+        0x01 => {
+            let eid = r.i32();
+            let gamemode = r.u8();
+            let dim = r.u8() as i8 as i32;
+            let tail = r.rest();    // difficulte, joueurs, type, infos reduites
+            conn.dim = dim;
+            let w = W::new().i32(eid).u8(gamemode);
+            // La 1.9.0 garde la dimension sur un octet.
+            let w = if conn.version == 107 { w.u8(dim as u8) } else { w.i32(dim) };
+            out.push((0x23, w.raw(&tail).b));
+        }
+        0x07 => {
+            conn.dim = r.i32();
+            conn.mobs.clear();
+            conn.items.clear();
+            conn.players.clear();
+            conn.riding.clear();
+            out.push((0x35, payload.to_vec()));
+        }
+        // Position imposee : la 1.12 la confirme par son numero.
+        0x08 => {
+            conn.teleport = conn.teleport.wrapping_add(1);
+            out.push((0x2F, W::new().raw(payload).varint(conn.teleport).b));
+        }
+        0x04 => {
+            let eid = r.varint();
+            let slot = r.i16();
+            // -2 : la main secondaire ; l'armure est decalee d'une case.
+            let slot = if slot == -2 { 1u32 } else if slot <= 0 { 0 } else { slot.min(4) as u32 + 1 };
+            let item = r.rest();
+            out.push((0x3F, W::new().varint(eid).varint(slot).raw(&item).b));
+        }
+        0x0C => {
+            let eid = r.varint();
+            let uuid = r.take(16);
+            let at = fixed(&mut r);
+            let (yaw, pitch) = (r.u8(), r.u8());
+            let holding = r.i16();
+            conn.players.insert(eid as i32);
+            conn.mobs.remove(&(eid as i32));
+            let meta = metadata(conn, eid as i32, &mut r);
+            out.push((0x05, W::new().varint(eid).raw(&uuid).f64(at.0).f64(at.1).f64(at.2)
+                .u8(yaw).u8(pitch).raw(&meta).u8(0xFF).b));
+            if holding > 0 {
+                out.push((0x3F, W::new().varint(eid).varint(0).raw(&old_slot((holding, 1, 0))).b));
+            }
+        }
+        0x0D => {
+            let (item, by) = (r.varint(), r.varint());
+            let w = W::new().varint(item).varint(by);
+            out.push((0x4B, if conn.version >= 315 { w.varint(1).b } else { w.b }));
+        }
+        0x0E => {
+            let eid = r.varint();
+            let kind = r.u8();
+            let at = fixed(&mut r);
+            let (pitch, yaw) = (r.u8(), r.u8());
+            let data = r.i32();
+            let velocity = if data != 0 && !r.done() { (r.i16(), r.i16(), r.i16()) } else { (0, 0, 0) };
+            if kind == 2 { conn.items.insert(eid as i32); }
+            out.push((0x00, W::new().varint(eid).raw(&entity_uuid(eid as i32)).u8(kind)
+                .f64(at.0).f64(at.1).f64(at.2).u8(pitch).u8(yaw).i32(data)
+                .i16(velocity.0).i16(velocity.1).i16(velocity.2).b));
+        }
+        0x0F => {
+            let eid = r.varint();
+            let kind = r.u8();
+            let at = fixed(&mut r);
+            let (yaw, pitch, head) = (r.u8(), r.u8(), r.u8());
+            let velocity = (r.i16(), r.i16(), r.i16());
+            conn.mobs.insert(eid as i32, kind);
+            conn.players.remove(&(eid as i32));
+            let meta = metadata(conn, eid as i32, &mut r);
+            let w = W::new().varint(eid).raw(&entity_uuid(eid as i32));
+            let w = if conn.version >= 315 { w.varint(kind as u32) } else { w.u8(kind) };
+            out.push((0x03, w.f64(at.0).f64(at.1).f64(at.2).u8(yaw).u8(pitch).u8(head)
+                .i16(velocity.0).i16(velocity.1).i16(velocity.2).raw(&meta).u8(0xFF).b));
+        }
+        0x11 => {
+            let eid = r.varint();
+            let at = fixed(&mut r);
+            let value = r.i16();
+            out.push((0x01, W::new().varint(eid).f64(at.0).f64(at.1).f64(at.2).i16(value).b));
+        }
+        0x13 => {
+            let n = r.varint().min(4096);
+            for _ in 0..n {
+                if r.done() { break; }
+                let eid = r.varint() as i32;
+                conn.mobs.remove(&eid);
+                conn.items.remove(&eid);
+                conn.players.remove(&eid);
+                conn.riding.remove(&eid);
+            }
+            out.push((0x32, payload.to_vec()));
+        }
+        // Deplacements : 1/32 de bloc -> 1/4096.
+        0x15 | 0x17 => {
+            let mut w = W::new().varint(r.varint());
+            for _ in 0..3 { w = w.i16((r.u8() as i8 as i16).saturating_mul(128)); }
+            if id == 0x17 { w = w.u8(r.u8()).u8(r.u8()); }
+            out.push((if id == 0x15 { 0x26 } else { 0x27 }, w.u8(r.u8()).b));
+        }
+        0x18 => {
+            let eid = r.varint();
+            let at = fixed(&mut r);
+            let tail = r.rest();
+            out.push((0x4C, W::new().varint(eid).f64(at.0).f64(at.1).f64(at.2).raw(&tail).b));
+        }
+        0x1B => {
+            let rider = r.i32();
+            let vehicle = r.i32();
+            if r.u8() != 0 {
+                out.push((0x3D, W::new().i32(rider).i32(vehicle).b));
+                return;
+            }
+            // Monter ou descendre : la 1.12 donne tous les passagers du vehicule.
+            let before = conn.riding.remove(&rider);
+            if vehicle >= 0 { conn.riding.insert(rider, vehicle); }
+            for v in [before, if vehicle >= 0 { Some(vehicle) } else { None }].into_iter().flatten() {
+                let riders: Vec<i32> = conn.riding.iter().filter(|e| *e.1 == v).map(|e| *e.0).collect();
+                let mut w = W::new().varint(v as u32).varint(riders.len() as u32);
+                for who in riders { w = w.varint(who as u32); }
+                out.push((0x43, w.b));
+            }
+        }
+        0x1C => {
+            let eid = r.varint();
+            let meta = metadata(conn, eid as i32, &mut r);
+            if !meta.is_empty() { out.push((0x3C, W::new().varint(eid).raw(&meta).u8(0xFF).b)); }
+        }
+        0x1D => {
+            let eid = r.varint();
+            let (effect, level) = (r.u8(), r.u8());
+            let duration = r.varint();
+            let hidden = r.u8() != 0;
+            // 1.12 : le bit 2 montre les particules.
+            out.push((0x4F, W::new().varint(eid).u8(effect).u8(level).varint(duration)
+                .u8(if hidden { 0 } else { 2 }).b));
+        }
+        0x1E => out.push((0x33, payload.to_vec())),
+        0x21 => {
+            let (x, z) = (r.i32(), r.i32());
+            let full = r.u8() != 0;
+            let mask = r.uint(2) as u16;
+            let size = r.varint() as usize;
+            let data = r.take(size);
+            let sections = mask.count_ones() as usize;
+            let biomes = if full { 256 } else { 0 };
+            let sky = data.len().saturating_sub(biomes) == sections * (SECTION * 2 + 4096);
+            out.push(chunk(conn.version, conn.dim, (x, z), full, mask, &data, sky));
+        }
+        0x26 => {
+            let sky = r.u8() != 0;
+            let n = r.varint().min(1024);
+            let meta: Vec<(i32, i32, u16)> = (0..n).map(|_| (r.i32(), r.i32(), r.uint(2) as u16)).collect();
+            for (x, z, mask) in meta {
+                let sections = mask.count_ones() as usize;
+                let size = sections * (SECTION * 2 + if sky { 4096 } else { 2048 }) + 256;
+                let data = r.take(size);
+                out.push(chunk(conn.version, conn.dim, (x, z), true, mask, &data, sky));
+            }
+        }
+        0x29 => {
+            let name = r.string();
+            let (x, y, z) = (r.i32(), r.i32(), r.i32());
+            let volume = r.f32();
+            let pitch = r.u8();
+            if let Some(known) = sound_name(&name) {
+                let w = W::new().string(&old_sound(&known)).varint(0).i32(x).i32(y).i32(z).f32(volume);
+                // Avant la 1.10, la hauteur tient sur un octet.
+                let w = if conn.version >= 210 { w.f32(pitch as f32 / 63.0) } else { w.u8(pitch) };
+                out.push((0x19, w.b));
+            }
+        }
+        0x2C => {
+            let eid = r.varint();
+            let kind = r.u8();
+            let at = fixed(&mut r);
+            out.push((0x02, W::new().varint(eid).u8(kind).f64(at.0).f64(at.1).f64(at.2).b));
+        }
+        // Panneau : en 1.12 c'est une entite de bloc comme les autres.
+        0x33 => {
+            let position = r.i64();
+            let (x, y, z) = super::pos_read_old(position as u64);
+            let mut nbt = vec![10u8, 0, 0];
+            nbt_string(&mut nbt, "id", "minecraft:sign");
+            for (key, value) in [("x", x), ("y", y), ("z", z)] {
+                nbt.push(3);
+                super::nbt_name(&mut nbt, key);
+                nbt.extend_from_slice(&value.to_be_bytes());
+            }
+            for key in ["Text1", "Text2", "Text3", "Text4"] {
+                let line = r.string();
+                nbt_string(&mut nbt, key, &line);
+            }
+            nbt.push(0);
+            out.push((0x09, W::new().i64(position).u8(9).raw(&nbt).b));
+        }
+        // Carte : un booleen "suivre les joueurs" apres l'echelle.
+        0x34 => {
+            let item = r.varint();
+            let scale = r.u8();
+            let tail = r.rest();
+            out.push((0x24, W::new().varint(item).u8(scale).flag(true).raw(&tail).b));
+        }
+        // Equipes : la regle de collision suit la visibilite des noms.
+        0x3E => {
+            let team = r.string();
+            let mode = r.u8();
+            let mut w = W::new().string(&team).u8(mode);
+            if mode == 0 || mode == 2 {
+                for _ in 0..3 { w = w.string(&r.string()); }
+                w = w.u8(r.u8()).string(&r.string()).string("always");
+            }
+            let tail = r.rest();
+            out.push((0x44, w.raw(&tail).b));
+        }
+        0x3F => {
+            let channel = r.string();
+            // Les canaux RC| sont les notres, pour la traduction 1.21.
+            if channel.starts_with("RC|") { return; }
+            let mut w = W::new().raw(payload);
+            if channel == "MC|BOpen" { w = w.varint(0); }
+            out.push((0x18, w.b));
+        }
+        0x45 => {
+            let action = r.varint();
+            // 1.11 ajoute la barre d'action en 2.
+            let action = if action >= 2 && conn.version >= 315 { action + 1 } else { action };
+            let tail = r.rest();
+            out.push((0x48, W::new().varint(action).raw(&tail).b));
+        }
+        // Statistiques : les succes de 1.8 n'existent plus en 1.12.
+        0x37 => {}
+        _ => {
+            if let Some(new) = renumbered(id) { out.push((new, payload.to_vec())); }
+        }
+    }
+}
+
+fn nbt_string(out: &mut Vec<u8>, name: &str, value: &str) {
+    out.push(8);
+    super::nbt_name(out, name);
+    super::nbt_name(out, value);
+}
+
+// Les noms de sons que la 1.13 a changes, rendus a leur forme 1.12.
+fn old_sound(name: &str) -> String {
+    if let Some(disc) = name.strip_prefix("music_disc.") { return format!("record.{}", disc); }
+    let mut out = name.to_string();
+    for (new, old) in [
+        ("block.note_block.", "block.note."), ("block.wool.", "block.cloth."),
+        ("entity.zombified_piglin.", "entity.zombie_pig."), ("entity.ender_dragon.", "entity.enderdragon."),
+        ("entity.enderman.", "entity.endermen."), ("entity.iron_golem.", "entity.irongolem."),
+        ("entity.magma_cube.", "entity.magmacube."), ("entity.snow_golem.", "entity.snowman."),
+        ("entity.fishing_bobber.", "entity.bobber."), ("entity.lightning_bolt.", "entity.lightning."),
+        ("entity.firework_rocket.", "entity.firework."), ("entity.evoker.", "entity.evocation_illager."),
+        ("entity.vindicator.", "entity.vindication_illager."),
+    ] {
+        out = out.replace(new, old);
+    }
+    out
+}
+
+// Un chunk 1.8 : tous les blocs (deux octets, petit-boutiste), puis toute la
+// lumiere des blocs, puis celle du ciel, puis les biomes. En 1.12, section par
+// section, les etats serres sur 13 bits a cheval sur les mots de 64 bits.
+fn chunk(version: u32, dim: i32, at: (i32, i32), full: bool, mask: u16, data: &[u8], sky: bool) -> (u32, Vec<u8>) {
+    if full && mask == 0 {
+        return (0x1D, W::new().i32(at.0).i32(at.1).b);
+    }
+    let sections = mask.count_ones() as usize;
+    let light_from = sections * SECTION * 2;
+    let sky_from = light_from + sections * 2048;
+    let mut body: Vec<u8> = Vec::with_capacity(sections * (LONGS * 8 + 4100) + 256);
+    for s in 0..sections {
+        body.push(BITS as u8);
+        body.push(0);                                  // palette vide
+        crate::write_varint(&mut body, LONGS as u32);
+        let blocks = data.get(s * SECTION * 2..(s + 1) * SECTION * 2).unwrap_or(&[]);
+        let mut word = 0u64;
+        let mut used = 0usize;
+        for pair in blocks.chunks_exact(2) {
+            let state = (u16::from_le_bytes([pair.first().copied().unwrap_or(0), pair.get(1).copied().unwrap_or(0)])
+                as u64) & 0x1FFF;
+            word |= state << used;
+            used += BITS;
+            if used >= 64 {
+                body.extend_from_slice(&word.to_be_bytes());
+                used -= 64;
+                word = state >> (BITS - used);
+            }
+        }
+        match data.get(light_from + s * 2048..light_from + (s + 1) * 2048) {
+            Some(light) => body.extend_from_slice(light),
+            None => body.resize(body.len() + 2048, 0),
+        }
+        // Le client attend la lumiere du ciel dans le monde normal seulement.
+        if dim == 0 {
+            match data.get(sky_from + s * 2048..sky_from + (s + 1) * 2048).filter(|_| sky) {
+                Some(light) => body.extend_from_slice(light),
+                None => body.resize(body.len() + 2048, 0xFF),
+            }
+        }
+    }
+    if full {
+        body.extend_from_slice(data.get(data.len().saturating_sub(256)..).unwrap_or(&[]));
+    }
+    let w = W::new().i32(at.0).i32(at.1).flag(full).varint(mask as u32).varint(body.len() as u32)
+        .raw(&body);
+    // Depuis la 1.9.4, la liste des entites de bloc suit (elles partent a part).
+    (0x20, if version >= 110 { w.varint(0).b } else { w.b })
+}
+
+// Metadonnees 1.8 -> 1.12. Rend les entrees sans le 0xFF final.
+fn metadata(conn: &Conn, eid: i32, r: &mut R) -> Vec<u8> {
+    let mob = conn.mobs.get(&eid).copied();
+    let player = conn.players.contains(&eid);
+    let item = conn.items.contains(&eid);
+    let kind = mob.unwrap_or(0);
+    let living = player || mob.is_some();
+    // Creatures qui grandissent : "bebe" est un booleen en 12.
+    let ageable = matches!(kind, 90..=93 | 95 | 96 | 98 | 100 | 101 | 120);
+    let mut w = W::new();
+    while !r.done() {
+        let head = r.u8();
+        if head == 0x7F { break; }
+        let (ty, index) = (head >> 5, head & 31);
+        let (mut byte, mut float, mut text, mut slot) = (0i64, 0.0f32, String::new(), Vec::new());
+        match ty {
+            0 => byte = r.u8() as i8 as i64,
+            1 => byte = r.i16() as i64,
+            2 => byte = r.i32() as i64,
+            3 => float = r.f32(),
+            4 => text = r.string(),
+            5 => {
+                let from = r.p;
+                let _ = read_old_slot(r);
+                slot = r.b.get(from..r.p.min(r.b.len())).map(|s| s.to_vec()).unwrap_or_default();
+            }
+            _ => { r.take(12); }
+        }
+        // La 1.10 a ajoute "sans gravite" en case 5 : avant, tout ce qui suit
+        // est un cran plus bas.
+        let shift = if conn.version < 210 { 1u8 } else { 0 };
+        let place = |at: u8| if at >= 6 { at - shift } else { at };
+        let put_byte = |w: W, at: u8, v: i64| w.u8(place(at)).varint(0).u8(v as u8);
+        let put_int = |w: W, at: u8, v: i64| w.u8(place(at)).varint(1).varint(v as u32);
+        let put_float = |w: W, at: u8, v: f32| w.u8(place(at)).varint(2).f32(v);
+        let put_flag = |w: W, at: u8, v: bool| w.u8(place(at)).varint(6).flag(v);
+        w = match (index, ty) {
+            (0, 0) => {
+                // 0x10 voulait dire "utilise un objet" : c'est la case 6 en 1.12.
+                let w = put_byte(w, 0, byte & !0x10);
+                if living { put_byte(w, 6, (byte >> 4) & 1) } else { w }
+            }
+            (1, 1) => put_int(w, 1, byte),
+            (2, 4) => w.u8(2).varint(3).string(&text),
+            (3, 0) => put_flag(w, 3, byte != 0),
+            (4, 0) => put_flag(w, 4, byte != 0),
+            (6, 3) if living => put_float(w, 7, float),
+            (7, 2) if living => put_int(w, 8, byte),
+            (8, 0) if living => put_flag(w, 9, byte != 0),
+            (9, 0) if living => put_int(w, 10, byte),
+            (10, 0) if player => put_byte(w, 13, byte),
+            (10, 5) if item => w.u8(place(6)).varint(5).raw(&slot),
+            (8, 5) => w.u8(place(6)).varint(5).raw(&slot), // cadre : l'objet
+            (9, 0) if !living => put_int(w, 7, byte),      // cadre : sa rotation
+            (12, 0) if kind == 54 || ageable => put_flag(w, 12, byte < 0),
+            (15, 0) if mob.is_some() => put_byte(w, 11, byte),
+            (16, 0) if kind == 91 => put_byte(w, 13, byte),             // mouton
+            (16, 0) if kind == 95 => put_byte(w, 13, byte),             // loup
+            (16, 0) if kind == 55 || kind == 62 => put_int(w, 12, byte), // slime
+            (16, 0) if kind == 50 => put_int(w, 12, byte),              // creeper
+            (16, 2) if kind == 120 => put_int(w, 13, byte),             // villageois
+            (17, 0) if kind == 50 => put_flag(w, 13, byte != 0),        // creeper charge
+            (17, 3) if player => put_float(w, 11, float),
+            (18, 2) if player => put_int(w, 12, byte),
+            _ => w,
+        };
+    }
+    w.b
+}
+
+// Ce que le serveur (1.8) doit lire pour un paquet d'un client 1.12 : None
+// s'il n'y a rien a lui dire, et les reponses directes au client.
+pub(super) fn incoming(conn: &mut Conn, body: &[u8]) -> (Option<Vec<u8>>, Out) {
+    let mut r = R::new(body);
+    let mut id = r.varint();
+    if let Some((_, numbers)) = ids::tables(conn.version) {
+        id = numbers.iter().find(|n| n.0 as u32 == id).map(|n| n.1 as u32).unwrap_or(255);
+    }
+    let mut replies: Out = Vec::new();
+    let held = |conn: &Conn| conn.window.get((36 + conn.held) as usize).copied().unwrap_or((-1, 0, 0));
+    let same = |new: u8, r: &mut R| Some(W::new().u8(new).raw(&r.rest()));
+    let old: Option<W> = match id {
+        0x01 => {
+            let text = r.string();
+            let _assume = r.u8();
+            Some(W::new().u8(0x14).string(&text).raw(&r.rest()))
+        }
+        0x02 => same(0x01, &mut r),
+        0x03 => same(0x16, &mut r),
+        0x04 => {
+            let locale = r.string();
+            let view = r.u8();
+            let chat = r.varint();
+            let colors = r.u8();
+            let skin = r.u8();
+            Some(W::new().u8(0x15).string(&locale).u8(view).u8(chat as u8).u8(colors).u8(skin))
+        }
+        0x05 => same(0x0F, &mut r),
+        0x06 => same(0x11, &mut r),
+        0x07 => {
+            let window = r.u8();
+            let slot = r.i16();
+            let button = r.u8();
+            let tail = r.rest();    // numero d'action, mode, objet
+            // Echange avec la main secondaire (touche F sur une case) : la 1.8
+            // n'en a pas, on fait refuser le clic pour que le client se recale.
+            let mode = tail.get(2).copied().unwrap_or(0);
+            let slot = if mode == 2 && button > 8 { -1 } else { slot };
+            Some(W::new().u8(0x0E).u8(window).i16(slot).u8(button).raw(&tail))
+        }
+        0x08 => same(0x0D, &mut r),
+        0x09 => same(0x17, &mut r),
+        0x0A => {
+            let target = r.varint();
+            let mouse = r.varint();
+            let mut w = W::new().u8(0x02).varint(target).varint(mouse);
+            if mouse == 2 { w = w.raw(&r.take(12)); }
+            // Un clic droit part une fois par main : la premiere suffit.
+            let hand = if mouse == 1 { 0 } else { r.varint() };
+            if hand == 0 { Some(w) } else { None }
+        }
+        0x0B => {
+            let n = if conn.version >= 340 { r.i64() as u32 } else { r.varint() };
+            Some(W::new().u8(0x00).varint(n))
+        }
+        0x0C => same(0x03, &mut r),
+        0x0D => same(0x04, &mut r),
+        0x0E => same(0x06, &mut r),
+        0x0F => same(0x05, &mut r),
+        0x13 => same(0x13, &mut r),
+        0x14 => {
+            // 6 : passer l'objet dans la main secondaire, que la 1.8 n'a pas.
+            if body.get(1) == Some(&6) { None } else { same(0x07, &mut r) }
+        }
+        0x15 => {
+            let eid = r.varint();
+            let action = r.varint();
+            let boost = r.varint();
+            let old = match action { 0..=5 => Some(action), 7 => Some(6), _ => None };
+            old.map(|a| W::new().u8(0x0B).varint(eid).varint(a).varint(boost))
+        }
+        0x16 => same(0x0C, &mut r),
+        0x18 => {
+            // Avant la 1.10, l'empreinte du pack accompagne la reponse.
+            let hash = if conn.version < 210 { r.string() } else { String::new() };
+            let result = r.varint();
+            Some(W::new().u8(0x19).string(&hash).varint(result))
+        }
+        0x1A => {
+            let slot = r.i16().clamp(0, 8);
+            conn.held = slot;
+            Some(W::new().u8(0x09).i16(slot))
+        }
+        0x1B => {
+            let slot = r.i16();
+            let (item, _) = read_old_slot(&mut R::new(body.get(3..).unwrap_or(&[])));
+            if slot >= 0 {
+                if let Some(s) = conn.window.get_mut(slot as usize) { *s = item; }
+            }
+            Some(W::new().u8(0x10).i16(slot).raw(&r.rest()))
+        }
+        0x1C => {
+            let position = r.i64();
+            let mut w = W::new().u8(0x12).i64(position);
+            for _ in 0..4 {
+                let line: String = r.string().chars().take(64).collect();
+                w = w.string(&format!("{{\"text\":\"{}\"}}", crate::json_escape(&line)));
+            }
+            Some(w)
+        }
+        0x1D => if r.varint() == 0 { Some(W::new().u8(0x0A)) } else { None },
+        0x1E => same(0x18, &mut r),
+        // Poser ou utiliser sur un bloc.
+        0x1F => {
+            let position = r.i64();
+            let face = r.varint() as u8;
+            let hand = r.varint();
+            let cursor = if conn.version >= 315 {
+                let part = |v: f32| (v * 16.0).clamp(0.0, 16.0) as u8;
+                (part(r.f32()), part(r.f32()), part(r.f32()))
+            } else {
+                (r.u8(), r.u8(), r.u8())
+            };
+            if hand != 0 { None } else {
+                Some(W::new().u8(0x08).i64(position).u8(face).raw(&old_slot(held(conn)))
+                    .u8(cursor.0).u8(cursor.1).u8(cursor.2))
+            }
+        }
+        // Utiliser l'objet en l'air.
+        0x20 => {
+            if r.varint() != 0 { None } else {
+                // La 1.8 ouvre un livre signe seule ; en 1.12 c'est le serveur.
+                if held(conn).0 == 387 {
+                    replies.push((0x18, W::new().string("MC|BOpen").varint(0).b));
+                }
+                Some(W::new().u8(0x08).i64(pos_old(-1, 4095, -1)).u8(255).raw(&old_slot(held(conn)))
+                    .u8(0).u8(0).u8(0))
+            }
+        }
+        _ => None,
+    };
+    (old.map(|w| w.b), replies)
+}

@@ -19,6 +19,13 @@ pub fn player_hurt(pl: &mut PlayerInfo, raw: f32, kind: i32,
                    through_armor: bool, tick: u64) -> bool {
     if !mortal(pl.gamemode) || pl.health <= 0.0 || raw <= 0.0 { return false; }
     if kind == HURT_FIRE && v19_effect_get(&pl.effects, 12) >= 0 { return false; }
+    // Le bouclier (leve depuis 5 ticks) arrete ce qui vient de devant.
+    if let Some(from) = pl.hit_from.take() {
+        if pl.shield_since > 0 && tick >= pl.shield_since + 5 && crate::combat::faces(pl.yaw, (pl.x, pl.z), from) {
+            pl.shield_note = 29;
+            return false;
+        }
+    }
     let mut amount = raw;
     if tick < pl.hurt_until_tick {
         if raw <= pl.last_hurt { return false; }
@@ -32,7 +39,13 @@ pub fn player_hurt(pl: &mut PlayerInfo, raw: f32, kind: i32,
     if !through_armor {
         if pl.blocking { amount = (1.0 + amount) * 0.5; }
         pl.armor_wear += rules::gameplay::armor_durability_wear(amount);
-        amount *= armor_reduction(&pl.armor);
+        if pl.modern {
+            let points: i32 = pl.armor.iter().map(|p| crate::armor_points(p.0)).sum();
+            let items: Vec<i16> = pl.armor.iter().map(|p| p.0).collect();
+            amount = crate::combat::after_armor(amount, points, crate::combat::toughness(&items));
+        } else {
+            amount *= armor_reduction(&pl.armor);
+        }
         pl.exhaustion = (pl.exhaustion + 0.3).min(40.0);
     }
     if kind != HURT_ABSOLUTE {
@@ -47,6 +60,13 @@ pub fn player_hurt(pl: &mut PlayerInfo, raw: f32, kind: i32,
         let soaked = pl.absorption.min(amount);
         pl.absorption -= soaked;
         amount -= soaked;
+    }
+    // Totem d'immortalite en main : pas contre le vide ni /kill.
+    let holds_totem = pl.off.0 == 449 || pl.inventory.get(36 + pl.held.clamp(0, 8) as usize).map(|s| s.0) == Some(449);
+    if amount >= pl.health && holds_totem && !pl.totem_used && !(kind == HURT_ABSOLUTE && (raw >= 1000.0 || pl.y < -30.0)) {
+        pl.health = 1.0;
+        pl.totem_used = true;
+        return true;
     }
     pl.health = (pl.health - amount).max(0.0);
     true
@@ -234,6 +254,7 @@ pub fn broadcast_state(world: &World) {
             if pl.sneaking { flags |= 2; }
             if pl.sprinting { flags |= 8; }
             if pl.blocking || pl.using_item { flags |= 0x10; }
+            if pl.gliding { flags |= 0x80; }
             if v19_effect_get(&pl.effects, 14) >= 0 || pl.gamemode == 3 { flags |= 0x20; }
             if flags as i32 != pl.sent_flags {
                 pl.sent_flags = flags as i32;
@@ -364,6 +385,7 @@ pub fn projectile_tick(world: &World) {
                     d
                 }
                 63 => 6.0, 64 => 5.0, 66 | 166 => 8.0,
+                items::TRIDENT | items::WIND_CHARGE => shot.damage,
                 _ => 0.0,
             };
             if is_player {
@@ -374,8 +396,9 @@ pub fn projectile_tick(world: &World) {
                 for p in g.players.iter_mut() {
                     if p.eid != target || (owner_is_player && owner != target && !pvp) { continue; }
                     let hk = if kind == 60 { HURT_ARROW } else if kind == 64 { HURT_FIRE } else { HURT_ARROW };
+                    p.hit_from = Some((p.x - vx, p.z - vz));
                     let landed = player_hurt(p, dmg, hk, false, tick);
-                    if landed || (dmg == 0.0 && mortal(p.gamemode)) {
+                    if (landed || (dmg == 0.0 && mortal(p.gamemode))) && !matches!(kind, 73 | 75) {
                         let h = (vx * vx + vz * vz).sqrt().max(0.001);
                         let f = 0.4 + 0.6 * shot.punch as f64;
                         push = Some((Arc::clone(&p.tx), velocity_payload(target, vx / h * f, 0.36, vz / h * f)));
@@ -385,6 +408,7 @@ pub fn projectile_tick(world: &World) {
                 }
                 drop(g);
                 if let Some((tx, p)) = push { let _ = send_packet(&tx, true, 0x12, &p); }
+                if kind == 60 { mobs::arrow_effect(world, owner, target); }
                 if kind == 60 && owner_is_player && dmg > 0.0 {
                     // Ding : l'archer entend le coup reussi.
                     let tx = { let g = world.lock(); g.players.iter().filter(|p| p.eid == owner).map(|p| Arc::clone(&p.tx)).next() };
@@ -422,9 +446,17 @@ pub fn projectile_tick(world: &World) {
                 }
                 let h = (vx * vx + vz * vz).sqrt().max(0.001);
                 let f = 0.4 + 0.6 * shot.punch as f64;
-                for m in g.mobs.iter_mut() {
-                    if m.eid == target && !blocked && kind != 65 { m.x += vx / h * f; m.z += vz / h * f; }
-                }
+                // Une potion ou une fiole jetee ne pousse personne.
+                if !blocked && !matches!(kind, 65 | 73 | 75) { crate::mob_shove(&mut g, target, vx / h * f, vz / h * f); }
+            }
+            if owner_is_player && (kind == 60 || kind == items::TRIDENT) {
+                advancements::did(world, owner, if kind == 60 { "arrow" } else { "trident" });
+                let (dead, foe) = {
+                    let g = world.lock();
+                    g.mobs.iter().find(|m| m.eid == target).map(|m| (m.hp <= 0, is_hostile(m.kind))).unwrap_or((false, false))
+                };
+                if dead { advancements::did(world, owner, "kill"); }
+                if dead && foe { advancements::did(world, owner, "kill_hostile"); }
             }
             if kind == 60 {
                 broadcast_dim(world, dim, -1, 0x29, &sound_payload("random.bowhit", at.0, at.1, at.2, 1.0, 70));
@@ -435,7 +467,7 @@ pub fn projectile_tick(world: &World) {
         }
         if let Some((t, block)) = wall {
             let at = (x + vx * t, y + vy * t, z + vz * t);
-            if kind == 60 {
+            if kind == 60 || kind == items::TRIDENT {
                 broadcast_dim(world, dim, -1, 0x18, &teleport_payload(eid, at.0, at.1, at.2, 0.0, 0.0));
                 broadcast_dim(world, dim, -1, 0x29, &sound_payload("random.bowhit", at.0, at.1, at.2, 1.0, 70));
                 let mut g = world.lock();
@@ -455,7 +487,7 @@ pub fn projectile_tick(world: &World) {
         let (nx, ny, nz) = (x + vx, y + vy, z + vz);
         let fluid = block_at_dim(world, dim, block_coord(nx), block_coord(ny), block_coord(nz)) >> 4;
         let wet = fluid == 8 || fluid == 9;
-        let fireball = matches!(kind, 63 | 64 | 66 | 166);
+        let fireball = matches!(kind, 63 | 64 | 66 | 166 | items::WIND_CHARGE);
         let drag = if fireball { 1.0 } else if wet { if kind == 60 { 0.6 } else { 0.8 } } else { 0.99 };
         let grav = if fireball { 0.0 } else if kind == 60 || kind == 73 { 0.05 } else if kind == 75 { 0.07 } else { 0.03 };
         {
@@ -502,16 +534,17 @@ fn stuck_tick(world: &World) {
     for s in g.stuck_arrows.iter_mut() { s.age += 1; }
     for s in loose.iter() {
         // Le bloc support a disparu : la fleche retombe.
-        g.projectiles.push((s.eid, 60, s.x, s.y, s.z, 0.0, -0.05, 0.0, s.dim, 6, -1));
-        g.shots.insert(s.eid, Shot { damage: 2.0, crit: false, punch: 0, flame: false, pickup: s.pickup, potion: 0 });
+        let trident = items::is_trident(s.eid);
+        g.projectiles.push((s.eid, if trident { items::TRIDENT } else { 60 }, s.x, s.y, s.z, 0.0, -0.05, 0.0, s.dim, 6, -1));
+        g.shots.insert(s.eid, Shot { damage: if trident { 8.0 } else { 2.0 }, crit: false, punch: 0, flame: false, pickup: s.pickup, potion: 0 });
     }
     drop(g);
     for (eid, dim) in gone.iter() { broadcast_dim(world, *dim, -1, 0x13, &destroy_payload(*eid)); }
 }
 
 pub fn pickup_arrows(world: &World, dim: i32, px: f64, py: f64, pz: f64, eid: i32,
-                     gamemode: i32, inventory: &mut Vec<(i16, u8, i16, i32)>) -> bool {
-    if gamemode == 3 { return false; }
+                     gamemode: i32, inventory: &mut Vec<(i16, u8, i16, i32)>, nbts: &mut Vec<Vec<u8>>) -> bool {
+    if gamemode == 3 || world.lock().players.iter().any(|p| p.eid == eid && p.health <= 0.0) { return false; }
     let near: Vec<Stuck> = {
         let g = world.lock();
         g.stuck_arrows.iter().filter(|s| s.dim == dim && s.pickup && s.age > 7
@@ -520,8 +553,30 @@ pub fn pickup_arrows(world: &World, dim: i32, px: f64, py: f64, pz: f64, eid: i3
     };
     let mut changed = false;
     for s in near.iter() {
-        if gamemode != 1 && !store_item(inventory, (262, 1, 0, 0)) { continue; }
-        { let mut g = world.lock(); g.stuck_arrows.retain(|o| o.eid != s.eid); }
+        // La fleche est prise d'abord : deux joueurs ne ramassent pas la meme.
+        {
+            let mut g = world.lock();
+            let before = g.stuck_arrows.len();
+            g.stuck_arrows.retain(|o| o.eid != s.eid);
+            if g.stuck_arrows.len() == before { continue; }
+        }
+        let mut kept = false;
+        match items::recovered(s.eid) {
+            // Le trident revient entier, avec son usure et son nom.
+            Some((item, meta, nbt)) => {
+                if gamemode != 1 {
+                    let Some(at) = (36..45usize).chain(9..36usize).find(|i| inventory.get(*i).map(|v| v.0 <= 0).unwrap_or(false)) else {
+                        world.lock().stuck_arrows.push(*s);
+                        continue;
+                    };
+                    if let Some(slot) = inventory.get_mut(at) { *slot = (item, 1, meta, 0); }
+                    if let Some(tag) = nbts.get_mut(at) { *tag = nbt; }
+                }
+                items::forget(s.eid);
+            }
+            None => if gamemode != 1 && !store_item(inventory, (262, 1, 0, 0)) { kept = true; },
+        }
+        if kept { world.lock().stuck_arrows.push(*s); continue; }
         let mut p = Vec::new();
         write_varint(&mut p, s.eid as u32);
         write_varint(&mut p, eid as u32);
@@ -593,7 +648,7 @@ fn impact(world: &World, kind: i32, eid: i32, owner: i32, at: (f64, f64, f64), d
     let (x, y, z) = at;
     match kind {
         66 | 166 => wither_skull_impact(world, dim, x, y, z, kind == 166),
-        63 => explode(world, dim, block_coord(x), block_coord(y), block_coord(z)),
+        63 => crate::explode_mob(world, dim, block_coord(x), block_coord(y), block_coord(z), 4.0),
         64 => {
             let (bx, by, bz) = (block_coord(x), block_coord(y), block_coord(z));
             if block_at_dim(world, dim, bx, by, bz) == 0 && gamerule_bool(world, "mobGriefing", true) {
@@ -601,6 +656,14 @@ fn impact(world: &World, kind: i32, eid: i32, owner: i32, at: (f64, f64, f64), d
             }
         }
         65 => pearl_land(world, owner, at, dim),
+        items::WIND_CHARGE => items::gust(world, dim, at),
+        items::TRIDENT => {
+            // Apres avoir touche quelqu'un il tombe la, a ramasser.
+            if let Some((item, meta, _)) = items::recovered(eid) {
+                items::forget(eid);
+                if shot.pickup { spawn_drop_meta(world, item, meta, block_coord(at.0), block_coord(at.1), block_coord(at.2), dim); }
+            }
+        }
         62 => {
             // Oeuf : 1 chance sur 8 d'un poussin, 1 sur 32 de quatre.
             let mut rng = hash2i(eid, block_coord(x * 7.0), 0xE66);
@@ -631,10 +694,28 @@ pub fn effect_at(world: &World, dim: i32, effect: i32, at: (f64, f64, f64), data
     broadcast_dim(world, dim, -1, 0x28, &ep);
 }
 
+// Ou poser le joueur : au point touche s'il y a la place pour les pieds et la
+// tete, sinon juste au-dessus ou un peu en retrait, vers le lanceur.
+fn pearl_spot(world: &World, dim: i32, at: (f64, f64, f64), from: (f64, f64, f64)) -> Option<(f64, f64, f64)> {
+    let free = |p: (f64, f64, f64)| (0..2).all(|up| {
+        !is_solid_id(block_at_dim(world, dim, block_coord(p.0), block_coord(p.1) + up, block_coord(p.2)) >> 4)
+    });
+    let (dx, dz) = (from.0 - at.0, from.2 - at.2);
+    let long = (dx * dx + dz * dz).sqrt().max(0.001);
+    let back = (at.0 + dx / long * 0.7, at.1, at.2 + dz / long * 0.7);
+    [at, (at.0, at.1.floor() + 1.0, at.2), back, (back.0, back.1.floor() + 1.0, back.2)]
+        .iter().copied().find(|p| free(*p))
+}
+
 fn pearl_land(world: &World, owner: i32, at: (f64, f64, f64), dim: i32) {
     // 5 % des perles font naitre un endermite la ou l'on arrive.
     let mite = { let g = world.lock(); (g.tick.wrapping_mul(0x9E37_79B9).wrapping_add(owner as u64) >> 7) % 20 == 0 };
     if mite { let _ = crate::spawn_mob(world, 67, at.0, at.1, at.2, dim); }
+    let from = {
+        let g = world.lock();
+        g.players.iter().find(|p| p.eid == owner && p.dim == dim).map(|p| (p.x, p.y, p.z))
+    };
+    let at = match from.and_then(|from| pearl_spot(world, dim, at, from)) { Some(v) => v, None => return };
     let tx = {
         let mut g = world.lock();
         let tick = g.tick;
@@ -678,7 +759,13 @@ pub fn splash(world: &World, at: (f64, f64, f64), dim: i32, damage: i16) {
             .filter(|m| m.2 < 4.0).collect())
     };
     let instant = pm.effect_id == 6 || pm.effect_id == 7;
-    for (eid, dist) in players.iter() {
+    // Les potions nocives respectent le pvp et epargnent le creatif.
+    let harmful = matches!(pm.effect_id, 2 | 4 | 7 | 9 | 15 | 17 | 18 | 19 | 20);
+    let spared: Vec<i32> = if harmful {
+        let g = world.lock();
+        g.players.iter().filter(|p| !g.pvp_on || p.gamemode == 1).map(|p| p.eid).collect()
+    } else { Vec::new() };
+    for (eid, dist) in players.iter().filter(|p| !spared.contains(&p.0)) {
         let f = 1.0 - dist / 4.0;
         if instant { instant_player(world, *eid, pm.effect_id, pm.amplifier, f as f32); }
         else {
@@ -750,6 +837,7 @@ pub fn mob_melee(world: &World, mob_eid: i32, dim: i32, at: (f64, f64, f64), dmg
         let mut hit = false;
         for p in g.players.iter_mut() {
             if p.eid != target { continue; }
+            p.hit_from = Some((at.0, at.2));
             if player_hurt(p, dmg, HURT_MELEE, false, tick) {
                 hit = true;
                 let (dx, dz) = (p.x - at.0, p.z - at.2);
@@ -891,24 +979,36 @@ pub fn orb_tick(world: &World) {
 
 // Ce que le monde depose pour le joueur ; son fil l'applique a l'inventaire.
 #[derive(Drop)]
-pub struct Inbox { pub wear: i32, pub xp: i32, pub warped: Option<(f64, f64, f64)> }
+pub struct Inbox { pub wear: i32, pub xp: i32, pub warped: Option<(f64, f64, f64)>, pub totem: bool, pub shield: u8, pub gamemode: Option<i32>, pub cleared: Option<(i16, i16)>, pub levels: i32 }
+// Le client dit avoir deploye ses elytres et le serveur refuse : lui redire ses drapeaux.
+pub fn resend_flags(world: &World, eid: i32) {
+    let mut g = world.lock();
+    for pl in g.players.iter_mut() {
+        if pl.eid == eid { pl.sent_flags = -1; }
+    }
+}
+
 pub fn take_inbox(world: &World, eid: i32) -> Inbox {
     let mut g = world.lock();
     for pl in g.players.iter_mut() {
         if pl.eid == eid {
-            let out = Inbox { wear: pl.armor_wear, xp: pl.xp_gain, warped: pl.warped };
+            let out = Inbox { wear: pl.armor_wear, xp: pl.xp_gain, warped: pl.warped, totem: pl.totem_used, shield: pl.shield_note, gamemode: pl.new_gamemode.take(), cleared: pl.cleared, levels: pl.level_gain };
+            pl.cleared = None;
+            pl.level_gain = 0;
+            pl.totem_used = false;
+            pl.shield_note = 0;
             pl.armor_wear = 0;
             pl.xp_gain = 0;
             pl.warped = None;
             return out;
         }
     }
-    Inbox { wear: 0, xp: 0, warped: None }
+    Inbox { wear: 0, xp: 0, warped: None, totem: false, shield: 0, gamemode: None, cleared: None, levels: 0 }
 }
 
 // Objets qu'on tient 32 ticks avant l'effet : nourriture, lait, potions a boire.
 pub fn is_consumed(item: i16, meta: i16) -> bool {
-    item == 335 || (item == 373 && meta & 16384 == 0) || food_value(item) > 0
+    item == 335 || (item == 373 && meta & 16384 == 0) || food_value(item) > 0 || items::is(item, "ominous_bottle")
 }
 
 // SIGTERM / Ctrl+C : previent les joueurs, sauvegarde, quitte.
@@ -929,13 +1029,17 @@ pub fn watch_signals(signals: std::signal::Signals, world: World) {
 pub fn set_using(world: &World, eid: i32, using: bool, blocking: bool) {
     let mut g = world.lock();
     for pl in g.players.iter_mut() {
-        if pl.eid == eid { pl.using_item = using; pl.blocking = blocking; }
+        if pl.eid == eid {
+            pl.using_item = using; pl.blocking = blocking;
+            if !using { pl.shield_since = 0; }
+        }
     }
 }
 
 // Ce qui reste en main apres avoir mange ou bu.
 pub fn leftover(item: i16, meta: i16) -> i16 {
-    if item == 335 { 325 } else if item == 373 { 374 }
+    if item == 335 { 325 } else if item == 373 || items::is(item, "honey_bottle") { 374 }
+    else if items::is(item, "suspicious_stew") { 281 }
     else { rules::gameplay::food_info_1to1(item, meta).returns_item }
 }
 
@@ -964,6 +1068,28 @@ pub fn consume(world: &World, eid: i32, gamemode: i32, item: i16, meta: i16) {
         else if pm.effect_id > 0 { v19_apply_effect_world(world, eid, pm.effect_id, pm.amplifier, pm.duration_ticks); }
         return;
     }
+    if item == 432 { chorus_jump(world, eid); }
+    if items::is(item, "honey_bottle") {
+        // Le miel soigne le poison.
+        let cleared = {
+            let mut g = world.lock();
+            let mut had = false;
+            for pl in g.players.iter_mut() {
+                if pl.eid == eid && v19_effect_get(&pl.effects, 19) >= 0 {
+                    pl.effects.retain(|e| e.id != 19);
+                    had = true;
+                }
+            }
+            had
+        };
+        if cleared {
+            let dim = { let g = world.lock(); g.players.iter().filter(|p| p.eid == eid).map(|p| p.dim).next().unwrap_or(0) };
+            let mut p = Vec::new();
+            write_varint(&mut p, eid as u32);
+            p.push(19);
+            broadcast_dim(world, dim, -1, 0x1E, &p);
+        }
+    }
     let info = rules::gameplay::food_info_1to1(item, meta);
     let mut roll = { let mut g = world.lock(); let mut r = g.world_rng; let v = ench_rand_below(&mut r, 100); g.world_rng = r; v };
     {
@@ -984,7 +1110,58 @@ pub fn consume(world: &World, eid: i32, gamemode: i32, item: i16, meta: i16) {
     }
 }
 
-fn aim(yaw: f32, pitch: f32, speed: f64) -> (f64, f64, f64) {
+// Le fruit de chorus deplace jusqu'a 8 blocs, sur un sol ou l'on tient debout.
+fn chorus_jump(world: &World, eid: i32) {
+    let (from, dim, mut rng) = {
+        let mut g = world.lock();
+        let rng = g.world_rng;
+        g.world_rng = rng.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+        match g.players.iter().find(|p| p.eid == eid) { Some(p) => ((p.x, p.y, p.z), p.dim, rng), None => return }
+    };
+    for _ in 0..16 {
+        let x = crate::block_coord(from.0) + ench_rand_below(&mut rng, 17) as i32 - 8;
+        let z = crate::block_coord(from.2) + ench_rand_below(&mut rng, 17) as i32 - 8;
+        let mut y = (from.1 as i32 + ench_rand_below(&mut rng, 17) as i32 - 8).clamp(1, 250);
+        while y > 1 && !crate::is_solid_id(crate::block_at_dim(world, dim, x, y - 1, z) >> 4) { y -= 1; }
+        let air = |dy: i32| !crate::is_solid_id(crate::block_at_dim(world, dim, x, y + dy, z) >> 4);
+        if y <= 1 || !air(0) || !air(1) { continue; }
+        let at = (x as f64 + 0.5, y as f64, z as f64 + 0.5);
+        let tx = {
+            let mut g = world.lock();
+            g.players.iter_mut().find(|p| p.eid == eid).map(|pl| {
+                pl.x = at.0; pl.y = at.1; pl.z = at.2;
+                pl.warped = Some(at);
+                Arc::clone(&pl.tx)
+            })
+        };
+        if let Some(tx) = tx {
+            broadcast_dim(world, dim, -1, 0x29, &sound_payload("mob.endermen.portal", at.0, at.1, at.2, 1.0, 63));
+            let mut p = Vec::new();
+            p.extend_from_slice(&at.0.to_be_bytes());
+            p.extend_from_slice(&at.1.to_be_bytes());
+            p.extend_from_slice(&at.2.to_be_bytes());
+            p.extend_from_slice(&0.0f32.to_be_bytes());
+            p.extend_from_slice(&0.0f32.to_be_bytes());
+            p.push(0x18);
+            let _ = send_packet(&tx, true, 0x08, &p);
+        }
+        return;
+    }
+}
+
+// Un client 1.21.1 leve son bouclier.
+pub fn raise_shield(world: &World, eid: i32) {
+    let mut g = world.lock();
+    let tick = g.tick;
+    for pl in g.players.iter_mut() {
+        if pl.eid == eid && tick >= pl.shield_off_until {
+            pl.using_item = true;
+            pl.shield_since = tick.max(1);
+        }
+    }
+}
+
+pub fn aim(yaw: f32, pitch: f32, speed: f64) -> (f64, f64, f64) {
     let (y, p) = ((yaw as f64).to_radians(), (pitch as f64).to_radians());
     (-y.sin() * p.cos() * speed, -p.sin() * speed, y.cos() * p.cos() * speed)
 }
@@ -1009,6 +1186,13 @@ pub fn shoot_bow(world: &World, eid: i32, gamemode: i32, at: (f64, f64, f64), ya
 
 pub fn launch(world: &World, kind: i32, at: (f64, f64, f64), v: (f64, f64, f64), dim: i32,
               owner: i32, shot: Shot) -> i32 {
+    launch_as(world, kind, kind, 0, at, v, dim, owner, shot)
+}
+
+/// Un projectile `kind` qu'un 1.8.9 voit comme un `shown`, et un 1.21.1 comme
+/// l'entite `modern` (0 : la meme).
+pub fn launch_as(world: &World, kind: i32, shown: i32, modern: u32, at: (f64, f64, f64), v: (f64, f64, f64),
+                 dim: i32, owner: i32, shot: Shot) -> i32 {
     let eid = {
         let mut g = world.lock();
         let eid = g.next_eid;
@@ -1018,7 +1202,8 @@ pub fn launch(world: &World, kind: i32, at: (f64, f64, f64), v: (f64, f64, f64),
         eid
     };
     let data = if kind == 73 { shot.potion as i32 } else { owner.max(1) };
-    broadcast_dim(world, dim, -1, 0x0E, &spawn_moving_payload(eid, kind, at, v, data));
+    if modern > 0 { mobs::tag_entity(eid, modern, shown); }
+    broadcast_dim(world, dim, -1, 0x0E, &spawn_moving_payload(eid, shown, at, v, data));
     broadcast_dim(world, dim, -1, 0x12, &velocity_payload(eid, v.0.clamp(-3.9, 3.9), v.1.clamp(-3.9, 3.9), v.2.clamp(-3.9, 3.9)));
     if kind == 60 && (shot.crit || shot.flame) {
         let mut m = Vec::new();
@@ -1058,7 +1243,7 @@ pub fn throw_item(world: &World, eid: i32, item: i16, meta: i16, at: (f64, f64, 
 }
 
 pub fn attack_wear(item: i16) -> i32 {
-    match item { 268 | 272 | 267 | 283 | 276 => 1, 256..=258 | 269..=271 | 273..=275 | 277..=279 | 284..=286 => 2, _ => 0 }
+    match crate::newer::like_item(item) { 268 | 272 | 267 | 283 | 276 => 1, 256..=258 | 269..=271 | 273..=275 | 277..=279 | 284..=286 => 2, _ => 0 }
 }
 
 // EntityPlayer.attackTargetEntityWithCurrentItem : coup critique permis ?
@@ -1067,7 +1252,7 @@ pub fn can_crit(pl: &PlayerInfo, wet_or_ladder: bool) -> bool {
 }
 
 pub fn player_attacks_player(world: &World, eid: i32, target: i32, weapon: (i16, u8, i16, i32), nbt: &Vec<u8>,
-                             falling: bool, yaw: f32, dim: i32, _gamemode: i32, name: &str) {
+                             falling: bool, yaw: f32, dim: i32, _gamemode: i32, name: &str, charge: Option<f32>) {
     let feet = {
         let at = { let g = world.lock(); g.players.iter().filter(|p| p.eid == eid).map(|p| (p.x, p.y, p.z)).next() };
         match at { Some(a) => block_at_dim(world, dim, block_coord(a.0), block_coord(a.1), block_coord(a.2)) >> 4, None => 0 }
@@ -1085,19 +1270,36 @@ pub fn player_attacks_player(world: &World, eid: i32, target: i32, weapon: (i16,
         for p in g.players.iter_mut() {
             if p.eid != eid { continue; }
             if p.gamemode == 3 || p.health <= 0.0 { return; }
-            dmg = v19_melee_damage(&p.effects, dmg);
-            crit = falling && can_crit(p, matches!(feet, 8 | 9 | 65 | 106));
-            if crit { dmg *= 1.5; }
-            dmg += ench_melee_bonus(weapon, nbt, 0);
+            crit = falling && can_crit(p, matches!(feet, 8 | 9 | 65 | 106))
+                && charge.map(crate::combat::strong).unwrap_or(true);
+            dmg = match charge {
+                Some(c) => crate::combat::damage(weapon.0, c, v19_effect_get(&p.effects, 5) as i32,
+                    v19_effect_get(&p.effects, 18) as i32, ench_level_of(weapon, nbt, 16), 0.0, crit),
+                None => {
+                    let mut d = v19_melee_damage(&p.effects, dmg);
+                    if crit { d *= 1.5; }
+                    d + ench_melee_bonus(weapon, nbt, 0)
+                }
+            };
             p.exhaustion += 0.3;
             from = (p.x, p.z);
-            if p.sprinting { sprint = 1; }
+            if p.sprinting && charge.map(crate::combat::strong).unwrap_or(true) { sprint = 1; }
         }
         let mut back = 0.0f32;
         let mut hit = false;
         for p in g.players.iter_mut() {
             if p.eid != target { continue; }
-            if !player_hurt(p, dmg, HURT_MELEE, false, tick) { continue; }
+            p.hit_from = Some(from);
+            if !player_hurt(p, dmg, HURT_MELEE, false, tick) {
+                // Une hache sur un bouclier le desarme cinq secondes.
+                if p.shield_note == 29 && crate::combat::is_axe(weapon.0) {
+                    p.shield_off_until = tick + 100;
+                    p.shield_since = 0;
+                    p.using_item = false;
+                    p.shield_note = 30;
+                }
+                continue;
+            }
             hit = true;
             if fire > 0 { p.fire_ticks = p.fire_ticks.max(fire * 80); }
             let (dx, dz) = (p.x - from.0, p.z - from.1);
@@ -1146,14 +1348,8 @@ pub fn leash_tick(world: &World) {
                 snapped.push((*mob, x, y, z, dim));
             } else if dist > 4.0 {
                 let flat = (dx * dx + dz * dz).sqrt().max(0.001);
-                let (nx, nz) = (x + dx / flat * 0.3, z + dz / flat * 0.3);
-                for m in g.mobs.iter_mut() { if m.eid == *mob { m.x = nx; m.z = nz; } }
-                let store = ent_store_mut(&mut g, dim);
-                let i = store.index_of(*mob);
-                if i >= 0 {
-                    ent_set_f32(&mut store.x, i as usize, nx as f32);
-                    ent_set_f32(&mut store.z, i as usize, nz as f32);
-                }
+                crate::mob_shove(&mut g, *mob, dx / flat * 0.3, dz / flat * 0.3);
+                let (nx, nz) = g.mobs.iter().filter(|m| m.eid == *mob).map(|m| (m.x, m.z)).next().unwrap_or((x, z));
                 moved.push((*mob, nx, y, nz, dim));
             }
         }

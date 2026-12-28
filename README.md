@@ -1,11 +1,11 @@
 <div align="center">
 
-<img src="assets/banner.svg" alt="RattleCraft" width="100%">
+<img src="assets/banner.svg" alt="Rattlestone" width="100%">
 
 <br><br>
 
 **A Minecraft 1.8.9 server written from scratch in [Rattle](https://github.com/rattle-foundation/rattle).**<br>
-1.21.1 players can join it too. No Java. No dependencies. One 4.6 MB binary.
+Clients from 1.9 to 1.12.2 and from 1.20.5 to 1.21.1 can join too. No Java. No dependencies. One 6 MB binary.
 
 <br>
 
@@ -13,7 +13,7 @@
 [![Minecraft 1.21.1](https://img.shields.io/badge/Minecraft-1.21.1-0E3B43?style=flat-square&labelColor=FFB81C)](#minecraft-1211)
 [![Protocols 47 and 767](https://img.shields.io/badge/protocols-47%20%7C%20767-0E3B43?style=flat-square&labelColor=FFB81C)](#what-works)
 [![Scoreboard](https://img.shields.io/badge/scoreboard-321%20%2F%20329-0E3B43?style=flat-square&labelColor=FFB81C)](FEATURES.md)
-[![Lines](https://img.shields.io/badge/lines-87k-0E3B43?style=flat-square&labelColor=FFB81C)](#size)
+[![Lines](https://img.shields.io/badge/lines-101k-0E3B43?style=flat-square&labelColor=FFB81C)](#size)
 [![Dependencies](https://img.shields.io/badge/dependencies-0-0E3B43?style=flat-square&labelColor=FFB81C)](#how-it-is-built)
 [![License](https://img.shields.io/badge/license-Apache--2.0-0E3B43?style=flat-square&labelColor=FFB81C)](LICENSE)
 [![Status](https://img.shields.io/badge/status-experimental-FF4F64?style=flat-square&labelColor=0E3B43)](#before-you-host-it)
@@ -26,7 +26,7 @@
 
 ## Why it exists
 
-Rattle is a young, Rust-like language that can prove properties of the code you write. RattleCraft is what happens when you point it at something large and unforgiving: a complete game server, with its own network protocol, physics, world generation and players who know exactly how a piston should behave.
+Rattle is a young, Rust-like language that can prove properties of the code you write. Rattlestone is what happens when you point it at something large and unforgiving: a complete game server, with its own network protocol, physics, world generation and players who know exactly how a piston should behave.
 
 The target is simple to state and hard to reach: **behave exactly like vanilla 1.8.9.**
 
@@ -37,12 +37,12 @@ The target is simple to state and hard to reach: **behave exactly like vanilla 1
 | Measure | Value |
 |:--|:--|
 | **Vanilla 1.8.9 scoreboard** | 321 of 329 features proven by a live test, 2 partial, 6 outside the target |
-| **Client versions** | 1.8.9, and 1.21.1 through a translation layer |
+| **Client versions** | 1.8.9 natively; 1.9 to 1.12.2 and 1.20.5 to 1.21.1 through translation layers |
 | **CPU, 3 players and 200 mobs** | 6 % of one core |
 | **Memory at boot** | about 10 MB |
 | **Status ping, median** | 0.024 ms on loopback |
 | **Login with 25 chunks** | 9.4 ms warm, 1.6 s cold |
-| **Release binary** | 4.6 MB |
+| **Release binary** | 6 MB |
 
 <sub>Measured on a shared VM over loopback, ping and login on v26. Your numbers will differ. Repeat them with <code>python3 bench/run_benchmark.py</code>.</sub>
 
@@ -50,14 +50,14 @@ The target is simple to state and hard to reach: **behave exactly like vanilla 1
 
 ## Size
 
-**86,840 lines** of code and documentation.
+**99,889 lines** of code and documentation.
 
 | Part | Files | Lines |
 |:--|--:|--:|
-| The server, in Rattle | 15 | 56,262 |
-| Tests, tools and benchmark, in Python | 64 | 26,391 |
-| Documentation | 13 | 4,187 |
-| **Total** | **92** | **86,840** |
+| The server, in Rattle | 33 | 64,157 |
+| Tests, tools and benchmark, in Python | 84 | 32,416 |
+| Documentation | 14 | 3,316 |
+| **Total** | **131** | **99,889** |
 
 <sub>Every line of the tracked <code>.rt</code>, <code>.py</code> and <code>.md</code> files, blank lines and comments included. Generated tables, images and saves are not counted.</sub>
 
@@ -112,58 +112,91 @@ Small sandboxed text scripts that reload when you save the file. They have no fi
 
 Worlds can be exported to and imported from the vanilla Anvil format.
 
+### Building and performance tools
+
+Building tools, for operators:
+
+| Command | What it does |
+|---|---|
+| `//wand`, `//pos1`, `//pos2` | Select two corners (the wooden axe: left click, right click) |
+| `//set`, `//replace`, `//walls`, `//outline` | Fill the selection, up to 500,000 blocks |
+| `//copy`, `//cut`, `//paste [-a]`, `//rotate`, `//stack` | Move builds around |
+| `//sphere`, `//hsphere`, `//cyl`, `//hcyl` | Shapes around you |
+| `//undo`, `//redo` | The last 15 edits |
+| `/profiler` (or `/spark`) `[start seconds / stop]` | Where tick time goes, saved in `profils/` |
+| `/tpsbar` | TPS and tick time above the hotbar |
+| `/loopspawn <mob> <count>` | Spawn many mobs, ten a tick |
+
+Blocks placed by `//` commands stay as they are: sand does not fall and water does not flow until touched.
+
+### Minecraft 1.9 to 1.12.2
+
+These clients get what a 1.8.9 client gets, rewritten for their version (`src/modern/v112.rt`): same world,
+same blocks and items, 1.8 combat. Blocks and items newer than 1.8 appear as their nearest old neighbour,
+there is no off hand, and riding boats or mounts has not been checked.
+
 ### Minecraft 1.21.1
 
-A 1.21.1 client plays in the same world as 1.8.9 players. The server translates at the edge, so the rules of the game stay those of 1.8.9: blocks and items added after 1.8.9 do not exist.
+A 1.21.1 client plays in the same world as 1.8.9 players (1.21, 1.20.6 and 1.20.5 too). The server translates at the edge, and newer content is being added version by version. A 1.21.1 player fights the 1.9 way, a 1.8.9 player the 1.8 way. The blocks of 1.9 to 1.12 are in: a 1.8.9 player sees each of them as the nearest old block, and using it still does the real thing.
 
 | Works | Missing |
 |:--|:--|
-| World, blocks, chat, players and mobs | Blocks and items newer than 1.8.9 |
+| World, blocks, chat, players and mobs | Vanilla's exact terrain: the generator is our own |
 | Inventory, crafting, chests, furnaces | The −64 to 319 world height |
-| Enchanting, anvil, beacon, brewing potions | Command suggestions and the recipe book |
-| Villager trading, books, maps | Some mob details |
-| Signs, scoreboards, titles, boss bars | A play-through with the official client |
+| Enchanting, anvil, beacon, brewing potions, command suggestions, recipe book | Versions 1.13 to 1.20.4 |
+| Blocks of 1.9 to 1.12: purpur, end stone bricks, concrete, terracotta, magma, beetroot, paths, shulker box storage, observers… | Dyeing shulker boxes |
+| Every block and item of 1.13 to 1.21 (592 blocks, 210 items), and deepslate, copper, cherry groves, netherite in new worlds | Armour trims, waterlogging |
+| The mobs added after 1.8, trident, crossbow, mace, and the newer function blocks | Some mob details |
+| 1.9 combat for 1.21.1 players: cooldown, sweep, shields, totems, off hand, elytra | |
+| Villager trading, books, maps | |
+| Signs, scoreboards, titles, boss bars | |
 | Particles, sounds, explosions, riding | |
 
 <br>
 
 ## Run it
 
-You need **Linux x86-64 with AVX2** and **Python 3.11 or newer**.
+You need a **64-bit Intel or AMD processor with AVX2** (most PCs since 2013).
 
-**1. Install Rattle (`v0.1.0-preview.2`)**
+### Download
 
-RattleCraft is built and tested against Rattle **`v0.1.0-preview.2`** (`commit af85f4ed9041`, `rattle-foundation/rattle`).
+1. Get the archive for your system from the [releases page](https://github.com/PrivacyOnion/Rattlestone/releases): Windows (`.zip`) or Linux (`.tar.gz`). A `.sha256` file beside it lets you check the download.
+2. Unpack it and run `start.bat` (Windows) or `./start.sh` (Linux). There is nothing to install.
+3. In Minecraft **1.8.9** to **1.12.2**, or **1.20.5** to **1.21.1**, choose *Multiplayer*, then *Direct Connect*, and enter `localhost`.
+
+The Windows program is not code-signed, so SmartScreen may warn on the first start. There is no macOS build: Rattle does not target it yet.
+
+### Build from source
+
+Needs Python 3.11 or newer and Rattle **`v0.1.0-preview.2`** (`commit af85f4ed9041`).
 
 ```sh
 curl -fsSL https://rattle-foundation.github.io/install.sh | sh -s -- --version v0.1.0-preview.2
 . ~/.rattle/env
-cargo-rattle --version # expected: cargo rattle 0.1.0-preview.2+af85f4ed9041
-```
 
-**2. Build and start the server**
-
-```sh
-git clone https://github.com/PrivacyOnion/RattleCraft.git
-cd RattleCraft
+git clone https://github.com/PrivacyOnion/Rattlestone.git
+cd Rattlestone
 cargo-rattle build --release
-./target/release/rattlecraft 25565
+./target/release/rattlestone
 ```
 
-**3. Join**
+On Windows, install Rattle with `install.ps1` from the same site.
 
-Open Minecraft **1.8.9** or **1.21.1**, choose *Multiplayer*, then *Direct Connect*, and enter `localhost:25565`.
+### Web panel (optional)
 
-**4. Grant operator rights**
+The server does not need it. To run a dedicated Linux machine from a browser, see [docs/PANEL.md](docs/PANEL.md).
+
+### Grant operator rights
+
 
 A fresh server starts with **no operators** — players have level `0` until you explicitly promote someone. Use any of these three ways:
 
 - **Command line** (repeatable, overrides saved level):
   ```sh
-  ./target/release/rattlecraft 25565 --op YourName
-  ./target/release/rattlecraft 25565 --op=Alice:4 --op Bob:2
+  ./rattlestone --op YourName
+  ./rattlestone --op=Alice:4 --op Bob:2
   ```
-- **`ops.txt`** next to where you start the server (one player per line, optional `:level` from `0` to `4`, default `4`, `#` comments; merged without duplicates and keeps existing operators from `rattlecraft-state.txt`):
+- **`ops.txt`** next to where you start the server (one player per line, optional `:level` from `0` to `4`, default `4`, `#` comments; merged without duplicates and keeps existing operators from `rattlestone-state.txt`):
   ```
   YourName
   Helper:2
@@ -179,41 +212,63 @@ A fresh server starts with **no operators** — players have level `0` until you
   help
   ```
 
-The world is saved in `rattlecraft-state.txt`, in the folder where you start the server. If only an old `aura-rattle-state.txt` is there, it is loaded once and left untouched.
+### The world on disk
+
+The world is in the `save` folder, next to where you start the server:
+
+```text
+save/
+  level.txt          time, weather, spawn point
+  overworld/         blocks changed, one file per 512 x 512 region
+  nether/  end/
+  containers.txt     chests, furnaces, signs
+  players/           one file per player, inventory and ender chest
+  entities.txt       mobs, villagers, dropped items
+  progress.txt       advancements
+  server.txt         operators, whitelist, bans, scoreboard, teams
+```
+
+To back it up, copy the folder; `save.bak` is the save before the last one. To edit it by hand, stop the
+server, make the change, then delete `save/manifest.txt`. A world saved by an earlier version, in a single
+file, is converted at the first save and the old file is kept in `old-save/`.
 
 > [!NOTE]
-> Online-mode authentication is not implemented yet, so anyone can join under any username. Pair operator rights with the whitelist on any shared network.
+> With `premium=false` (the default), anyone can join under any username: set `premium=true`, or pair operator rights with the whitelist.
 
 <details>
-<summary><b>Settings the server reads today</b></summary>
+<summary><b>Settings (<code>server.properties</code>)</b></summary>
 
 <br>
 
-Create a `server.properties` file next to where you start the server.
+The server writes this file on its first start, with every key and its explanation, and adds the keys
+missing from an older one without changing how it behaves. An empty value leaves the default, or what an
+in-game command set. Restart after a change.
 
 | Key | Default | Notes |
 |:--|:--|:--|
-| `server-port` | `25566` | Vanilla uses 25565. A port on the command line wins. |
-| `motd` | `RattleCraft v26 …` | Text in the server list |
+| `premium` | `false` | `true`: only bought Minecraft accounts, encrypted, with their skin. Needs `curl`. `online-mode` is accepted too. |
+| `server-port` | `25565` | A port on the command line wins. |
+| `server-ip` | all | Address listened on |
+| `motd` | `Rattlestone v26 …` | Text in the server list |
 | `max-players` | `20` | From 1 to 1000 |
-| `view-distance` | `2` | Vanilla uses 10. Streaming is capped at 7. |
+| `white-list` | saved value | Names go in `whitelist.txt`, one per line |
+| `op-permission-level` | `4` | Level given by `/op` |
+| `gamemode` | `creative` | Name or number, for new players |
+| `force-gamemode` | `false` | Puts that mode back at every join |
+| `difficulty` | saved value | `peaceful` to `hard`, or `0` to `3` |
+| `hardcore` | `false` | |
+| `pvp` | `true` | |
+| `allow-flight` | `false` | Stop correcting players who hover |
+| `spawn-protection` | `0` | Radius where only operators build |
+| `player-idle-timeout` | `0` | Minutes, `0` for never |
+| `enable-command-block` | `false` | |
 | `level-seed` | `424242` | Positive whole numbers only for now |
 | `level-type` | `DEFAULT` | `FLAT`, `AMPLIFIED`, `LARGEBIOMES`, `CUSTOMIZED` |
-| `pvp` | `true` | |
-| `hardcore` | `false` | |
-| `resource-pack` | empty | URL |
-| `resource-pack-sha1` | empty | |
-| `gamemode` | saved value | Name or number, for new players |
-| `difficulty` | saved value | `peaceful` to `hard`, or `0` to `3` |
-| `white-list` | saved value | Names go in `whitelist.txt`, one per line |
-| `spawn-monsters` | `true` | |
-| `spawn-animals` | `true` | |
-| `allow-nether` | `true` | |
-| `enable-command-block` | `false` | |
-| `auth-proxy` | off | Loopback only, experimental |
-| `online-mode` | `false` | `true` only prints a warning |
+| `view-distance` | `2` | Vanilla uses 10. Streaming is capped at 7. |
+| `spawn-monsters`, `spawn-animals`, `allow-nether` | `true` | |
+| `resource-pack`, `resource-pack-sha1` | empty | URL and hash |
 
-Any other key is ignored without a message. For a server icon, put a 64 × 64 `server-icon.png` in the same folder. There is [one ready to use](assets/server-icon.png).
+For a server icon, put a 64 × 64 `server-icon.png` in the same folder. There is [one ready to use](assets/server-icon.png).
 
 </details>
 
@@ -221,10 +276,10 @@ Any other key is ignored without a message. For a server icon, put a 64 × 64 `s
 
 ## Before you host it
 
-RattleCraft is an experiment. It is fun to run with friends on a private network, and not ready for the open internet.
+Rattlestone is an experiment. It is fun to run with friends on a private network, and not ready for the open internet.
 
-- **Names are not verified.** The server runs in offline mode, so anyone can join under any name. Use the whitelist, and put the server behind a VPN or a trusted tunnel.
-- **It has not been played through with the real game client**, in either version. Tests speak the protocol directly.
+- **Names are not verified unless `premium=true`.** In offline mode anyone can join under any name: use the whitelist, and put the server behind a VPN or a trusted tunnel. The premium login uses the server's own RSA and AES code, which nobody has audited, and has not been tried with a real account.
+- **Most of it is tested by programs that speak the protocol,** not by hours of play. Report what feels wrong with the real client.
 - **Rattle itself is a research preview.** Its authors say it is unaudited and not meant for production.
 
 <br>
@@ -236,7 +291,7 @@ flowchart LR
     client(["Minecraft 1.8.9 client"]) <-->|"protocol 47"| main
     modern(["Minecraft 1.21.1 client"]) <-->|"protocol 767"| translate
 
-    subgraph server ["RattleCraft"]
+    subgraph server ["Rattlestone"]
         main["<b>main.rt</b><br>network, tick loop, state"]
         bridges["<b>bridge/</b><br>connect rules to the live server"]
         rules["<b>rules/</b><br>world, gameplay, entities"]
@@ -261,7 +316,9 @@ flowchart LR
 | `src/main.rt` | Network, tick loop, saving, commands and the plugin host |
 | `src/rules/` | Vanilla rules as plain functions: world, gameplay, entities and protocol |
 | `src/bridge/` | Code that connects those rules to the running server |
-| `src/modern.rt` | The 1.21.1 translation, with tables built by `tools/gen_modern.py` |
+| `src/modern.rt` | The 1.20.5 to 1.21.1 translation, with tables built by `tools/gen_modern.py` |
+| `src/modern/v112.rt` | The 1.9 to 1.12.2 translation, with packet numbers built by `tools/gen_middle.py` |
+| `src/legacy.rt` | What a 1.8.9 player sees for blocks and items newer than its game |
 | `tests/` | Fake 1.8.9 and 1.21.1 clients, in Python, that test the server over TCP |
 | `plugins/` | Five small example plugins |
 | `bench/` | The benchmark, with 1 to 100 simulated players |
@@ -298,7 +355,7 @@ python3 tests/run_all.py -j 4 --json results.json
 The most useful things you can do right now:
 
 - **Play it with a real 1.8.9 or 1.21.1 client** and report anything that feels wrong.
-- **Pick an issue** from the [current milestone](https://github.com/PrivacyOnion/RattleCraft/milestones). Each one says what "done" means.
+- **Pick an issue** from the [current milestone](https://github.com/PrivacyOnion/Rattlestone/milestones). Each one says what "done" means.
 - **Compare a mechanic with vanilla** and write a test that shows the difference.
 
 One rule matters more than the others: a feature turns green only when a live test proves it behaves like vanilla. Read [CONTRIBUTING.md](CONTRIBUTING.md) first.
@@ -307,7 +364,7 @@ One rule matters more than the others: a feature turns green only when a live te
 
 ## License
 
-RattleCraft is under the [Apache License 2.0](LICENSE), the same license as Rattle.
+Rattlestone is under the [Apache License 2.0](LICENSE), the same license as Rattle.
 
 <br>
 
@@ -317,6 +374,6 @@ RattleCraft is under the [Apache License 2.0](LICENSE), the same license as Ratt
 
 <br><br>
 
-<sub>RattleCraft is not affiliated with Mojang or Microsoft. Minecraft is a trademark of Mojang AB.</sub>
+<sub>Rattlestone is not affiliated with Mojang or Microsoft. Minecraft is a trademark of Mojang AB.</sub>
 
 </div>

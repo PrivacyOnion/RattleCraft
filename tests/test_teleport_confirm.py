@@ -56,7 +56,7 @@ def main():
 
     # RC-02: binary paths point at <repo>/target, never tests/target.
     repo = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    override = os.environ.get("RATTLECRAFT_BIN", "").strip()
+    override = os.environ.get("RATTLESTONE_BIN", "").strip()
     expected_candidates = {
         os.path.join(repo, "target", "release", name)
         for name in (sb.BIN_NAME,)

@@ -1,0 +1,400 @@
+// Clients 1.8.9 devant le contenu d'apres la 1.8 : chaque bloc ou objet
+// inconnu d'eux est montre comme son voisin le plus proche. L'objet garde
+// son identite dans deux etiquettes NBT, que le client renvoie telles
+// quelles : il ne change pas quand le joueur le deplace.
+
+// Premier etat (id * 16 + meta) inconnu d'un client 1.8.9.
+const NEW_STATE: u16 = 198 * 16;
+
+// Cherchees telles quelles : aucune autre etiquette ne porte ces noms.
+const TAG_ID: &[u8] = b"\x02\x00\x04RCid";
+const TAG_DAMAGE: &[u8] = b"\x02\x00\x04RCdm";
+
+/// L'etat montre a un client 1.8.9.
+pub fn block(state: u16) -> u16 {
+    if state < NEW_STATE { return state; }
+    if state >> 4 >= crate::newer::FIRST { return crate::newer::old_state(state); }
+    let (id, meta) = (state >> 4, state & 15);
+    let (old, m): (u16, u16) = match id {
+        198 => (50, match meta { 2 => 4, 3 => 3, 4 => 2, 5 => 1, _ => 5 }),
+        199 => (35, 10),
+        200 => (35, 2),
+        201 | 202 => (159, 2),
+        203 => (156, meta),
+        204 => (43, 7),
+        205 => (44, 7 | (meta & 8)),
+        206 => (121, 0),
+        207 => (59, match meta & 3 { 0 => 0, 1 => 2, 2 => 4, _ => 7 }),
+        208 => (3, 0),
+        209 => (119, 0),
+        210 | 211 => (137, 0),
+        212 => (79, 0),
+        213 => (87, 0),
+        214 => (159, 14),
+        215 => (112, 0),
+        216 => (155, match meta & 12 { 4 => 3, 8 => 4, _ => 2 }),
+        217 => (0, 0),
+        218 => (23, meta & 7),
+        219..=234 => (159, id - 219),
+        235..=250 => (159, id - 235),
+        251 | 252 => (35, meta),
+        _ => (1, 0),
+    };
+    (old << 4) | m
+}
+
+/// L'objet montre a un client 1.8.9.
+pub fn item(id: i16, damage: i16) -> (i16, i16) {
+    if let Some(block) = crate::newer::item_block(id) {
+        let state = crate::newer::old_state(block << 4);
+        // Une porte se tient en main sous son propre numero d'objet.
+        if matches!(state >> 4, 193..=197) { return (427 + (state >> 4) as i16 - 193, 0); }
+        // Les blocs sans objet du meme numero en 1.8.
+        let shown = match state >> 4 {
+            63 | 68 => 323, 26 => 355, 176 | 177 => 425, 144 => 397, 140 => 390, 92 => 354, 59 => 295,
+            8 | 9 => 326, 118 => 380, 0 | 51 => 339, other => other as i16,
+        };
+        return (shown, if shown == (state >> 4) as i16 { (state & 15) as i16 } else { 0 });
+    }
+    if let Some(new) = crate::newer::item(id) {
+        // L'usure a l'echelle de l'objet montre.
+        let shown = crate::rules::gameplay::item_max_durability_1to1(new.old.0) as i32;
+        let worn = if new.durability > 0 { (damage as i32 * shown / new.durability) as i16 } else { new.old.1 };
+        return (new.old.0, worn);
+    }
+    match id {
+        198..=255 => {
+            let state = block(((id as u16) << 4) | (damage as u16 & 15));
+            ((state >> 4) as i16, (state & 15) as i16)
+        }
+        426 => (399, 0),
+        432 => (260, 0),
+        433 => (351, 5),
+        434 => (391, 0),
+        435 => (295, 0),
+        436 => (282, 0),
+        437 => (374, 0),
+        438 | 441 => (373, damage | 16384),
+        439 | 440 => (262, 0),
+        442 => (5, 0),
+        443 => (299, 0),
+        444..=448 => (333, 0),
+        449 => (388, 0),
+        450 => (351, 5),
+        452 => (371, 0),
+        453 => (340, 0),
+        _ => (id, damage),
+    }
+}
+
+/// Nom d'un bloc d'apres la 1.8.
+pub fn block_id(name: &str) -> Option<i16> {
+    Some(match name {
+        "end_rod" => 198, "chorus_plant" => 199, "chorus_flower" => 200, "purpur_block" => 201,
+        "purpur_pillar" => 202, "purpur_stairs" => 203, "purpur_double_slab" => 204, "purpur_slab" => 205,
+        "end_stone_bricks" => 206, "end_bricks" => 206, "beetroots" => 207, "dirt_path" => 208,
+        "grass_path" => 208, "end_gateway" => 209, "repeating_command_block" => 210,
+        "chain_command_block" => 211, "frosted_ice" => 212, "magma_block" => 213, "magma" => 213,
+        "nether_wart_block" => 214, "red_nether_bricks" => 215, "red_nether_brick" => 215,
+        "bone_block" => 216, "structure_void" => 217, "observer" => 218, "white_shulker_box" => 219,
+        "orange_shulker_box" => 220, "magenta_shulker_box" => 221, "light_blue_shulker_box" => 222,
+        "yellow_shulker_box" => 223, "lime_shulker_box" => 224, "pink_shulker_box" => 225,
+        "gray_shulker_box" => 226, "light_gray_shulker_box" => 227, "cyan_shulker_box" => 228,
+        "purple_shulker_box" => 229, "blue_shulker_box" => 230, "brown_shulker_box" => 231,
+        "green_shulker_box" => 232, "red_shulker_box" => 233, "black_shulker_box" => 234,
+        "white_glazed_terracotta" => 235, "orange_glazed_terracotta" => 236,
+        "magenta_glazed_terracotta" => 237, "light_blue_glazed_terracotta" => 238,
+        "yellow_glazed_terracotta" => 239, "lime_glazed_terracotta" => 240,
+        "pink_glazed_terracotta" => 241, "gray_glazed_terracotta" => 242,
+        "light_gray_glazed_terracotta" => 243, "cyan_glazed_terracotta" => 244,
+        "purple_glazed_terracotta" => 245, "blue_glazed_terracotta" => 246,
+        "brown_glazed_terracotta" => 247, "green_glazed_terracotta" => 248, "red_glazed_terracotta" => 249,
+        "black_glazed_terracotta" => 250, "concrete" => 251, "concrete_powder" => 252,
+        "structure_block" => 255,
+        _ => return None,
+    })
+}
+
+/// Nom d'un objet d'apres la 1.8.
+pub fn item_id(name: &str) -> Option<i16> {
+    Some(match name {
+        "end_crystal" => 426, "chorus_fruit" => 432, "popped_chorus_fruit" => 433, "beetroot" => 434,
+        "beetroot_seeds" => 435, "beetroot_soup" => 436, "dragon_breath" => 437, "splash_potion" => 438,
+        "spectral_arrow" => 439, "tipped_arrow" => 440, "lingering_potion" => 441, "shield" => 442,
+        "elytra" => 443, "spruce_boat" => 444, "birch_boat" => 445, "jungle_boat" => 446,
+        "acacia_boat" => 447, "dark_oak_boat" => 448, "totem_of_undying" => 449, "shulker_shell" => 450,
+        "iron_nugget" => 452, "knowledge_book" => 453,
+        _ => return None,
+    })
+}
+
+fn is_new_item(id: i16) -> bool { matches!(id, 198..=255 | 426 | 432..=453) || crate::newer::is_item(id) }
+
+// Le nom affiche a un client 1.8.9 pour ce qu'il ne connait pas.
+fn name_tag(id: i16) -> Option<Vec<u8>> {
+    let name = format!("\u{a7}r{}", crate::newer::title(id)?);
+    let mut tag = b"\x0a\x00\x07display\x08\x00\x04Name".to_vec();
+    tag.extend_from_slice(&(name.len() as u16).to_be_bytes());
+    tag.extend_from_slice(name.as_bytes());
+    tag.push(0);
+    Some(tag)
+}
+
+// ------------------------------------------------------------- lecture
+#[derive(Drop)]
+struct R<'a> { b: &'a [u8], p: usize }
+
+impl<'a> R<'a> {
+    fn done(&self) -> bool { self.p >= self.b.len() }
+    fn u8(&mut self) -> u8 {
+        let v = self.b.get(self.p).copied().unwrap_or(0);
+        self.p = self.p.saturating_add(1);
+        v
+    }
+    fn uint(&mut self, n: usize) -> u64 {
+        let mut v = 0u64;
+        for _ in 0..n { v = (v << 8) | self.u8() as u64; }
+        v
+    }
+    fn varint(&mut self) -> u32 {
+        let mut v = 0u32;
+        for i in 0..5u32 {
+            let b = self.u8();
+            v |= ((b & 127) as u32) << (i * 7);
+            if b & 128 == 0 { break; }
+        }
+        v
+    }
+    // Copie n octets tels quels.
+    fn copy(&mut self, n: usize, out: &mut Vec<u8>) {
+        let start = self.p.min(self.b.len());
+        let end = start.saturating_add(n).min(self.b.len());
+        if let Some(s) = self.b.get(start..end) { out.extend_from_slice(s); }
+        self.p = self.p.saturating_add(n);
+    }
+}
+
+fn push_varint(out: &mut Vec<u8>, mut v: u32) {
+    loop {
+        let b = (v & 127) as u8;
+        v >>= 7;
+        if v == 0 { out.push(b); break; }
+        out.push(b | 128);
+    }
+}
+
+// Une pile 1.8 : recopiee, remplacee si l'objet est nouveau.
+fn slot(r: &mut R, out: &mut Vec<u8>, changed: &mut bool) {
+    let id = r.uint(2) as u16 as i16;
+    if id == -1 { out.extend_from_slice(&id.to_be_bytes()); return; }
+    let count = r.u8();
+    let damage = r.uint(2) as u16 as i16;
+    let mut nbt: Vec<u8> = Vec::new();
+    if r.b.get(r.p).copied().unwrap_or(0) == 10 {
+        let mut end = r.p + 3;
+        if super::v19_nbt_skip(r.b, &mut end, 10, 0) { r.copy(end - r.p, &mut nbt); }
+    } else {
+        r.u8();
+    }
+    let (mut shown, mut shown_damage) = (id, damage);
+    if is_new_item(id) {
+        *changed = true;
+        (shown, shown_damage) = item(id, damage);
+        if nbt.is_empty() { nbt = vec![10, 0, 0, 0]; }
+        // Sans autres donnees, l'objet porte son vrai nom.
+        let plain = nbt.len() == 4;
+        nbt.pop();
+        if plain { if let Some(tag) = name_tag(id) { nbt.extend_from_slice(&tag); } }
+        nbt.extend_from_slice(TAG_ID);
+        nbt.extend_from_slice(&id.to_be_bytes());
+        nbt.extend_from_slice(TAG_DAMAGE);
+        nbt.extend_from_slice(&damage.to_be_bytes());
+        nbt.push(0);
+    }
+    out.extend_from_slice(&shown.to_be_bytes());
+    out.push(count);
+    out.extend_from_slice(&shown_damage.to_be_bytes());
+    if nbt.is_empty() { out.push(0); } else { out.extend_from_slice(&nbt); }
+}
+
+/// Rend son identite a un objet renvoye par un client 1.8.9.
+pub fn restore(id: i16, damage: i16, nbt: Vec<u8>) -> (i16, i16, Vec<u8>) {
+    let find = |tag: &[u8]| nbt.windows(tag.len()).position(|w| w == tag);
+    let value = |at: usize| match (nbt.get(at), nbt.get(at + 1)) {
+        (Some(h), Some(l)) => Some(i16::from_be_bytes([*h, *l])),
+        _ => None,
+    };
+    let (a, b) = match (find(TAG_ID), find(TAG_DAMAGE)) { (Some(a), Some(b)) => (a, b), _ => return (id, damage, nbt) };
+    let (real, real_damage) = match (value(a + TAG_ID.len()), value(b + TAG_DAMAGE.len())) {
+        (Some(i), Some(d)) => (i, d),
+        _ => return (id, damage, nbt),
+    };
+    // Seulement si c'est bien l'objet qu'on avait montre a la place.
+    if !is_new_item(real) || item(real, real_damage).0 != id { return (id, damage, nbt); }
+    let size = TAG_ID.len() + 2;
+    let mut rest: Vec<u8> = Vec::new();
+    for (i, v) in nbt.iter().enumerate() {
+        if !(i >= a && i < a + size) && !(i >= b && i < b + size) { rest.push(*v); }
+    }
+    if let Some(tag) = name_tag(real) {
+        if let Some(at) = rest.windows(tag.len()).position(|w| w == tag.as_slice()) { rest.drain(at..at + tag.len()); }
+    }
+    if rest.len() <= 4 { rest.clear(); }
+    (real, real_damage, rest)
+}
+
+// Les blocs d'un chunk : sections de 4096 etats sur deux octets, petit-boutiste.
+fn blocks_in_place(data: &mut [u8], from: usize, sections: usize) -> bool {
+    let mut changed = false;
+    let end = from.saturating_add(sections * 8192).min(data.len());
+    let start = from.min(end);
+    if let Some(area) = data.get_mut(start..end) {
+        for pair in area.chunks_exact_mut(2) {
+            let state = u16::from_le_bytes([pair.get(0).copied().unwrap_or(0), pair.get(1).copied().unwrap_or(0)]);
+            if state >= NEW_STATE {
+                let old = block(state).to_le_bytes();
+                pair.copy_from_slice(&old);
+                changed = true;
+            }
+        }
+    }
+    changed
+}
+
+/// Le paquet a envoyer a un client 1.8.9 a la place de celui-ci, ou None
+/// s'il ne contient rien de nouveau.
+pub fn outgoing(id: u32, payload: &[u8]) -> Option<Vec<u8>> {
+    let mut r = R { b: payload, p: 0 };
+    let mut out: Vec<u8> = Vec::new();
+    let mut changed = false;
+    match id {
+        0x21 => return chunk(payload),
+        0x22 => {
+            r.copy(8, &mut out);
+            let n = r.varint();
+            push_varint(&mut out, n);
+            for _ in 0..n {
+                if r.done() { break; }
+                r.copy(2, &mut out);
+                let state = r.varint() as u16;
+                let old = block(state);
+                changed |= old != state;
+                push_varint(&mut out, old as u32);
+            }
+        }
+        0x23 => {
+            r.copy(8, &mut out);
+            let state = r.varint() as u16;
+            let old = block(state);
+            changed = old != state;
+            push_varint(&mut out, old as u32);
+        }
+        0x26 => return bulk(payload),
+        0x28 => {
+            // Effet 2001 : bloc casse, donnee = id + meta * 4096.
+            let effect = r.uint(4) as u32;
+            out.extend_from_slice(&effect.to_be_bytes());
+            r.copy(8, &mut out);
+            let data = r.uint(4) as u32;
+            let state = (((data & 0xFFF) << 4) | ((data >> 12) & 15)) as u16;
+            let old = if effect == 2001 { block(state) } else { state };
+            changed = old != state;
+            let data = if changed { (old >> 4) as u32 | ((old & 15) as u32) << 12 } else { data };
+            out.extend_from_slice(&data.to_be_bytes());
+            r.copy(1, &mut out);
+        }
+        0x30 => {
+            r.copy(1, &mut out);
+            let n = r.uint(2) as u16;
+            out.extend_from_slice(&n.to_be_bytes());
+            for _ in 0..n {
+                if r.done() { break; }
+                slot(&mut r, &mut out, &mut changed);
+            }
+        }
+        0x2F => {
+            r.copy(3, &mut out);
+            slot(&mut r, &mut out, &mut changed);
+        }
+        0x04 => {
+            let eid = r.varint();
+            push_varint(&mut out, eid);
+            r.copy(2, &mut out);
+            slot(&mut r, &mut out, &mut changed);
+        }
+        0x1C => {
+            let eid = r.varint();
+            push_varint(&mut out, eid);
+            while !r.done() {
+                let head = r.u8();
+                out.push(head);
+                if head == 0x7F { break; }
+                match head >> 5 {
+                    0 => r.copy(1, &mut out),
+                    1 => r.copy(2, &mut out),
+                    2 | 3 => r.copy(4, &mut out),
+                    4 => {
+                        let n = r.varint();
+                        push_varint(&mut out, n);
+                        r.copy(n as usize, &mut out);
+                    }
+                    5 => slot(&mut r, &mut out, &mut changed),
+                    _ => r.copy(12, &mut out),
+                }
+            }
+        }
+        0x0E => {
+            // Bloc qui tombe (type 70) : donnee = id + meta * 4096.
+            let eid = r.varint();
+            push_varint(&mut out, eid);
+            let kind = r.u8();
+            out.push(kind);
+            if kind != 70 { return None; }
+            r.copy(14, &mut out);
+            let data = r.uint(4) as u32;
+            let state = (((data & 0xFFF) << 4) | ((data >> 12) & 15)) as u16;
+            let old = block(state);
+            changed = old != state;
+            let data = if changed { (old >> 4) as u32 | ((old & 15) as u32) << 12 } else { data };
+            out.extend_from_slice(&data.to_be_bytes());
+            r.copy(payload.len(), &mut out);
+        }
+        _ => return None,
+    }
+    if changed { Some(out) } else { None }
+}
+
+// 0x21 : x, z, continu, masque, taille, donnees.
+fn chunk(payload: &[u8]) -> Option<Vec<u8>> {
+    let mut r = R { b: payload, p: 9 };
+    let mask = u16::from_be_bytes([payload.get(9).copied().unwrap_or(0), payload.get(10).copied().unwrap_or(0)]);
+    r.p = 11;
+    let _size = r.varint();
+    let start = r.p;
+    let sections = mask.count_ones() as usize;
+    let mut found = false;
+    if let Some(area) = payload.get(start.min(payload.len())..(start + sections * 8192).min(payload.len())) {
+        found = area.chunks_exact(2).any(|p| u16::from_le_bytes([p.get(0).copied().unwrap_or(0), p.get(1).copied().unwrap_or(0)]) >= NEW_STATE);
+    }
+    if !found { return None; }
+    let mut out = payload.to_vec();
+    blocks_in_place(&mut out, start, sections);
+    Some(out)
+}
+
+// 0x26 : ciel, nombre, puis pour chacun x, z, masque ; puis les donnees.
+fn bulk(payload: &[u8]) -> Option<Vec<u8>> {
+    let mut r = R { b: payload, p: 0 };
+    let sky = r.u8() != 0;
+    let n = r.varint().min(1024);
+    let masks: Vec<u16> = (0..n).map(|_| { r.uint(8); r.uint(2) as u16 }).collect();
+    let mut at = r.p;
+    let mut out = payload.to_vec();
+    let mut changed = false;
+    for mask in masks {
+        let sections = mask.count_ones() as usize;
+        changed |= blocks_in_place(&mut out, at, sections);
+        at += sections * (8192 + if sky { 4096 } else { 2048 }) + 256;
+    }
+    if changed { Some(out) } else { None }
+}

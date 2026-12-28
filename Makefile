@@ -1,6 +1,6 @@
 PYTHON ?= python3
-JSON ?= /tmp/rattlecraft_test_results.json
-RATTLECRAFT_BIN ?=
+JSON ?= /tmp/rattlestone_test_results.json
+RATTLESTONE_BIN ?=
 
 .PHONY: build test test-unit clean
 
@@ -13,7 +13,7 @@ build:
 	fi
 
 test:
-	$(if $(RATTLECRAFT_BIN),RATTLECRAFT_BIN="$(RATTLECRAFT_BIN)" )$(PYTHON) tests/run_all.py --json "$(JSON)"
+	$(if $(RATTLESTONE_BIN),RATTLESTONE_BIN="$(RATTLESTONE_BIN)" )$(PYTHON) tests/run_all.py --json "$(JSON)"
 
 test-unit:
 	$(PYTHON) tests/run_all.py --unit-only --json "$(JSON)"

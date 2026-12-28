@@ -2,7 +2,7 @@
 """Tests v13 EntStore IA w19 : ombre (100 ticks) -> autorite.
 
 Serveur frais requis (etat vierge, plugins copies) :
-  ./target/release/rattlecraft 25571   (cwd temporaire)
+  ./target/release/rattlestone 25571   (cwd temporaire)
   python3 test_v13_entities.py 25571
 Le log serveur doit contenir la ligne de promotion [entstore].
 Preuves autorite distinctives vs ancienne IA : metadata variant
@@ -97,7 +97,7 @@ def summon(client, name, kind, timeout=4.0):
 def attack(client, eid, times=1):
     for _ in range(times):
         client.conn.send_packet(0x02, t.encode_varint(eid) + t.encode_varint(1))
-        time.sleep(0.18)
+        time.sleep(0.55)  # a mob just hit cannot be hit again for half a second
 
 
 def destroyed(client, mark, eid, timeout=4.0):

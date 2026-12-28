@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Live proofs of weather, skins, movement checks, ambient sounds and load."""
 import math
+import os
 import socket
 import struct
 import threading
@@ -106,8 +107,9 @@ def stalled_reader():
         try:
             time.sleep(2)
             a.cmd("/tp Bob 8 %d 8" % (Y + 40), 0.5)
-            # Far more block changes than the sockets can hold for him.
-            for i in range(30):
+            # Far more block changes than the sockets can hold for him
+            # (about 10 MB: a /fill sends one packet of 4 bytes a block).
+            for i in range(120):
                 a.chat("/fill 0 %d 0 31 %d 31 %d" % (Y + 10, Y + 29, 1 if i % 2 == 0 else 20))
                 time.sleep(0.1)
             mark = "fin du flot"
@@ -119,7 +121,173 @@ def stalled_reader():
             check(a.wait_until(lambda c: times(c) >= 2, 6), "the tick stops while Bob does not read")
         finally:
             stop.set(); bob.close()
-    return "600,000 block changes queued for a client that reads nothing: the others are still served"
+    return "2.4 million block changes queued for a client that reads nothing: the others are still served"
+
+
+@proof("/fill : rapide, groupé, et le monde réagit toujours")
+def grouped_fill():
+    with Arena(size=20) as w:
+        a = w.a
+        def filled(command, most=5.0):
+            n = len(a.chats); start = time.monotonic()
+            a.chat(command)
+            check(a.wait_until(lambda c: any("Fill" in m for m in c.chats[n:]), 60), "no answer to " + command)
+            took = time.monotonic() - start
+            check(took < most, f"{command} took {took:.1f} s")
+            return took
+        since = len(a.events); log = len(a.block_log)
+        filled(f"/fill 0 {Y + 20} 0 31 {Y + 49} 31 1")
+        air = filled(f"/fill 0 {Y + 20} 0 31 {Y + 49} 31 0")
+        check(a.wait_until(lambda c: len(c.block_log) - log >= 2 * 32 * 30 * 32, 10),
+              f"{len(a.block_log) - log} blocks announced")
+        singles = sum(1 for e in a.events[since:] if e[0] == 0x23)
+        check(singles < 3000, f"{singles} single block packets for two fills")
+        # Sand above nothing falls, a torch whose floor goes drops, redstone follows.
+        filled(f"/fill 2 {Y + 3} 2 3 {Y + 3} 3 12")
+        check(a.wait_block((2, Y, 2), 12, 8), f"the sand did not fall: {a.block(2, Y, 2)}")
+        a.cmd(f"/fill 6 {Y} 6 8 {Y} 6 1"); a.cmd(f"/fill 6 {Y + 1} 6 8 {Y + 1} 6 50 5")
+        check(a.wait_block((7, Y + 1, 6), 50, 5), "no torch")
+        filled(f"/fill 6 {Y} 6 8 {Y} 6 0")
+        check(a.wait_block((7, Y + 1, 6), 0, 5), "the torch stays in the air")
+        a.cmd(f"/fill 10 {Y} 10 14 {Y} 10 55"); a.cmd(f"/fill 10 {Y} 11 14 {Y} 11 123")
+        filled(f"/fill 9 {Y} 10 9 {Y} 10 152")
+        check(a.wait_block((12, Y, 11), 124, 5), f"the lamp stays off: {a.block(12, Y, 11)}")
+        filled(f"/fill 9 {Y} 10 9 {Y} 10 0")
+        check(a.wait_block((12, Y, 11), 123, 8), f"the lamp stays on: {a.block(12, Y, 11)}")
+    return f"30,720 blocks cleared in {air:.2f} s, in grouped packets; sand, torches and redstone still react"
+
+
+@proof("/loopspawn, /tpsbar et /profiler")
+def monitoring():
+    with Arena(size=12) as w:
+        a = w.a
+        since = time.monotonic()
+        a.chat("/loopspawn pig 60")
+        pigs = lambda c: len(c.mobs(90, since=since))
+        check(a.wait_until(lambda c: pigs(c) == 60, 10), f"{pigs(a)} pigs of 60")
+        a.cmd("/loopspawn dodo 3", 0.3)
+        check(any("Usage: /loopspawn" in m for m in a.chats[-3:]), a.chats[-3:])
+        a.cmd("/tpsbar", 0.2)
+        check(a.wait_until(lambda c: any("MSPT" in m for m in c.chats[-5:]), 5), "no TPS bar")
+        a.cmd("/profiler start 5", 0.3)
+        a.cmd("/fill 2 %d 2 4 %d 4 46" % (Y + 8, Y + 10), 0.2)
+        a.cmd("/fill 1 %d 2 1 %d 2 152" % (Y + 8, Y + 8), 0.2)
+        time.sleep(1); a.tp(900.5, Y + 40, 900.5)  # new terrain to generate
+        check(a.wait_until(lambda c: any("Profil termine" in m for m in c.chats[-60:]), 15), "no report")
+        folder = os.path.join(w.srv.tmpdir, "profils")
+        report = open(os.path.join(folder, os.listdir(folder)[0])).read()
+        for part in ("TPS", "explosions TNT", "IA des mobs", "generation du terrain", "Les pires ticks"):
+            check(part in report, f"'{part}' missing from the report")
+    return "60 pigs spawned over several ticks, the TPS bar shows, and the profile names where the time went"
+
+
+@proof("Édition façon WorldEdit (//set, //copy, //paste, //undo, hache)")
+def worldedit():
+    with Arena(size=20) as w:
+        a = w.a
+        def say(command, expect):
+            n = len(a.chats); a.chat(command)
+            check(a.wait_until(lambda c: any(expect in m for m in c.chats[n:]), 15),
+                  f"{command}: {a.chats[n:]}")
+        h = Y + 8
+        is_block = lambda pos, bid, meta=None: check(a.wait_block(pos, bid, 6, meta=meta),
+                                                      f"{pos}: {a.block(*pos)}, not {bid}")
+        say(f"//pos1 2 {h} 2", "Coin 1")
+        say(f"//pos2 5 {h + 2} 4", "36 blocs")
+        say("//size", "4 x 3 x 3")
+        say("//set stone", "36 bloc(s) changes")
+        is_block((5, h + 2, 4), 1)
+        say("//replace stone wool:14", "36 bloc(s) remplaces")
+        is_block((2, h, 2), 35, 14)
+        say("//walls glass", "bloc(s) changes")
+        is_block((3, h + 1, 3), 35)
+        is_block((2, h + 1, 3), 20)
+        say("//undo", "remis"); is_block((2, h + 1, 3), 35)
+        say("//redo", "remis"); is_block((2, h + 1, 3), 20)
+        # A stair copied and turned a quarter still faces the right way.
+        say(f"//pos1 10 {h} 10", "Coin 1"); say(f"//pos2 10 {h} 10", "Coin 2")
+        say("//set 53", "1 bloc(s)")          # ascends east
+        a.tp(10.5, h, 8.5)
+        say("//copy", "1 bloc(s) copies")     # two blocks south of the player
+        say("//rotate 90", "tourne")
+        say("//paste", "1 bloc(s) colles")
+        is_block((8, h, 8), 53, 2)            # two blocks west, ascends south
+        say(f"//pos1 14 {h} 2", "Coin 1"); say(f"//pos2 14 {h} 2", "Coin 2")
+        say("//set sand", "1 bloc(s)")
+        time.sleep(1)
+        is_block((14, h, 2), 12)              # edits do not fall
+        say("//sphere 41 3", "bloc(s) poses")
+        # The wooden axe: left click marks a corner and breaks nothing.
+        a.tp(4.5, Y, 8.5); a.give(36, 271); a.hold(0)
+        n = len(a.chats); a.dig(0, 4, FLOOR, 9, 1)
+        check(a.wait_until(lambda c: any("Coin 1 : 4" in m for m in c.chats[n:]), 5), a.chats[n:])
+        is_block((4, FLOOR, 9), 1)
+        n = len(a.chats); a.use_on((6, FLOOR, 9))
+        check(a.wait_until(lambda c: any("Coin 2 : 6" in m for m in c.chats[n:]), 5), a.chats[n:])
+    return "selection by command and axe, set, replace, walls, undo, redo, copy, turned paste, sphere"
+
+
+@proof("Commandes piégées : message géant, division qui débordait")
+def hostile_commands():
+    with Arena(size=8) as w:
+        a = w.a
+        n = len(a.chats)
+        a.chat("/me " + "\u00a70a" * 4000)
+        a.chat("/me fin")
+        check(a.wait_until(lambda c: any("fin" in m for m in c.chats[n:]), 8), "no answer")
+        longest = max(len(m) for m in a.chats[n:])
+        check(longest < 1000, f"a message of {longest} characters was sent to everyone")
+        a.cmd("/scoreboard objectives add o dummy")
+        a.cmd("/scoreboard players set x o -2147483648"); a.cmd("/scoreboard players set y o -1")
+        a.cmd("/scoreboard players operation x o /= y o")
+        a.cmd("/scoreboard players operation x o %= y o")
+        n = len(a.chats); a.chat("/me toujours")
+        check(a.wait_until(lambda c: any("toujours" in m for m in c.chats[n:]), 8), "the server is gone")
+    return "a huge /me is cut short and MIN / -1 does not stop the server"
+
+
+@proof("Portée : ni minage ni coup à l'autre bout du monde, bedrock intacte")
+def reach():
+    with Arena(size=30) as w:
+        a = w.a
+        a.tp(2.5, Y, 2.5); a.setblock(25, Y, 25, 1); time.sleep(0.3)
+        a.dig(0, 25, Y, 25); time.sleep(0.5)
+        check(a.block(25, Y, 25)[0] == 1, "a block 32 away was broken")
+        a.cmd("/summon Pig 25 %d 25" % Y, 0.6)
+        a.wait_until(lambda c: c.mobs(90), 5.0); pig = a.mobs(90)[0]
+        for _ in range(6):
+            a.attack(pig["eid"]); time.sleep(0.6)
+        check("gone" not in a.ents[pig["eid"]], "a pig 32 away was killed")
+        a.setblock(4, Y, 2, 7); a.put(36, (327, 1, 0, b"")); a.hold(0)     # a lava bucket
+        a.use_on((4, Y - 1, 2)); time.sleep(0.5)
+        check(a.block(4, Y, 2)[0] == 7, f"lava replaced bedrock: {a.block(4, Y, 2)}")
+    return "a block, a pig and bedrock are all still there"
+
+
+@proof("Creeper : cratère sur place, rien avec mobGriefing=false ; la perle reste hors du mur")
+def griefing_and_pearl():
+    with Arena(size=10, difficulty=2) as w:
+        a = w.a; a.cmd("/gamerule mobGriefing false", 0.3); time.sleep(5.5)
+        a.tp(2.5, Y, 2.5); a.fill((8, Y, -2), (8, Y + 3, 6), 1)
+        a.give(36, 368, 1); a.hold(0); a.survive(); a.cmd("/effect Anna resistance 60 4", 0.3)
+        a.look(-90, 0); a.use(); time.sleep(2.0)
+        x, y, z = a.pos
+        check(x > 4, f"the pearl did not carry the player: {a.pos}")
+        for up in (0, 1):
+            spot = (int(x // 1), int(y // 1) + up, int(z // 1))
+            check(a.block(*spot)[0] == 0, f"the player is inside a block at {spot}: {a.block(*spot)}")
+        holes = lambda: [(bx, bz) for bx in range(-2, 7) for bz in range(-2, 7) if a.block(bx, FLOOR, bz)[0] != 1]
+        def blown_up():
+            a.cmd("/gamemode 1", 0.2); a.tp(2.5, Y, 2.5); creeper = a.summon("Creeper", 50); a.survive()
+            a.wait_until(lambda c: "gone" in c.ents[creeper["eid"]], 20)
+            check("gone" in a.ents[creeper["eid"]], "the creeper never exploded")
+            time.sleep(0.5)
+        blown_up()
+        check(not holes(), f"mobGriefing=false, yet the creeper broke the floor at {holes()[:6]}")
+        a.cmd("/gamemode 1", 0.2); a.cmd("/gamerule mobGriefing true", 0.3)
+        blown_up()
+        check(holes(), "the creeper left no crater where it stood")
+    return "a creeper craters the floor only with mobGriefing, and the pearl stops in front of the wall"
 
 
 @proof("Skins des joueurs")

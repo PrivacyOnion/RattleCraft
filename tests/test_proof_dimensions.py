@@ -29,8 +29,11 @@ def around(a, at, bid, reach=4):
 
 def go(a, command, dim):
     forget(a)
+    n = len(a.pos_corrections)
     a.cmd(command, 1.5)
     check(a.wait_until(lambda c: c.dim == dim, 6), f"{command}: still in dimension {a.dim}")
+    # the arrival position is sent after every chunk: acting before it is too early
+    check(a.wait_until(lambda c: len(c.pos_corrections) > n, 15), f"{command}: the arrival position never comes")
     time.sleep(0.5)
 
 
@@ -47,9 +50,12 @@ def build_portal(a, x, z=8):
 def step_in(a, x, y, z, dim):
     """Walk into the portal cell and wait to come out on the other side."""
     forget(a)
+    n = len(a.pos_corrections)
     a.tp(x, y, z, 0.2)
     check(a.wait_until(lambda c: c.dim == dim, 8), f"the portal at {(x, y, z)} leads nowhere (dimension {a.dim})")
     check(a.wait_until(lambda c: len(c.chunks) > 20, 8), "the other side never loads")
+    # one correction for the /tp, one for the arrival: sent after every chunk
+    check(a.wait_until(lambda c: len(c.pos_corrections) >= n + 2, 15), "the arrival position never comes")
     time.sleep(1.0)
     return a.pos
 
@@ -59,6 +65,7 @@ def arrival_portal():
     with arena() as w:
         a = w.a
         go(a, "/nether", -1)
+        a.wait_until(lambda c: len(around(c, c.pos, PORTAL)) == 6, 20)    # the chunks may still be on their way
         portal = around(a, a.pos, PORTAL)
         check(len(portal) == 6, f"interior of {len(portal)} portal blocks")
         xs, ys, zs = ([p[i] for p in portal] for i in range(3))
@@ -77,7 +84,7 @@ def linking():
         build_portal(a, 20)
         there = step_in(a, 22.0, Y + 1, 8.5, -1)
         check(abs(there[0] - 22 / 8) < 20 and abs(there[2] - 8.5 / 8) < 20, f"not near x/8: {there}")
-        check(around(a, there, PORTAL), "no portal was built on the other side")
+        check(a.wait_until(lambda c: around(c, there, PORTAL), 20), "no portal was built on the other side")
         away = (there[0], there[1], there[2] + 3)
         a.tp(*away, 2.0)
         back = step_in(a, *there, 0)
@@ -87,6 +94,45 @@ def linking():
         again = step_in(a, -2.0, Y + 1, 8.5, -1)
         check(math.dist(again, there) < 2.5, f"a second portal nearby built its own exit: {there} then {again}")
     return f"x/8 arrival at {tuple(round(c, 1) for c in there)}, the way back returns to the first portal, a second one links to the same"
+
+
+@proof("Arrivée : les positions envoyées avant le voyage sont refusées")
+def stale_moves():
+    with arena() as w:
+        a = w.a
+        build_portal(a, 20)
+        a.tp(22.0, Y + 1, 12.5, 1.0)          # out of it
+        a.ticking = False
+        time.sleep(0.2)
+        forget(a)
+        n = len(a.pos_corrections)
+        a.chat(f"/tp {a.name} 22.0 {Y + 1} 8.5")
+        for _ in range(80):                   # what a client still sends while a slow server answers
+            a.move(22.0, Y + 1, 8.5)
+        check(a.wait_until(lambda c: c.dim == -1, 8), f"the portal leads nowhere (dimension {a.dim})")
+        # /tp, the arrival, then the arrival again: the old position was never taken
+        check(a.wait_until(lambda c: len(c.pos_corrections) >= n + 3, 15), f"the arrival is not sent again: {a.pos_corrections[n:]}")
+        arrival, again = a.pos_corrections[n + 1], a.pos_corrections[n + 2]
+        check(math.dist(arrival, again) < 0.1, f"sent {again} after {arrival}")
+    return f"80 positions from before the trip are refused, the arrival {tuple(round(c, 1) for c in again)} is sent again"
+
+
+@proof("Après un /tp, les positions d'avant ne ramènent pas le joueur")
+def stale_after_tp():
+    with arena() as w:
+        a = w.a
+        a.tp(2.5, Y, 2.5)
+        a.setblock(30, Y, 2, 54)
+        a.ticking = False
+        time.sleep(0.5)
+        a.win = None
+        with a.lock:                           # nothing is read, so nothing answered, until all is sent
+            a.chat(f"/tp {a.name} 28.5 {Y} 2.5")
+            for _ in range(80):                # still on their way when a busy server teleports
+                a.move(2.5, Y, 2.5)
+            a.use(30, Y, 2, 1)                 # behind them: refused if the old position was taken
+        check(a.wait_until(lambda c: c.win and "minecraft:chest" in c.win[1], 15), f"the chest does not open: {a.win}")
+    return "80 positions from before the /tp are ignored: the chest next to the destination opens"
 
 
 @proof("Forteresse du Nether")
@@ -144,12 +190,16 @@ def water():
         a.give(36, 326); a.hold(0)
         a.cmd("/gamemode 0"); a.cmd("/effect Anna fire_resistance 90")
         since = time.monotonic()
-        a.use(302, 70, 300, 1); time.sleep(1.0)
+        a.use(302, 70, 300, 1)
+        hissed = a.wait_until(lambda c: c.heard("random.fizz", since) and c.count(325) == 1, 10)
+        time.sleep(0.5)
         check(a.block(302, 71, 300)[0] not in (8, 9), "water stays in the Nether")
         check(a.heard("random.fizz", since), "no hiss when it boils away")
+        check(hissed, "the bucket never came back empty")
         check(a.count(325) == 1 and a.count(326) == 0, f"bucket not emptied: {a.count(325)} empty, {a.count(326)} full")
         a.cmd("/gamemode 1"); a.give(36, 327); a.cmd("/gamemode 0")
-        a.use(299, 70, 300, 1); time.sleep(0.8)
+        a.use(299, 70, 300, 1)
+        a.wait_until(lambda c: c.block(299, 71, 300)[0] in (10, 11), 10)
         check(a.block(299, 71, 300)[0] in (10, 11), "lava can still be poured")
     return "a water bucket hisses and leaves only the empty bucket, lava pours normally"
 

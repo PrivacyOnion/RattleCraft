@@ -15,7 +15,7 @@ from collections import Counter
 
 DEFAULT_BIN = os.path.join(
     os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-    "target", "release", "rattlecraft",
+    "target", "release", "rattlestone",
 )
 
 HOSTILE_NAMES = {

@@ -1,4 +1,4 @@
-// RattleCraft : clients Minecraft 1.21.1 (protocole 767).
+// Rattlestone : clients Minecraft 1.21.1 (protocole 767).
 //
 // Le jeu parle 1.8.9 (protocole 47) partout ; ce module traduit a la
 // frontiere : `outgoing` reecrit chaque paquet envoye a un client moderne,
@@ -10,7 +10,16 @@ use crate::net::Link;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
+pub mod v112;
+
 pub const PROTOCOL: u32 = 767;
+// 1.20.6 : memes numeros de paquets, de blocs et d'entites. Ce qui differe
+// (objets, enchantements, registres, disques) passe par `older`.
+pub const PROTOCOL_1_20_6: u32 = 766;
+
+pub fn speaks(protocol: u32) -> bool {
+    protocol == PROTOCOL || protocol == PROTOCOL_1_20_6
+}
 
 // ------------------------------------------------------------------ tables
 #[derive(Drop)]
@@ -25,6 +34,10 @@ struct Tables {
     joined: HashMap<(u32, u8), u32>,     // (bloc, cotes joints) -> etat
     registries: Vec<Vec<u8>>,
     tags: Vec<u8>,
+    older_items: HashMap<u32, u32>,        // objet 1.21.1 -> 1.20.6
+    older_items_back: HashMap<u32, u32>,
+    older_enchantments: HashMap<u32, u32>, // 1.8 -> 1.20.6
+    older_registries: Vec<Vec<u8>>,
 }
 
 fn unhex(text: &str) -> Vec<u8> {
@@ -45,7 +58,7 @@ fn tables() -> &'static Tables {
     static TABLES: OnceLock<Tables> = OnceLock::new();
     TABLES.get_or_init(|| {
         let mut t = Tables {
-            blocks: vec![0u32; 4096],
+            blocks: vec![0u32; 16384],
             items: HashMap::new(),
             items_back: HashMap::new(),
             entities: HashMap::new(),
@@ -55,6 +68,10 @@ fn tables() -> &'static Tables {
             joined: HashMap::new(),
             registries: Vec::new(),
             tags: Vec::new(),
+            older_items: HashMap::new(),
+            older_items_back: HashMap::new(),
+            older_enchantments: HashMap::new(),
+            older_registries: Vec::new(),
         };
         for line in include_str!("modern.txt").lines() {
             let parts: Vec<&str> = line.split(' ').collect();
@@ -82,8 +99,41 @@ fn tables() -> &'static Tables {
                 }
                 "R" => t.registries.push(unhex(word(1))),
                 "T" => t.tags = unhex(word(1)),
+                "O" => {
+                    t.older_items.insert(num(1), num(2));
+                    // Plusieurs objets inconnus valent "pierre" : la pierre reste la pierre.
+                    if num(2) != 1 { t.older_items_back.insert(num(2), num(1)); }
+                }
+                "n" => { t.older_enchantments.insert(num(1), num(2)); }
+                "r" => t.older_registries.push(unhex(word(1))),
                 _ => {}
             }
+        }
+        for (n, b) in crate::newer::table().iter().enumerate() {
+            let id = crate::newer::FIRST as usize + n;
+            for (meta, state) in b.states.iter() {
+                if let Some(slot) = t.blocks.get_mut(id * 16 + *meta as usize) { *slot = *state; }
+            }
+            if b.modern_item != 0 {
+                let item = (crate::newer::item_of(id as u16) as i32, 0);
+                t.items.insert(item, b.modern_item);
+                t.items_back.insert(b.modern_item, (item.0 as i16, 0));
+            }
+            // Barrieres et murets : une famille de liaison, un groupe par bloc.
+            let family = if b.kind == crate::newer::WALL { 4u8 } else { 1u8 };
+            let group = 100000 + id as u32;
+            for (mask, state) in b.joined.iter().enumerate() {
+                t.joins.insert(*state, (group, family));
+                t.joined.insert((group, mask as u8), *state);
+            }
+        }
+        // Un chaudron de 1.8 qui a de l'eau est un autre bloc en 1.21.
+        for level in 1..=3usize {
+            if let Some(slot) = t.blocks.get_mut(118 * 16 + level) { *slot = 7398 + level as u32; }
+        }
+        for i in crate::newer::items().iter() {
+            t.items.insert((i.id as i32, 0), i.modern);
+            t.items_back.insert(i.modern, (i.id, 0));
         }
         t
     })
@@ -91,6 +141,22 @@ fn tables() -> &'static Tables {
 
 pub fn block_state(old: u16) -> u32 {
     tables().blocks.get(old as usize).copied().unwrap_or(1)
+}
+
+// Un numero d'objet 1.21.1 tel que ce client le lit, et l'inverse.
+fn item_out(older: bool, id: u32) -> u32 {
+    if !older { return id; }
+    tables().older_items.get(&id).copied().unwrap_or(id)
+}
+
+fn item_in(older: bool, id: u32) -> u32 {
+    if !older { return id; }
+    tables().older_items_back.get(&id).copied().unwrap_or(id)
+}
+
+fn enchantment_of(older: bool, old: u32) -> Option<u32> {
+    let t = tables();
+    if older { t.older_enchantments.get(&old).copied() } else { t.enchantments.get(&old).copied() }
 }
 
 // ------------------------------------------------------- lecture, ecriture
@@ -337,13 +403,66 @@ fn component(json: &str) -> Vec<u8> {
     let mut p = 0usize;
     // Certains titres arrivent en texte nu, sans JSON autour.
     let value = if json.starts_with('{') || json.starts_with('"') || json.starts_with('[') {
-        json_parse(json.as_bytes(), &mut p, 0)
+        safe_component(&json_parse(json.as_bytes(), &mut p, 0), 0)
     } else {
         Json::Text(json.to_string())
     };
     let mut out = vec![component_tag(&value)];
     component_body(&value, &mut out);
     out
+}
+
+// Le client 1.21 se deconnecte sur un champ du mauvais type : on ne garde que
+// les champs connus, chacun avec le type qu'il attend.
+fn safe_component(j: &Json, depth: u32) -> Json {
+    let text = |v: &Json| match v {
+        Json::Text(s) => s.clone(),
+        Json::Number(n) => format!("{}", n),
+        Json::Flag(f) => String::from(if *f { "true" } else { "false" }),
+        _ => String::new(),
+    };
+    if depth > 8 { return Json::Text(String::new()); }
+    match j {
+        Json::List(items) => Json::List(items.iter().map(|v| safe_component(v, depth + 1)).collect()),
+        Json::Object(fields) => {
+            let mut kept: Vec<(String, Json)> = Vec::new();
+            let mut content = false;
+            for (key, value) in fields {
+                match key.as_str() {
+                    "text" | "translate" | "keybind" => {
+                        content = true;
+                        kept.push((key.clone(), Json::Text(text(value))));
+                    }
+                    "color" => {
+                        let c = text(value);
+                        let named = ["black", "dark_blue", "dark_green", "dark_aqua", "dark_red", "dark_purple", "gold", "gray",
+                                     "dark_gray", "blue", "green", "aqua", "red", "light_purple", "yellow", "white", "reset"];
+                        let hex = c.len() == 7 && c.starts_with('#') && c[1..].chars().all(|h| h.is_ascii_hexdigit());
+                        if named.contains(&c.as_str()) || hex { kept.push((key.clone(), Json::Text(c))); }
+                    }
+                    "bold" | "italic" | "underlined" | "strikethrough" | "obfuscated" => {
+                        if let Json::Flag(f) = value { kept.push((key.clone(), Json::Flag(*f))); }
+                    }
+                    "extra" | "with" => if let Json::List(items) = value {
+                        kept.push((key.clone(), Json::List(items.iter().map(|v| safe_component(v, depth + 1)).collect())));
+                    }
+                    "insertion" => kept.push((key.clone(), Json::Text(text(value)))),
+                    "clickEvent" => if let Json::Object(inner) = value {
+                        let get = |name: &str| inner.iter().find(|f| f.0 == name).map(|f| text(&f.1)).unwrap_or_default();
+                        let action = get("action");
+                        if matches!(action.as_str(), "open_url" | "run_command" | "suggest_command" | "change_page") {
+                            kept.push((key.clone(), Json::Object(vec![("action".to_string(), Json::Text(action)),
+                                                                      ("value".to_string(), Json::Text(get("value")))])));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            if !content { kept.push(("text".to_string(), Json::Text(String::new()))); }
+            Json::Object(kept)
+        }
+        other => Json::Text(text(other)),
+    }
 }
 
 // ---------------------------------------------------------- objets (Slot)
@@ -361,6 +480,7 @@ fn skip_nbt(r: &mut R, kind: u8, depth: u32) {
             let n = r.i32().max(0);
             for _ in 0..n {
                 if r.done() { break; }
+                if inner == 0 || inner > 12 { r.p = r.b.len(); break; }
                 skip_nbt(r, inner, depth + 1);
             }
         }
@@ -373,18 +493,19 @@ fn skip_nbt(r: &mut R, kind: u8, depth: u32) {
         },
         11 => { let n = r.i32().max(0) as usize; r.take(n.saturating_mul(4)); }
         12 => { let n = r.i32().max(0) as usize; r.take(n.saturating_mul(8)); }
-        _ => {}
+        _ => r.p = r.b.len(),
     }
 }
 
 // Ce que porte un objet en plus : enchantements (ids 1.8), nom donne et,
 // pour un livre, ses pages, son titre et son auteur.
 #[derive(Drop)]
-struct Extra { ench: Vec<(u32, u32)>, name: String, pages: Vec<String>, title: String, author: String }
+struct Extra { ench: Vec<(u32, u32)>, name: String, pages: Vec<String>, title: String, author: String, charged: bool }
 
 impl Extra {
     fn none() -> Extra {
-        Extra { ench: Vec::new(), name: String::new(), pages: Vec::new(), title: String::new(), author: String::new() }
+        Extra { ench: Vec::new(), name: String::new(), pages: Vec::new(), title: String::new(), author: String::new(),
+                charged: false }
     }
 }
 
@@ -424,6 +545,8 @@ fn read_tag(r: &mut R, extra: &mut Extra) {
                 if inner != 8 || r.done() { break; }
                 extra.pages.push(nbt_string(r));
             }
+        } else if kind == 1 && name == "Charged" {
+            extra.charged = r.u8() != 0;
         } else if kind == 8 && name == "title" {
             extra.title = nbt_string(r);
         } else if kind == 8 && name == "author" {
@@ -458,8 +581,8 @@ fn read_old_slot(r: &mut R) -> ((i16, u8, i16), Extra) {
     ((id, count, damage), extra)
 }
 
-fn new_slot(w: W, item: (i16, u8, i16)) -> W {
-    new_slot_with(w, item, &Extra::none())
+fn new_slot(w: W, older: bool, item: (i16, u8, i16)) -> W {
+    new_slot_with(w, older, item, &Extra::none())
 }
 
 // Potions 1.8 (effet dans la valeur d'usure) vers le registre "potion" de
@@ -490,7 +613,7 @@ fn potion_meta(id: u32) -> i32 {
 
 const SPLASH_POTION: u32 = 1158; // l'objet "splash_potion" de 1.21.1
 
-fn new_slot_with(w: W, item: (i16, u8, i16), extra: &Extra) -> W {
+fn new_slot_with(w: W, older: bool, item: (i16, u8, i16), extra: &Extra) -> W {
     let (id, count, damage) = item;
     if id < 0 || count == 0 { return w.varint(0); }
     let t = tables();
@@ -512,11 +635,11 @@ fn new_slot_with(w: W, item: (i16, u8, i16), extra: &Extra) -> W {
     let written = id == 387;
     let writable = id == 386 && !extra.pages.is_empty();
     let ench: Vec<(u32, u32)> = extra.ench.iter()
-        .filter_map(|(old, level)| t.enchantments.get(old).map(|new| (*new, *level)))
+        .filter_map(|(old, level)| enchantment_of(older, *old).map(|new| (new, *level)))
         .collect();
     let added = (wear > 0) as u32 + (!ench.is_empty()) as u32 + (!extra.name.is_empty()) as u32
-        + potion.is_some() as u32 + map.is_some() as u32 + written as u32 + writable as u32;
-    let mut w = w.varint(count as u32).varint(new_id).varint(added).varint(0);
+        + potion.is_some() as u32 + map.is_some() as u32 + written as u32 + writable as u32 + extra.charged as u32;
+    let mut w = w.varint(count as u32).varint(item_out(older, new_id)).varint(added).varint(0);
     if wear > 0 {
         w = w.varint(3).varint(wear as u32); // composant "damage"
     }
@@ -531,6 +654,10 @@ fn new_slot_with(w: W, item: (i16, u8, i16), extra: &Extra) -> W {
     }
     if let Some(number) = map {
         w = w.varint(26).varint(number); // "map_id"
+    }
+    if extra.charged {
+        // "charged_projectiles" : une fleche, l'arbalete se montre chargee.
+        w = new_slot(w.varint(29).varint(1), older, (262, 1, 0));
     }
     if let Some(kind) = potion {
         // "potion_contents" : la potion, sans couleur ni effets a la carte.
@@ -557,10 +684,10 @@ fn old_slot(item: (i16, u8, i16)) -> Vec<u8> {
 
 // Un slot envoye par le client : il faut traverser ses composants pour lire
 // la suite du paquet.
-fn read_new_slot(r: &mut R) -> (i16, u8, i16) {
+fn read_new_slot(r: &mut R, older: bool) -> (i16, u8, i16) {
     let count = r.varint();
     if count == 0 { return (-1, 0, 0); }
-    let id = r.varint();
+    let id = item_in(older, r.varint());
     let added = r.varint().min(32);
     let removed = r.varint().min(32);
     let mut damage = 0i16;
@@ -620,6 +747,9 @@ fn read_new_slot(r: &mut R) -> (i16, u8, i16) {
 // --------------------------------------------------------------- connexions
 #[derive(Drop)]
 struct Conn {
+    older: bool,       // client 1.20.6 (protocole 766)
+    version: u32,      // protocole d'un client 1.9 a 1.12.2 (v112), sinon 0
+    off: Vec<u8>,      // la case de la main secondaire, au format 1.8
     dim: i32,
     center: (i32, i32),
     teleport: u32,
@@ -636,6 +766,7 @@ struct Conn {
     players: HashSet<i32>,
     riding: HashMap<i32, i32>, // cavalier -> monture
     bosses: HashMap<i32, f32>, // boss affiche -> vie maximale
+    suggest: (u32, u32, u32),  // completion : numero, debut et longueur du mot
 }
 
 static COUNT: AtomicUsize = AtomicUsize::new(0);
@@ -654,13 +785,15 @@ fn key(tx: &Arc<Link>) -> usize {
     Arc::as_ptr(tx) as usize
 }
 
-pub fn register(tx: &Arc<Link>) {
+pub fn register(tx: &Arc<Link>, protocol: u32) {
     conns().lock().insert(key(tx), Arc::new(Mutex::new(Conn {
-        dim: 0, center: (i32::MAX, i32::MAX), teleport: 0, held: 0,
+        older: protocol == PROTOCOL_1_20_6,
+        version: if v112::name(protocol).is_some() { protocol } else { 0 },
+        off: Vec::new(), dim: 0, center: (i32::MAX, i32::MAX), teleport: 0, held: 0,
         window: vec![(-1, 0, 0); 46],
         open: Vec::new(), size: 0, brewing: false, menu: 0, action: 0, chunks: HashMap::new(),
         mobs: HashMap::new(), items: HashSet::new(), players: HashSet::new(),
-        riding: HashMap::new(), bosses: HashMap::new(),
+        riding: HashMap::new(), bosses: HashMap::new(), suggest: (0, 0, 0),
     })));
     COUNT.fetch_add(1, Ordering::SeqCst);
 }
@@ -671,11 +804,104 @@ pub fn forget(tx: &Arc<Link>) {
     }
 }
 
+/// Une case d'une recette : les objets qu'elle accepte ; None si aucun
+/// n'existe en 1.21.1.
+fn ingredient(w: W, older: bool, id: i16, meta: i16) -> Option<W> {
+    if id <= 0 { return Some(w.varint(0)); }
+    let t = tables();
+    let mut metas: Vec<i32> = Vec::new();
+    if meta >= 0 {
+        if t.items.contains_key(&(id as i32, meta as i32)) || t.items.contains_key(&(id as i32, 0)) { metas.push(meta as i32); }
+    } else {
+        for m in 0..16i32 {
+            if t.items.contains_key(&(id as i32, m)) { metas.push(m); }
+        }
+    }
+    if metas.is_empty() { return None; }
+    let mut w = w.varint(metas.len() as u32);
+    for m in metas { w = new_slot(w, older, (id, 1, m as i16)); }
+    Some(w)
+}
+
+/// Declare Commands : chaque commande est un mot fixe suivi, au choix, d'un
+/// texte libre que le serveur complete lui-meme.
+fn command_tree() -> Vec<u8> {
+    let names = &crate::rules::entities::COMMANDS;
+    let count = names.len() as u32;
+    // Noeud 0 : la racine. Puis, pour chaque commande, le mot et son texte.
+    let mut w = W::new().varint(1 + count * 2).u8(0).varint(count);
+    for n in 0..count { w = w.varint(1 + n * 2); }
+    for (n, name) in names.iter().enumerate() {
+        // Mot executable avec un enfant.
+        w = w.u8(0x05).varint(1).varint(2 + n as u32 * 2).string(&name[1..]);
+        // Argument executable avec suggestions : "brigadier:string" (5), tout
+        // le reste de la ligne (2).
+        w = w.u8(0x16).varint(0).string("args").varint(5).varint(2).string("minecraft:ask_server");
+    }
+    w.varint(0).b
+}
+
+/// Declare Recipes et la mise a jour du livre : craft, taille de pierre, forge.
+fn recipe_packets(older: bool) -> &'static (Vec<u8>, Vec<u8>) {
+    static PACKETS: std::sync::OnceLock<(Vec<u8>, Vec<u8>)> = std::sync::OnceLock::new();
+    static OLDER: std::sync::OnceLock<(Vec<u8>, Vec<u8>)> = std::sync::OnceLock::new();
+    let cache = if older { &OLDER } else { &PACKETS };
+    cache.get_or_init(|| {
+        let mut all: Vec<Vec<u8>> = Vec::new();
+        let mut book: Vec<String> = Vec::new();
+        'craft: for (n, r) in crate::craft::table().iter().enumerate() {
+            let name = format!("rc:c{}", n);
+            let out = (r.out.0, r.out.1, r.out.2.max(0));
+            if !tables().items.contains_key(&(out.0 as i32, out.2 as i32)) && !tables().items.contains_key(&(out.0 as i32, 0)) { continue; }
+            let mut w = W::new().string(&name);
+            if r.shaped {
+                w = w.varint(0).string("").varint(3).varint(r.w as u32).varint(r.h as u32);
+                for i in 0..r.w * r.h {
+                    let c = r.cells.get(i).copied().unwrap_or((-1, 0));
+                    let Some(next) = ingredient(w, older, c.0, c.1) else { continue 'craft };
+                    w = next;
+                }
+                w = new_slot(w, older, out).flag(false);
+            } else {
+                w = w.varint(1).string("").varint(3).varint(r.cells.len() as u32);
+                for c in r.cells.iter() {
+                    let Some(next) = ingredient(w, older, c.0, c.1) else { continue 'craft };
+                    w = next;
+                }
+                w = new_slot(w, older, out);
+            }
+            all.push(w.b);
+            book.push(name);
+        }
+        for (n, c) in crate::stations::cuts().iter().enumerate() {
+            let w = W::new().string(&format!("rc:s{}", n)).varint(19).string("");
+            if let Some(w) = ingredient(w, older, c.from.0, c.from.1) { all.push(new_slot(w, older, (c.out.0, c.count, c.out.1)).b); }
+        }
+        let template = crate::newer::item_id("netherite_upgrade_smithing_template").unwrap_or(-1);
+        let ingot = crate::newer::item_id("netherite_ingot").unwrap_or(-1);
+        for i in crate::newer::items().iter().filter(|i| i.like != i.id) {
+            let w = W::new().string(&format!("rc:n{}", i.id)).varint(20);
+            let made = ingredient(w, older, template, 0).and_then(|w| ingredient(w, older, i.like, 0))
+                .and_then(|w| ingredient(w, older, ingot, 0));
+            if let Some(w) = made { all.push(new_slot(w, older, (i.id, 1, 0)).b); }
+        }
+        let mut declare = W::new().varint(all.len() as u32);
+        for r in all.iter() { declare = declare.raw(r); }
+        // Livre : initialisation, rien d'ouvert ni de filtre.
+        let mut unlock = W::new().varint(0);
+        for _ in 0..8 { unlock = unlock.flag(false); }
+        unlock = unlock.varint(book.len() as u32);
+        for name in book.iter() { unlock = unlock.string(name); }
+        (declare.b, unlock.varint(0).b)
+    })
+}
+
 /// Paquets 767 qui remplacent ce paquet 1.8.9, ou None pour un client 1.8.9.
 pub fn outgoing(tx: &Arc<Link>, id: u32, payload: &[u8]) -> Option<Vec<(u32, Vec<u8>)>> {
     if COUNT.load(Ordering::SeqCst) == 0 { return None; }
     let conn = conn_of(tx)?;
     let mut guard = conn.lock();
+    if guard.version != 0 { return Some(v112::outgoing(&mut guard, id, payload)); }
     Some(translate_out(&mut guard, id, payload))
 }
 
@@ -732,7 +958,8 @@ fn put(chunks: &mut Columns, x: i32, y: i32, z: i32, old: u16) {
 }
 
 fn joins_with(family: u8, old: u16) -> bool {
-    let id = old >> 4;
+    let id = crate::newer::like(old >> 4);
+    if crate::newer::is_full(id) { return true; }
     let other = match id {
         85 | 188 | 189 | 190 | 191 | 192 => 1,
         113 => 2,
@@ -748,7 +975,7 @@ fn joins_with(family: u8, old: u16) -> bool {
         | 174 | 179 | 181)
 }
 
-fn is_door(id: u16) -> bool { matches!(id, 64 | 71 | 193 | 194 | 195 | 196 | 197) }
+fn is_door(id: u16) -> bool { matches!(crate::newer::like(id), 64 | 71 | 193..=197) }
 
 // Sens d'un coffre (meta 1.8) en (avant, droite) pour les coffres doubles.
 fn chest_sides(meta: u16) -> (u32, (i32, i32)) {
@@ -766,7 +993,7 @@ fn wired(id: u16) -> bool {
 }
 
 fn is_stairs(id: u16) -> bool {
-    matches!(id, 53 | 67 | 108 | 109 | 114 | 128 | 134 | 135 | 136 | 156 | 163 | 164 | 180)
+    crate::newer::is_stairs(id) || matches!(id, 53 | 67 | 108 | 109 | 114 | 128 | 134 | 135 | 136 | 156 | 163 | 164 | 180 | 203)
 }
 
 // Forme d'un escalier comme vanilla : 0 droit, 1/2 angle rentrant gauche/droite,
@@ -864,7 +1091,7 @@ fn shaped(chunks: &Columns, x: i32, y: i32, z: i32, old: u16) -> Option<u32> {
 
 // Les blocs dont `shaped` a quelque chose a dire.
 fn depends(id: u16) -> bool {
-    matches!(id, 2 | 54 | 55 | 85 | 101 | 102 | 113 | 139 | 146 | 160 | 175 | 188 | 189 | 190 | 191 | 192) || is_door(id) || is_stairs(id)
+    matches!(crate::newer::like(id), 2 | 54 | 55 | 85 | 101 | 102 | 113 | 139 | 146 | 160 | 175 | 188 | 189 | 190 | 191 | 192) || is_door(id) || is_stairs(id)
 }
 
 fn state_at(chunks: &Columns, x: i32, y: i32, z: i32, old: u16) -> u32 {
@@ -875,13 +1102,41 @@ fn state_at(chunks: &Columns, x: i32, y: i32, z: i32, old: u16) -> u32 {
 }
 
 // Un bloc a change : lui, puis les voisins dont la forme en depend.
+// Beaucoup de blocs : un paquet "Update Section Blocks" par section.
+fn blocks_out(conn: &mut Conn, cells: &[(i32, i32, i32, u16)], out: &mut Vec<(u32, Vec<u8>)>) {
+    type Section = std::collections::BTreeMap<u16, u32>;
+    let mut sections: std::collections::BTreeMap<(i32, i32, i32), Section> = std::collections::BTreeMap::new();
+    for c in cells.iter() { put(&mut conn.chunks, c.0, c.1, c.2, c.3); }
+    let mut set = |x: i32, y: i32, z: i32, state: u32| {
+        let local = (((x & 15) << 8) | ((z & 15) << 4) | (y & 15)) as u16;
+        sections.entry((x >> 4, y >> 4, z >> 4)).or_insert_with(Section::new).insert(local, state);
+    };
+    for c in cells.iter() { set(c.0, c.1, c.2, state_at(&conn.chunks, c.0, c.1, c.2, c.3)); }
+    // Les voisins dont la forme depend de ce qui a change (barrieres, vitres...).
+    for c in cells.iter() {
+        for (dx, dy, dz) in NEAR_SHAPES {
+            let (x, y, z) = (c.0 + dx, c.1 + dy, c.2 + dz);
+            let near = get(&conn.chunks, x, y, z);
+            if near == 0 { continue; }
+            if let Some(s) = shaped(&conn.chunks, x, y, z, near) { set(x, y, z, s); }
+        }
+    }
+    for ((sx, sy, sz), blocks) in sections.iter() {
+        let at = ((*sx as i64 & 0x3F_FFFF) << 42) | ((*sz as i64 & 0x3F_FFFF) << 20) | (*sy as i64 & 0xF_FFFF);
+        let mut w = W::new().i64(at).varint(blocks.len() as u32);
+        for (local, state) in blocks.iter() { w = w.varint((*state << 12) | *local as u32); }
+        out.push((0x49, w.b));
+    }
+}
+
+const NEAR_SHAPES: [(i32, i32, i32); 14] = [(1, 0, 0), (-1, 0, 0), (0, 0, 1), (0, 0, -1), (0, 1, 0), (0, -1, 0),
+    (1, -1, 0), (-1, -1, 0), (0, -1, 1), (0, -1, -1), (1, 1, 0), (-1, 1, 0), (0, 1, 1), (0, 1, -1)];
+
 fn block_out(conn: &mut Conn, x: i32, y: i32, z: i32, old: u16, out: &mut Vec<(u32, Vec<u8>)>) {
     put(&mut conn.chunks, x, y, z, old);
     let state = state_at(&conn.chunks, x, y, z, old);
     out.push((0x09, W::new().i64(pos_new(x, y, z)).varint(state).b));
-    for (dx, dy, dz) in [(1, 0, 0), (-1, 0, 0), (0, 0, 1), (0, 0, -1), (0, 1, 0), (0, -1, 0),
-                         (1, -1, 0), (-1, -1, 0), (0, -1, 1), (0, -1, -1),
-                         (1, 1, 0), (-1, 1, 0), (0, 1, 1), (0, 1, -1)] {
+    for (dx, dy, dz) in NEAR_SHAPES {
         let near = get(&conn.chunks, x + dx, y + dy, z + dz);
         if near == 0 { continue; }
         if let Some(s) = shaped(&conn.chunks, x + dx, y + dy, z + dz, near) {
@@ -977,12 +1232,14 @@ fn particles_out(r: &mut R, out: &mut Vec<(u32, Vec<u8>)>) {
 }
 
 // Effets du monde (0x28) : memes numeros pour la plupart, disques a part.
-fn world_effect(r: &mut R, out: &mut Vec<(u32, Vec<u8>)>) {
+fn world_effect(older: bool, r: &mut R, out: &mut Vec<(u32, Vec<u8>)>) {
     let effect = r.i32();
     let (x, y, z) = pos_read_old(r.i64() as u64);
     let data = r.i32();
     let (effect, data) = match effect {
         1005 if data < 0 => (1011, 0),
+        // La 1.20.6 nomme le disque par son objet.
+        1005 if older => (1010, tables().items.get(&(data, 0)).map(|id| item_out(true, *id) as i32).unwrap_or(0)),
         // Place du disque dans le registre jukebox_song envoye a la connexion.
         1005 => (1010, [1, 4, 3, 5, 8, 9, 10, 15, 16, 18, 0, 17].get((data - 2256).clamp(0, 11) as usize)
             .copied().unwrap_or(1)),
@@ -1137,6 +1394,65 @@ fn boss_bar(conn: &mut Conn, eid: i32, kind: u8, out: &mut Vec<(u32, Vec<u8>)>) 
         .varint(color).varint(0).u8(0).b));
 }
 
+// Les progres : l'arbre (a la remise a zero) puis ce qui est obtenu. Les
+// textes sont des cles que le client traduit.
+fn advancements_packet(older: bool, reset: bool, done: &[String]) -> Vec<u8> {
+    use crate::advancements::{text_key, ALL};
+    let mut w = W::new().u8(reset as u8);
+    w = w.varint(if reset { ALL.len() as u32 } else { 0 });
+    if reset {
+        // Une colonne par generation, une ligne par feuille, dans chaque onglet.
+        let mut rows: HashMap<&str, f32> = HashMap::new();
+        let mut y: HashMap<&str, f32> = HashMap::new();
+        for a in ALL.iter() {
+            let tab = a.path.split('/').next().unwrap_or("");
+            let leaf = !ALL.iter().any(|c| c.parent == a.path);
+            let row = rows.entry(tab).or_insert(0.0);
+            if leaf { y.insert(a.path, *row); *row += 1.0; }
+        }
+        for a in ALL.iter() {
+            let mut depth = 0.0f32;
+            let mut up = a.parent;
+            while !up.is_empty() {
+                depth += 1.0;
+                up = ALL.iter().find(|p| p.path == up).map(|p| p.parent).unwrap_or("");
+            }
+            // Un noeud se place a la hauteur de sa premiere feuille.
+            let mut at = a.path;
+            while !y.contains_key(at) {
+                at = match ALL.iter().find(|c| c.parent == at) { Some(c) => c.path, None => break };
+            }
+            let tab = a.path.split('/').next().unwrap_or("");
+            let key = text_key(a.path);
+            w = w.string(&format!("minecraft:{}", a.path));
+            w = w.u8(!a.parent.is_empty() as u8);
+            if !a.parent.is_empty() { w = w.string(&format!("minecraft:{}", a.parent)); }
+            w = w.u8(1)
+                .raw(&component(&format!("{{\"translate\":\"advancements.{}.title\"}}", key)))
+                .raw(&component(&format!("{{\"translate\":\"advancements.{}.description\"}}", key)))
+                .varint(1).varint(item_out(older, a.icon)).varint(0).varint(0)
+                .varint(a.frame as u32);
+            let root = a.parent.is_empty();
+            // fond, toast
+            w = w.i32(if root { 1 } else { 2 });
+            if root {
+                let ground = if tab == "story" { "stone" } else { tab };
+                w = w.string(&format!("minecraft:textures/gui/advancements/backgrounds/{}.png", ground));
+            }
+            w = w.f32(depth).f32(*y.get(at).unwrap_or(&0.0));
+            w = w.varint(1).varint(1).string("done").u8(0);
+        }
+    }
+    w = w.varint(0);
+    w = w.varint(done.len() as u32);
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64).unwrap_or(0);
+    for path in done {
+        w = w.string(&format!("minecraft:{}", path)).varint(1).string("done").u8(1).i64(now);
+    }
+    w.b
+}
+
 // La vie d'un boss dans ses metadonnees 1.8, si elle y est.
 fn health_of(data: &[u8]) -> Option<f32> {
     let mut r = R::new(data);
@@ -1272,6 +1588,13 @@ fn chunk_out(conn: &mut Conn, x: i32, z: i32, full: bool, mask: u16, data: &[u8]
     } else {
         let blocks_len = mask.count_ones() as usize * SECTION * 2;
         conn.chunks.insert((x, z), (mask, data.get(..blocks_len.min(data.len())).unwrap_or(&[]).to_vec()));
+        // Apres une connexion ou un changement de dimension, le client se croit
+        // en (0, 0) et jette les chunks lointains. Le premier envoye est celui
+        // du joueur : il dit ou centrer la zone.
+        if conn.center == (i32::MAX, i32::MAX) {
+            conn.center = (x, z);
+            out.push((0x54, W::new().varint(x as u32).varint(z as u32).b));
+        }
         out.push((0x27, chunk_packet(conn, x, z, mask, data, sky)));
     }
 }
@@ -1281,6 +1604,8 @@ fn entity_uuid(eid: i32) -> Vec<u8> {
     W::new().i64(0x52_4354_0000_4000i64).i64(i64::MIN | (eid as u32 as i64)).b
 }
 
+// Un nom absent de la table rendrait 0, un allay : tout nom demande ici doit
+// y etre (tools/gen_modern.py).
 fn entity_type(name: &str) -> u32 {
     tables().entities.get(name).copied().unwrap_or(0)
 }
@@ -1311,7 +1636,13 @@ fn metadata(conn: &Conn, eid: i32, r: &mut R) -> Option<Vec<u8>> {
         }
         // (index 1.21, type 1.21)
         if index == 0 && ty == 0 {
-            w = w.u8(0).varint(0).u8(byte as u8); any = true;
+            // Le bit 0x10 veut dire "nage" en 1.21 : l'usage d'un objet a sa case.
+            w = w.u8(0).varint(0).u8(byte as u8 & !0x10); any = true;
+            if player {
+                w = w.u8(8).varint(0).u8(if byte & 0x10 != 0 { 1 } else { 0 });
+                // La posture : planer (0x80), accroupi (0x02) ou debout.
+                w = w.u8(6).varint(21).varint(if byte & 0x80 != 0 { 1 } else if byte & 0x02 != 0 { 5 } else { 0 });
+            }
         } else if index == 2 && ty == 4 && !player {
             let tag = component(&format!("\"{}\"", crate::json_escape(&text)));
             w = w.u8(2).varint(6).flag(!text.is_empty());
@@ -1324,7 +1655,7 @@ fn metadata(conn: &Conn, eid: i32, r: &mut R) -> Option<Vec<u8>> {
         } else if index == 10 && ty == 0 && player {
             w = w.u8(17).varint(0).u8(byte as u8); any = true;
         } else if index == 10 && ty == 5 && item {
-            w = new_slot_with(w.u8(8).varint(7), slot.0, &slot.1); any = true;
+            w = new_slot_with(w.u8(8).varint(7), conn.older, slot.0, &slot.1); any = true;
         } else if index == 12 && ty == 0 && matches!(kind, 54 | 90 | 91 | 92 | 93 | 95 | 96 | 98 | 100 | 101 | 120) {
             w = w.u8(16).varint(8).flag((byte as u8 as i8) < 0); any = true;
         } else if index == 16 && ty == 0 && kind == 91 {
@@ -1351,6 +1682,8 @@ fn fixed(r: &mut R) -> (f64, f64, f64) {
 
 // ------------------------------------------------------------------- sons
 fn sound_name(old: &str) -> Option<String> {
+    // Un son que la 1.8.9 n'a pas garde son nom moderne.
+    if let Some(name) = old.strip_prefix("new:") { return Some(name.to_string()); }
     let parts: Vec<&str> = old.split('.').collect();
     let word = |i: usize| parts.get(i).copied().unwrap_or("");
     let material = |m: &str| match m {
@@ -1498,6 +1831,17 @@ fn translate_out(conn: &mut Conn, id: u32, payload: &[u8]) -> Vec<(u32, Vec<u8>)
     let mut out: Vec<(u32, Vec<u8>)> = Vec::new();
     match id {
         0x00 => out.push((0x26, W::new().i64(r.varint() as i64).b)),
+        0x3A => {
+            let (number, start, length) = conn.suggest;
+            let count = r.varint();
+            let mut w = W::new().varint(number).varint(start).varint(length).varint(count);
+            for _ in 0..count {
+                // Le "/" est deja tape.
+                let word = r.string();
+                w = w.string(word.strip_prefix('/').unwrap_or(&word)).flag(false);
+            }
+            out.push((0x10, w.b));
+        }
         0x01 => {
             let eid = r.i32();
             let gamemode = r.u8();
@@ -1511,6 +1855,14 @@ fn translate_out(conn: &mut Conn, id: u32, payload: &[u8]) -> Vec<(u32, Vec<u8>)
                 .string("minecraft:overworld").string("minecraft:the_nether").string("minecraft:the_end")
                 .varint(max_players as u32).varint(10).varint(10).flag(reduced).flag(true).flag(false);
             out.push((0x2B, spawn_info(w, dim, gamemode).flag(false).b));
+            // Les recettes : le client n'affiche ni le tailleur de pierre, ni
+            // la forge, ni le livre de recettes sans elles.
+            let (declare, unlock) = recipe_packets(conn.older);
+            out.push((0x77, declare.clone()));
+            out.push((0x41, unlock.clone()));
+            // Sans la liste, le client dit toute commande inconnue et Tab ne
+            // propose rien.
+            out.push((0x11, command_tree()));
             out.push((0x0B, W::new().u8(difficulty & 3).flag(false).b));
             out.push((0x22, W::new().u8(13).f32(0.0).b));
         }
@@ -1524,8 +1876,9 @@ fn translate_out(conn: &mut Conn, id: u32, payload: &[u8]) -> Vec<(u32, Vec<u8>)
             let eid = r.varint();
             let slot = r.i16();
             let item = read_old_slot(&mut r);
-            let new = if slot <= 0 { 0u8 } else { slot.min(4) as u8 + 1 };
-            out.push((0x5B, new_slot_with(W::new().varint(eid).u8(new), item.0, &item.1).b));
+            // -2 : la main secondaire (les clients 1.8.9 ne la recoivent pas).
+            let new = if slot == -2 { 1u8 } else if slot <= 0 { 0u8 } else { slot.min(4) as u8 + 1 };
+            out.push((0x5B, new_slot_with(W::new().varint(eid).u8(new), conn.older, item.0, &item.1).b));
         }
         0x05 => {
             let (x, y, z) = pos_read_old(r.i64() as u64);
@@ -1600,7 +1953,8 @@ fn translate_out(conn: &mut Conn, id: u32, payload: &[u8]) -> Vec<(u32, Vec<u8>)
             if kind == 70 {
                 data = block_state((((data & 0xFFF) << 4) | ((data >> 12) & 15)) as u16);
             }
-            out.push((0x01, spawn(eid, &entity_uuid(eid), entity_type(&format!("o{}", kind)),
+            let own = crate::mobs::modern_of(eid);
+            out.push((0x01, spawn(eid, &entity_uuid(eid), own.unwrap_or_else(|| entity_type(&format!("o{}", kind))),
                                   at, yaw, pitch, data, velocity)));
         }
         0x0F => {
@@ -1609,9 +1963,12 @@ fn translate_out(conn: &mut Conn, id: u32, payload: &[u8]) -> Vec<(u32, Vec<u8>)
             let at = fixed(&mut r);
             let (yaw, pitch, _head) = (r.u8(), r.u8(), r.u8());
             let velocity = (r.i16(), r.i16(), r.i16());
-            conn.mobs.insert(eid, kind);
+            // Un mob d'apres la 1.8 n'a pas les memes cases : 255 ne garde que
+            // ce que tout etre vivant a.
+            let own = crate::mobs::modern_of(eid);
+            conn.mobs.insert(eid, if own.is_some() { 255 } else { kind });
             conn.players.remove(&eid);
-            out.push((0x01, spawn(eid, &entity_uuid(eid), entity_type(&format!("{}", kind)),
+            out.push((0x01, spawn(eid, &entity_uuid(eid), own.unwrap_or_else(|| entity_type(&format!("{}", kind))),
                                   at, yaw, pitch, 0, velocity)));
             boss_bar(conn, eid, kind, &mut out);
             if let Some(m) = metadata(conn, eid, &mut r) { out.push((0x58, m)); }
@@ -1697,15 +2054,15 @@ fn translate_out(conn: &mut Conn, id: u32, payload: &[u8]) -> Vec<(u32, Vec<u8>)
         0x22 => {
             let (cx, cz) = (r.i32(), r.i32());
             let n = r.varint();
+            let mut cells: Vec<(i32, i32, i32, u16)> = Vec::new();
             for _ in 0..n {
                 if r.done() { break; }
                 let xz = r.u8();
                 let y = r.u8() as i32;
                 let old = r.varint() as u16;
-                let x = cx * 16 + (xz >> 4) as i32;
-                let z = cz * 16 + (xz & 15) as i32;
-                block_out(conn, x, y, z, old, &mut out);
+                cells.push((cx * 16 + (xz >> 4) as i32, y, cz * 16 + (xz & 15) as i32, old));
             }
+            blocks_out(conn, &cells, &mut out);
         }
         0x23 => {
             let (x, y, z) = pos_read_old(r.i64() as u64);
@@ -1750,6 +2107,9 @@ fn translate_out(conn: &mut Conn, id: u32, payload: &[u8]) -> Vec<(u32, Vec<u8>)
                 "minecraft:enchanting_table" => 13,
                 "minecraft:furnace" => 14,
                 "minecraft:hopper" => 16,
+                "minecraft:smithing" => 21,
+                "minecraft:grindstone" => 15,
+                "minecraft:stonecutter" => 24,
                 "minecraft:villager" => 19,
                 _ => 2,
             };
@@ -1758,7 +2118,7 @@ fn translate_out(conn: &mut Conn, id: u32, payload: &[u8]) -> Vec<(u32, Vec<u8>)
             conn.menu = menu;
             conn.size = match menu {
                 0..=5 => (menu as usize + 1) * 9,
-                6 => 9, 8 => 3, 9 => 1, 11 => 5, 12 => 10, 13 => 2, 14 => 3, 16 => 5, 19 => 3,
+                6 => 9, 8 => 3, 9 => 1, 11 => 5, 12 => 10, 13 => 2, 14 => 3, 15 => 3, 16 => 5, 19 => 3, 21 => 4, 24 => 2,
                 _ => slots as usize,
             };
             out.push((0x33, W::new().varint(window as u32).varint(menu).raw(&component(&title)).b));
@@ -1769,11 +2129,12 @@ fn translate_out(conn: &mut Conn, id: u32, payload: &[u8]) -> Vec<(u32, Vec<u8>)
             let mut slot = r.i16();
             let (item, extra) = read_old_slot(&mut r);
             if window != 0 && window != 255 && conn.brewing && slot >= 4 { slot += 1; }
+            if window == 0 && slot == 45 { conn.off = payload.get(3..).unwrap_or(&[]).to_vec(); }
             let slots = if window == 0 { &mut conn.window } else { &mut conn.open };
             if slot >= 0 {
                 if let Some(s) = slots.get_mut(slot as usize) { *s = item; }
             }
-            out.push((0x15, new_slot_with(W::new().u8(window).varint(0).i16(slot), item, &extra).b));
+            out.push((0x15, new_slot_with(W::new().u8(window).varint(0).i16(slot), conn.older, item, &extra).b));
         }
         0x30 => {
             let window = r.u8();
@@ -1781,7 +2142,13 @@ fn translate_out(conn: &mut Conn, id: u32, payload: &[u8]) -> Vec<(u32, Vec<u8>)
             let (mut items, mut extras): (Vec<(i16, u8, i16)>, Vec<Extra>) =
                 (0..n).map(|_| read_old_slot(&mut r)).unzip();
             if window == 0 {
-                items.resize(46, (-1, 0, 0));
+                // La 1.8 n'envoie que 45 cases : la main secondaire reste.
+                items.resize(45, (-1, 0, 0));
+                extras.resize_with(45, Extra::none);
+                let (off, extra) = if conn.off.is_empty() { ((-1, 0, 0), Extra::none()) }
+                    else { read_old_slot(&mut R::new(&conn.off)) };
+                items.push(off);
+                extras.push(extra);
                 conn.window = items.clone();
             } else {
                 // La 1.8 n'envoie que le conteneur ; la 1.21 veut aussi
@@ -1795,7 +2162,7 @@ fn translate_out(conn: &mut Conn, id: u32, payload: &[u8]) -> Vec<(u32, Vec<u8>)
             }
             extras.resize_with(items.len(), || Extra::none());
             let mut w = W::new().u8(window).varint(0).varint(items.len() as u32);
-            for (item, extra) in items.into_iter().zip(extras.iter()) { w = new_slot_with(w, item, extra); }
+            for (item, extra) in items.into_iter().zip(extras.iter()) { w = new_slot_with(w, conn.older, item, extra); }
             out.push((0x13, w.varint(0).b));
         }
         0x31 => {
@@ -1804,7 +2171,7 @@ fn translate_out(conn: &mut Conn, id: u32, payload: &[u8]) -> Vec<(u32, Vec<u8>)
             let mut value = r.i16();
             // Table d'enchantement : les cases 4 a 6 nomment un enchantement.
             if conn.menu == 13 && (4..=6).contains(&property) && value >= 0 {
-                value = tables().enchantments.get(&(value as u32)).map(|v| *v as i16).unwrap_or(-1);
+                value = enchantment_of(conn.older, value as u32).map(|v| v as i16).unwrap_or(-1);
             }
             out.push((0x14, W::new().u8(window).i16(property).i16(value).b));
         }
@@ -1825,7 +2192,34 @@ fn translate_out(conn: &mut Conn, id: u32, payload: &[u8]) -> Vec<(u32, Vec<u8>)
             out.push((0x2C, w.raw(&r.rest()).b));
         }
         0x3F => {
-            if r.string() == "MC|TrList" {
+            let channel = r.string();
+            if channel == "RC|Adv" {
+                let reset = r.u8() != 0;
+                let done: Vec<String> = (0..r.u8()).map(|_| r.string()).collect();
+                out.push((0x74, advancements_packet(conn.older, reset, &done)));
+            } else if channel == "RC|Raid" {
+                // La barre d'un raid : creer, retirer, vie, titre.
+                let action = r.u8();
+                let id = r.i32();
+                let health = r.f32();
+                let title = plain(&r.string());
+                let w = W::new().raw(&entity_uuid(id)).varint(action as u32);
+                let w = match action {
+                    0 => w.raw(&title).f32(health).varint(2).varint(0).u8(0),
+                    1 => w,
+                    2 => w.f32(health),
+                    _ => w.raw(&title),
+                };
+                out.push((0x0A, w.b));
+            } else if channel == "RC|Rocket" {
+                // La fusee accrochee a un joueur qui plane : le client en tire sa poussee.
+                let eid = r.i32();
+                let rider = r.i32();
+                let at = (r.f64(), r.f64(), r.f64());
+                out.push((0x01, spawn(eid, &entity_uuid(eid), entity_type("firework_rocket"), at, 0, 0, 0, (0, 0, 0))));
+                let w = new_slot_with(W::new().varint(eid as u32).u8(8).varint(7), conn.older, (401, 1, 0), &Extra::none());
+                out.push((0x58, w.u8(9).varint(20).varint(rider as u32 + 1).u8(0xFF).b));
+            } else if channel == "MC|TrList" {
                 let window = r.i32();
                 let n = r.u8();
                 let mut w = W::new().u8(window as u8).varint(n as u32);
@@ -1835,14 +2229,15 @@ fn translate_out(conn: &mut Conn, id: u32, payload: &[u8]) -> Vec<(u32, Vec<u8>)
                     let second = if r.u8() != 0 { Some(read_old_slot(&mut r).0) } else { None };
                     let disabled = r.u8() != 0;
                     let (uses, max) = (r.i32(), r.i32());
+                    let older = conn.older;
                     let cost = |w: W, item: (i16, u8, i16)| {
                         let t = tables();
                         let id = t.items.get(&(item.0 as i32, item.2 as i32)).copied()
                             .or_else(|| t.items.get(&(item.0 as i32, 0)).copied()).unwrap_or(1);
-                        w.varint(id).varint(item.1 as u32).varint(0)
+                        w.varint(item_out(older, id)).varint(item.1 as u32).varint(0)
                     };
                     w = cost(w, first);
-                    w = new_slot_with(w, sold, &extra);
+                    w = new_slot_with(w, older, sold, &extra);
                     w = w.flag(second.is_some());
                     if let Some(item) = second { w = cost(w, item); }
                     w = w.flag(disabled).i32(uses).i32(max).i32(0).i32(0).f32(0.05).i32(0);
@@ -1900,7 +2295,7 @@ fn translate_out(conn: &mut Conn, id: u32, payload: &[u8]) -> Vec<(u32, Vec<u8>)
             out.push((0x06, W::new().varint(eid).i64(pos_new(x, y, z)).u8(r.u8()).b));
         }
         0x27 => explosion(conn, &mut r, &mut out),
-        0x28 => world_effect(&mut r, &mut out),
+        0x28 => world_effect(conn.older, &mut r, &mut out),
         0x2A => particles_out(&mut r, &mut out),
         0x2C => {
             let eid = r.varint() as i32;
@@ -1941,6 +2336,7 @@ pub fn incoming(tx: &Arc<Link>, body: &[u8]) -> (Option<Vec<u8>>, Vec<(u32, Vec<
     };
     let mut guard = shared.lock();
     let conn: &mut Conn = &mut guard;
+    if conn.version != 0 { return v112::incoming(conn, body); }
     let mut r = R::new(body);
     let id = r.varint();
     let mut replies: Vec<(u32, Vec<u8>)> = Vec::new();
@@ -1951,6 +2347,16 @@ pub fn incoming(tx: &Arc<Link>, body: &[u8]) -> (Option<Vec<u8>>, Vec<(u32, Vec<
             Some(W::new().u8(0x01).string(&format!("/{}", command)))
         }
         0x06 => Some(W::new().u8(0x01).string(&r.string())),
+        0x0B => {
+            // Completion : le texte entier, "/" compris. La reponse remplace
+            // le dernier mot.
+            let number = r.varint();
+            let text = r.string();
+            let start = match text.rfind(' ') { Some(at) => text.get(..at + 1).map_or(1, |t| t.encode_utf16().count()), None => 1 };
+            let length = text.encode_utf16().count().saturating_sub(start);
+            conn.suggest = (number, start as u32, length as u32);
+            Some(W::new().u8(0x14).string(&text))
+        }
         0x09 => Some(W::new().u8(0x16).varint(r.varint())),
         0x0A => {
             let locale = r.string();
@@ -1971,7 +2377,7 @@ pub fn incoming(tx: &Arc<Link>, body: &[u8]) -> (Option<Vec<u8>>, Vec<(u32, Vec<
             for _ in 0..n {
                 if r.done() { break; }
                 let at = r.i16();
-                let item = read_new_slot(&mut r);
+                let item = read_new_slot(&mut r, conn.older);
                 let slots = if window == 0 { &mut conn.window } else { &mut conn.open };
                 if at >= 0 {
                     if let Some(s) = slots.get_mut(at as usize) { *s = item; }
@@ -1985,9 +2391,24 @@ pub fn incoming(tx: &Arc<Link>, body: &[u8]) -> (Option<Vec<u8>>, Vec<(u32, Vec<
                 if slot == 4 { slot = -999; } else if slot > 4 { slot -= 1; }
             }
             conn.action = conn.action.wrapping_add(1);
+            // La main secondaire n'existe pas en 1.8 : des messages a part.
+            if window == 0 && slot == 45 {
+                Some(W::new().u8(0x17).string("RC|Off").u8(button).u8(mode as u8))
+            } else if window == 0 && mode == 2 && button == 40 {
+                Some(W::new().u8(0x17).string("RC|Slot").i16(slot))
+            } else {
             Some(W::new().u8(0x0E).u8(window).i16(slot).u8(button).i16(conn.action).u8(mode as u8).i16(-1))
+            }
         }
         0x0D => Some(W::new().u8(0x11).u8(r.u8()).u8(r.varint() as u8)),
+        // Une recette choisie dans le livre : "rc:c<numero>".
+        0x22 => {
+            let window = r.u8();
+            let name = r.string();
+            let all = r.u8();
+            name.strip_prefix("rc:c").and_then(|n| n.parse::<u32>().ok())
+                .map(|n| W::new().u8(0x17).string("RC|Recipe").u8(window).u8(all).i32(n as i32))
+        }
         0x0F => Some(W::new().u8(0x0D).u8(r.u8())),
         0x14 => {
             // Livre ecrit ou signe : le slot 1.8 que la page attendait.
@@ -2012,7 +2433,7 @@ pub fn incoming(tx: &Arc<Link>, body: &[u8]) -> (Option<Vec<u8>>, Vec<(u32, Vec<
         0x2A => Some(W::new().u8(0x17).string("MC|ItemName").string(&r.string())),
         0x2D => Some(W::new().u8(0x17).string("RC|TrSel").i32(r.varint() as i32)),
         0x2E => {
-            let mut effect = || if r.u8() != 0 { r.varint() as i32 + 1 } else { 0 };
+            let mut effect = || if r.u8() != 0 { (r.varint() as i32).saturating_add(1) } else { 0 };
             let (first, second) = (effect(), effect());
             Some(W::new().u8(0x17).string("MC|Beacon").i32(first).i32(second))
         }
@@ -2042,6 +2463,8 @@ pub fn incoming(tx: &Arc<Link>, body: &[u8]) -> (Option<Vec<u8>>, Vec<(u32, Vec<
             replies.push((0x05, W::new().varint(sequence).b));
             if status <= 5 {
                 Some(W::new().u8(0x07).u8(status as u8).i64(pos_old(x, y, z)).u8(face))
+            } else if status == 6 {
+                Some(W::new().u8(0x17).string("RC|Swap"))
             } else {
                 None
             }
@@ -2051,7 +2474,9 @@ pub fn incoming(tx: &Arc<Link>, body: &[u8]) -> (Option<Vec<u8>>, Vec<(u32, Vec<
             let action = r.varint();
             let boost = r.varint();
             let old = match action { 0..=4 => Some(action), 5 => Some(5), 7 => Some(6), _ => None };
-            old.map(|a| W::new().u8(0x0B).varint(eid).varint(a).varint(boost))
+            // 8 : deployer les elytres, qui n'existe pas en 1.8.
+            if action == 8 { Some(W::new().u8(0x17).string("RC|Glide")) }
+            else { old.map(|a| W::new().u8(0x0B).varint(eid).varint(a).varint(boost)) }
         }
         0x2F => {
             let slot = r.i16().clamp(0, 8);
@@ -2060,7 +2485,7 @@ pub fn incoming(tx: &Arc<Link>, body: &[u8]) -> (Option<Vec<u8>>, Vec<(u32, Vec<
         }
         0x32 => {
             let slot = r.i16();
-            let item = read_new_slot(&mut r);
+            let item = read_new_slot(&mut r, conn.older);
             if slot >= 0 {
                 if let Some(s) = conn.window.get_mut(slot as usize) { *s = item; }
             }
@@ -2086,12 +2511,15 @@ pub fn incoming(tx: &Arc<Link>, body: &[u8]) -> (Option<Vec<u8>>, Vec<(u32, Vec<
             let _inside = r.u8();
             let sequence = r.varint();
             replies.push((0x05, W::new().varint(sequence).b));
-            if hand == 0 {
+            {
                 let part = |v: f32| (v * 16.0).clamp(0.0, 16.0) as u8;
-                Some(W::new().u8(0x08).i64(pos_old(x, y, z)).u8(face).raw(&old_slot(held(conn)))
-                    .u8(part(cursor.0)).u8(part(cursor.1)).u8(part(cursor.2)))
-            } else {
-                None
+                // Le bit 0x40 de la face dit "avec la main secondaire".
+                let off = conn.window.get(45).copied().unwrap_or((-1, 0, 0));
+                let (face, item) = if hand == 0 { (face, held(conn)) } else { (face | 0x40, off) };
+                if hand != 0 && off.0 <= 0 { None } else {
+                    Some(W::new().u8(0x08).i64(pos_old(x, y, z)).u8(face).raw(&old_slot(item))
+                        .u8(part(cursor.0)).u8(part(cursor.1)).u8(part(cursor.2)))
+                }
             }
         }
         0x39 => {
@@ -2105,7 +2533,7 @@ pub fn incoming(tx: &Arc<Link>, body: &[u8]) -> (Option<Vec<u8>>, Vec<(u32, Vec<
                 Some(W::new().u8(0x08).i64(pos_old(-1, 4095, -1)).u8(255).raw(&old_slot(held(conn)))
                     .u8(0).u8(0).u8(0))
             } else {
-                None
+                Some(W::new().u8(0x17).string("RC|Use2"))
             }
         }
         _ => None,
@@ -2115,14 +2543,23 @@ pub fn incoming(tx: &Arc<Link>, body: &[u8]) -> (Option<Vec<u8>>, Vec<(u32, Vec<
 
 // ------------------------------------------------- login et configuration
 /// Registres et etiquettes de la phase de configuration, dans l'ordre.
-pub fn configuration() -> Vec<(u32, Vec<u8>)> {
+pub fn configuration(protocol: u32) -> Vec<(u32, Vec<u8>)> {
     let t = tables();
-    let mut out: Vec<(u32, Vec<u8>)> = t.registries.iter().map(|r| (0x07u32, r.clone())).collect();
+    let registries = if protocol == PROTOCOL_1_20_6 { &t.older_registries } else { &t.registries };
+    let mut out: Vec<(u32, Vec<u8>)> = registries.iter().map(|r| (0x07u32, r.clone())).collect();
     out.push((0x0D, t.tags.clone()));
     out.push((0x03, Vec::new()));
     out
 }
 
-pub fn login_success(uuid: &[u8], name: &str) -> Vec<u8> {
-    W::new().raw(uuid).string(name).varint(0).flag(false).b
+pub fn login_success(uuid: &[u8], name: &str, skin: Option<(String, String)>) -> Vec<u8> {
+    let w = W::new().raw(uuid).string(name);
+    let w = match skin {
+        Some((value, signature)) => {
+            let w = w.varint(1).string("textures").string(&value).flag(!signature.is_empty());
+            if signature.is_empty() { w } else { w.string(&signature) }
+        }
+        None => w.varint(0),
+    };
+    w.flag(false).b
 }

@@ -7,7 +7,7 @@ Spawns isolated servers on ephemeral ports (!= 25566) inside fresh tempdirs,
 stops strictly by PID (never pkill).
 
 Usage:
-    RATTLECRAFT_BIN=$PWD/target/release/rattlecraft python3 tests/test_rc32_atomic_save.py
+    RATTLESTONE_BIN=$PWD/target/release/rattlestone python3 tests/test_rc32_atomic_save.py
 """
 
 import json
@@ -23,16 +23,19 @@ import time
 import zlib
 import struct
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _savefile import read_save, snapshot
+
 HOST = "127.0.0.1"
 TIMEOUT = 6.0
 REPO_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-BIN_PATH = os.environ.get("RATTLECRAFT_BIN") or os.path.join(
-    REPO_DIR, "target", "release", "rattlecraft"
+BIN_PATH = os.environ.get("RATTLESTONE_BIN") or os.path.join(
+    REPO_DIR, "target", "release", "rattlestone"
 )
 MAIN_RT = os.path.join(REPO_DIR, "src", "main.rt")
-STATE_NAME = "rattlecraft-state.txt"
-TMP_NAME = "rattlecraft-state.txt.tmp"
-BAK_NAME = "rattlecraft-state.txt.bak"
+STATE_NAME = "rattlestone-state.txt"
+TMP_NAME = "rattlestone-state.txt.tmp"
+BAK_NAME = "rattlestone-state.txt.bak"
 
 results = []
 
@@ -382,40 +385,39 @@ def run_static_checks():
         "fn save_state(world: &World) -> bool" in src,
     )
 
+    with open(os.path.join(REPO_DIR, "src", "savedir.rt"), "r", encoding="utf-8") as f:
+        store = f.read()
     m = re.search(r"fn save_state\(world: &World\) -> bool \{(.*?)\n\}", src, re.DOTALL)
     check("static: located save_state body", m is not None)
     if m:
         body = m.group(1)
         idx_dirty_false = body.find("g.dirty = false")
-        idx_rename_main = body.find("std::fs::rename(tmp_path, main_path)")
+        idx_store = body.find("savedir::store(")
         check(
-            "static: dirty = false only AFTER rename",
-            idx_dirty_false >= 0 and idx_rename_main >= 0 and idx_dirty_false > idx_rename_main,
-            f"dirty_false={idx_dirty_false} rename={idx_rename_main}",
+            "static: dirty = false only AFTER the save is in place",
+            idx_dirty_false >= 0 and idx_store >= 0 and idx_dirty_false > idx_store,
+            f"dirty_false={idx_dirty_false} store={idx_store}",
         )
-        check(
-            "static: END_STATE checksum written",
-            "SAVEFORMAT 4" in body and "END_STATE" in body and "save_checksum(" in body,
-        )
-        check(
-            "static: sync_all used in atomic write",
-            "sync_all()" in src and "write_file_synced(" in body,
-        )
-        check(
-            "static: backup rotation in save_state",
-            "bak_path" in body and "bak_tmp_path" in body and "save_is_valid(&existing)" in body,
-        )
-        check(
-            "static: save_lock serializes saves",
-            "save_lock" in body,
-        )
+        check("static: save_lock serializes saves", "save_lock" in body)
+    check(
+        "static: files synced, manifest written last, folder swapped by renaming",
+        "sync_all()" in store
+        and store.index("README.as_bytes()") < store.index("manifest.as_bytes()")
+        and "std::fs::rename(TMP, DIR)" in store,
+    )
+    check(
+        "static: a damaged save is never rotated over the backup",
+        "if read(DIR, false).is_some() { BAK } else { DAMAGED }" in store,
+    )
 
     m_load = re.search(r"fn load_state\(world: &World\) \{(.*?)\n\}", src, re.DOTALL)
     check(
-        "static: load_state falls back to .bak and .tmp",
+        "static: load_state falls back to .bak and .tmp, folder and single file",
         m_load is not None
-        and "rattlecraft-state.txt.bak" in m_load.group(1)
-        and "rattlecraft-state.txt.tmp" in m_load.group(1)
+        and "savedir::load()" in m_load.group(1)
+        and "(BAK, false), (TMP, true)" in store
+        and "rattlestone-state.txt.bak" in m_load.group(1)
+        and "rattlestone-state.txt.tmp" in m_load.group(1)
         and "save_is_valid(" in m_load.group(1),
     )
 
@@ -458,9 +460,7 @@ def run_live_tests():
     tmpdir = tempfile.mkdtemp(prefix="rc32_save_")
     port = free_port()
     srv = IsolatedServer(tmpdir, port, ops=["AliceRC32:4", "BobRC32:4"])
-    state_path = os.path.join(tmpdir, STATE_NAME)
-    tmp_path = os.path.join(tmpdir, TMP_NAME)
-    bak_path = os.path.join(tmpdir, BAK_NAME)
+    tmp_path = os.path.join(tmpdir, "save.tmp")
 
     try:
         # ---- (a) Save normale + rotation backup ----
@@ -470,29 +470,15 @@ def run_live_tests():
 
         alice.chat("/setblock 10 70 10 41", 0.35)  # gold block (state 656)
         r1 = alice.chat("/save-all", 0.5)
-        check(
-            "live(a): first /save-all succeeded",
-            any("Monde sauvegarde" in c for c in r1) and os.path.isfile(state_path),
-            str(r1),
-        )
-        s1_text = open(state_path, "r", encoding="utf-8").read()
-        ok1, why1 = verify_v4_save(s1_text)
-        check("live(a): save 1 valid SAVEFORMAT 4 + END_STATE", ok1, why1)
-        check("live(a): save 1 contains block 1", "E 0 10 70 10 656" in s1_text)
+        s1_text = read_save(tmpdir)
+        check("live(a): first /save-all succeeded", any("Monde sauvegarde" in c for c in r1), str(r1))
+        check("live(a): save 1 is complete and contains block 1", "E 0 10 70 10 656" in s1_text)
 
         alice.chat("/setblock 11 70 11 42", 0.35)  # iron block (state 672)
         r2 = alice.chat("/save-all", 0.5)
-        check(
-            "live(a): second /save-all succeeded",
-            any("Monde sauvegarde" in c for c in r2) and os.path.isfile(bak_path),
-            str(r2),
-        )
-        s2_text = open(state_path, "r", encoding="utf-8").read()
-        bak_text = open(bak_path, "r", encoding="utf-8").read()
-        ok2, why2 = verify_v4_save(s2_text)
-        ok_bak, why_bak = verify_v4_save(bak_text)
-        check("live(a): save 2 valid SAVEFORMAT 4 + END_STATE", ok2, why2)
-        check("live(a): backup valid SAVEFORMAT 4 + END_STATE", ok_bak, why_bak)
+        check("live(a): second /save-all succeeded", any("Monde sauvegarde" in c for c in r2), str(r2))
+        s2_text = read_save(tmpdir)
+        bak_text = read_save(tmpdir, "save.bak")
         check(
             "live(a): backup matches previous state (has block 1, not block 2)",
             "E 0 10 70 10 656" in bak_text and "E 0 11 70 11 672" not in bak_text,
@@ -503,55 +489,35 @@ def run_live_tests():
         )
 
         # ---- (b) Echec d'ecriture sans ecraser la bonne save + retry autosave ----
-        good_bytes_before = open(state_path, "rb").read()
-        os.mkdir(tmp_path)  # Forces File::create(tmp_path) to fail even as root
+        good_before = snapshot(tmpdir)
+        with open(tmp_path, "w") as f:  # a file where the folder must go: the write fails, even as root
+            f.write("in the way")
         alice.chat("/setblock 12 70 12 57", 0.35)  # diamond block (state 912)
         r_fail = alice.chat("/save-all", 0.5)
         check(
-            "live(b): /save-all reports error when .tmp cannot be written",
+            "live(b): /save-all reports error when save.tmp cannot be written",
             any("Erreur" in c or "echec" in c.lower() for c in r_fail)
             and not any("Monde sauvegarde" in c for c in r_fail),
             str(r_fail),
         )
-        good_bytes_after = open(state_path, "rb").read()
-        check(
-            "live(b): existing good save untouched byte-for-byte on write failure",
-            good_bytes_after == good_bytes_before,
-            f"before={len(good_bytes_before)} after={len(good_bytes_after)}",
-        )
-        ok_after, why_after = verify_v4_save(good_bytes_after.decode("utf-8"))
-        check("live(b): untouched save still valid", ok_after, why_after)
+        check("live(b): existing good save untouched byte-for-byte on write failure", snapshot(tmpdir) == good_before)
 
-        # Remove blocker dir and let autosave retry automatically (no /save-all!)
-        os.rmdir(tmp_path)
+        # Remove the blocker and let autosave retry automatically (no /save-all!)
+        os.remove(tmp_path)
         deadline = time.monotonic() + 14.0
         autosave_ok = False
-        s3_text = ""
         while time.monotonic() < deadline:
             alice.drain(0.5)
-            try:
-                cur = open(state_path, "r", encoding="utf-8").read()
-                if "E 0 12 70 12 912" in cur:
-                    ok3, _ = verify_v4_save(cur)
-                    if ok3:
-                        autosave_ok = True
-                        s3_text = cur
-                        break
-            except OSError:
-                pass
+            if "E 0 12 70 12 912" in read_save(tmpdir):
+                autosave_ok = True
+                break
         check(
             "live(b): dirty preserved and autosave retried to persist block 3",
             autosave_ok,
             f"log_tail={srv.read_log()[-200:]!r}",
         )
-
-        # Also verify block 2 is in .bak (rotated during autosave)
-        bak_before_c = open(bak_path, "r", encoding="utf-8").read()
-        ok_bak_c, _ = verify_v4_save(bak_before_c)
-        check(
-            "live(b): .bak updated cleanly on autosave with block 2",
-            ok_bak_c and "E 0 11 70 11 672" in bak_before_c,
-        )
+        check("live(b): backup updated cleanly on autosave with block 2",
+              "E 0 11 70 11 672" in read_save(tmpdir, "save.bak"))
 
         # ---- (d) Arret propre via /stop ----
         alice.chat("/setblock 14 70 14 45", 0.35)  # brick block (state 720)
@@ -559,22 +525,16 @@ def run_live_tests():
         rc = srv.wait_exit(timeout=5.0)
         alice.close()
         srv.stop()
-        check(
-            "live(d): /stop exits cleanly with code 0",
-            rc == 0,
-            f"rc={rc} msgs={stop_msgs}",
-        )
-        s4_text = open(state_path, "r", encoding="utf-8").read()
-        ok4, why4 = verify_v4_save(s4_text)
-        check("live(d): final save valid after /stop", ok4, why4)
-        check("live(d): final save contains block 4", "E 0 14 70 14 720" in s4_text)
+        check("live(d): /stop exits cleanly with code 0", rc == 0, f"rc={rc} msgs={stop_msgs}")
+        check("live(d): final save contains block 4", "E 0 14 70 14 720" in read_save(tmpdir))
 
-        # ---- (c) Save principale corrompue -> fallback .bak ----
-        # Make sure .bak has block 2 (known good previous save) and truncate main
-        bak_known = open(bak_path, "r", encoding="utf-8").read()
-        assert "E 0 11 70 11 672" in bak_known
-        with open(state_path, "w", encoding="utf-8") as f:
-            f.write(s4_text[: max(1, len(s4_text) // 2)])  # truncated, missing END_STATE
+        # ---- (c) Sauvegarde principale abimee -> fallback save.bak ----
+        assert "E 0 11 70 11 672" in read_save(tmpdir, "save.bak")
+        region = os.path.join(tmpdir, "save", "overworld", "r.0.0.txt")
+        with open(region, "rb") as f:
+            whole = f.read()
+        with open(region, "wb") as f:
+            f.write(whole[: max(1, len(whole) // 2)])  # torn file
 
         srv2 = IsolatedServer(tmpdir, free_port(), ops=["AliceRC32:4", "BobRC32:4"])
         try:
@@ -582,19 +542,11 @@ def run_live_tests():
             bob = Proto47Client(srv2.port, "BobRC32").login()
             bob.wait_for_spawn()
             log2 = srv2.read_log()
-            check(
-                "live(c): log warns about corrupted main save",
-                "endommage/invalide" in log2,
-                log2[-300:],
-            )
-            check(
-                "live(c): log reports fallback to .bak",
-                "restaure depuis rattlecraft-state.txt.bak" in log2,
-                log2[-300:],
-            )
+            check("live(c): log warns about corrupted main save", "endommage/invalide" in log2, log2[-300:])
+            check("live(c): log reports fallback to save.bak", "restaure depuis save.bak" in log2, log2[-300:])
             tf = bob.chat("/testforblock 11 70 11 42", 0.6)
             check(
-                "live(c): block 2 restored in-game from .bak",
+                "live(c): block 2 restored in-game from the backup",
                 any("reussi" in c and "bloc 42" in c for c in tf),
                 str(tf),
             )
@@ -641,7 +593,6 @@ def run_live_tests():
     # ---- (f) Non-op denied on /stop, /save-off, /save-on, /save-all ----
     perm_dir = tempfile.mkdtemp(prefix="rc32_perm_")
     perm_srv = IsolatedServer(perm_dir, free_port(), ops=["OpAdminRC32:4"])
-    perm_state = os.path.join(perm_dir, STATE_NAME)
     try:
         perm_srv.start()
         nonop = Proto47Client(perm_srv.port, "NonOpRC32").login()
@@ -661,8 +612,8 @@ def run_live_tests():
             perm_srv.proc is not None and perm_srv.proc.poll() is None,
         )
         check(
-            "live(f): non-op /save-all did not create state file",
-            not os.path.exists(perm_state),
+            "live(f): non-op /save-all did not create a save",
+            not os.path.exists(os.path.join(perm_dir, "save")),
         )
 
         # Verify non-op /save-off did NOT disable autosave
@@ -671,11 +622,9 @@ def run_live_tests():
         autosaved = False
         while time.monotonic() < deadline:
             admin.drain(0.5)
-            if os.path.isfile(perm_state):
-                cur = open(perm_state, "r", encoding="utf-8").read()
-                if "E 0 20 70 20 656" in cur and verify_v4_save(cur)[0]:
-                    autosaved = True
-                    break
+            if "E 0 20 70 20 656" in read_save(perm_dir):
+                autosaved = True
+                break
         check(
             "live(f): autosave still active after non-op /save-off",
             autosaved,
@@ -737,7 +686,7 @@ def run_live_tests():
             check(
                 f"live(g/h): rejects {label} and falls back to .bak",
                 "endommage/invalide" in clog
-                and "restaure depuis rattlecraft-state.txt.bak" in clog
+                and "restaure depuis rattlestone-state.txt.bak" in clog
                 and any("reussi" in c and "bloc 41" in c for c in tf),
                 f"msgs={tf} log_tail={clog[-200:]!r}",
             )
@@ -746,37 +695,56 @@ def run_live_tests():
             csrv.stop()
             shutil.rmtree(cdir, ignore_errors=True)
 
-    # ---- (i) Saving over corrupt main preserves existing .bak ----
-    for label, bad_main in (
-        ("WORLDGEN 3\\n", "WORLDGEN 3\n"),
-        ("SAVEFORMAT 5", main_valid.replace("SAVEFORMAT 4", "SAVEFORMAT 5", 1)),
-    ):
-        pdir = tempfile.mkdtemp(prefix="rc32_keepbak_")
-        psrv = IsolatedServer(pdir, free_port(), ops=["KeeperRC32:4"])
+    # ---- (i) Saving over a damaged folder keeps the good backup ----
+    pdir = tempfile.mkdtemp(prefix="rc32_keepbak_")
+    try:
+        first = IsolatedServer(pdir, free_port(), ops=["KeeperRC32:4"])
         try:
-            with open(os.path.join(pdir, STATE_NAME), "w", encoding="utf-8") as f:
-                f.write(bad_main)
-            with open(os.path.join(pdir, BAK_NAME), "w", encoding="utf-8") as f:
-                f.write(bak_good)
-            psrv.start()
-            cl = Proto47Client(psrv.port, "KeeperRC32").login()
+            first.start()
+            cl = Proto47Client(first.port, "KeeperRC32").login()
             cl.wait_for_spawn()
+            cl.chat("/setblock 19 70 19 41", 0.35)
+            cl.chat("/save-all", 0.6)
+            cl.chat("/setblock 19 70 19 42", 0.35)
+            cl.chat("/save-all", 0.6)
+            cl.close()
+        finally:
+            first.stop()
+        backup = snapshot(pdir, "save.bak")
+        second = IsolatedServer(pdir, free_port(), ops=["KeeperRC32:4"])
+        try:
+            second.start()
+            cl = Proto47Client(second.port, "KeeperRC32").login()
+            cl.wait_for_spawn()
+            with open(os.path.join(pdir, "save", "level.txt"), "a") as f:
+                f.write("T 1 1\n")  # damaged: changed without removing the manifest
             rsave = cl.chat("/save-all", 0.6)
-            bak_after = open(os.path.join(pdir, BAK_NAME), "r", encoding="utf-8").read()
-            main_after = open(os.path.join(pdir, STATE_NAME), "r", encoding="utf-8").read()
-            plog = psrv.read_log()
             check(
-                f"live(i): /save-all over corrupt main ({label}) preserves .bak",
+                "live(i): /save-all over a damaged save keeps the backup and sets the damage aside",
                 any("Monde sauvegarde" in c for c in rsave)
-                and bak_after == bak_good
-                and verify_v4_save(main_after)[0]
-                and "backup existant conserve" in plog,
-                f"rsave={rsave} bak_same={bak_after == bak_good} log_tail={plog[-220:]!r}",
+                and snapshot(pdir, "save.bak") == backup
+                and read_save(pdir) != ""
+                and os.path.isdir(os.path.join(pdir, "save.damaged")),
+                f"rsave={rsave} listing={sorted(os.listdir(pdir))}",
             )
             cl.close()
         finally:
-            psrv.stop()
-            shutil.rmtree(pdir, ignore_errors=True)
+            second.stop()
+        # ---- (k) Stopped between the two renames: save.tmp is the newest ----
+        os.rename(os.path.join(pdir, "save"), os.path.join(pdir, "save.tmp"))
+        third = IsolatedServer(pdir, free_port(), ops=["KeeperRC32:4"])
+        try:
+            third.start()
+            cl = Proto47Client(third.port, "KeeperRC32").login()
+            cl.wait_for_spawn()
+            klog = third.read_log()
+            check("live(k): a complete save.tmp is loaded when save is missing",
+                  "restaure depuis save.tmp" in klog, klog[-220:])
+            cl.close()
+        finally:
+            third.stop()
+    finally:
+        shutil.rmtree(pdir, ignore_errors=True)
 
     # ---- (j) .tmp fallback when main & .bak are absent or invalid ----
     tmp_good = make_v4_save([
@@ -810,7 +778,7 @@ def run_live_tests():
             tf = cl.chat("/testforblock 21 70 21 57", 0.6)
             check(
                 f"live(j): .tmp fallback when {label}",
-                "rattlecraft-state.txt.tmp" in tlog
+                "rattlestone-state.txt.tmp" in tlog
                 and any("reussi" in c and "bloc 57" in c for c in tf),
                 f"msgs={tf} log_tail={tlog[-220:]!r}",
             )

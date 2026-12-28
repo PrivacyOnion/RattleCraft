@@ -1,6 +1,6 @@
 # Contributing
 
-RattleCraft is a Minecraft 1.8.9 (protocol 47, offline-mode) server written
+Rattlestone is a Minecraft 1.8.9 (protocol 47, offline-mode) server written
 only in [Rattle](https://github.com/rattle-foundation/rattle).
 
 ## Rules

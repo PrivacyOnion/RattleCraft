@@ -147,10 +147,18 @@ def bat():
         inside = lambda: [b for b in a.mobs(65) if 20.5 < b["y0"] < 25 and -23 < b["x0"] < 40 and -23 < b["z0"] < 40]
         a.wait_until(lambda c: inside(), 70)
         check(inside(), f"no bat in the dark room: {[(round(b['x0']), round(b['y0'])) for b in a.mobs(65)]}")
-        points = path(a, inside()[0]["eid"], 8)
-        ys = [p[1] for p in points]
-        check(roamed(points) > 1 and max(ys) - min(ys) > 0.3, f"the bat does not flutter: {roamed(points):.1f}")
-        check(max(ys) < 30, f"the bat left its cave for y={max(ys):.0f}")
+        a.tp(8.5, 46, 8.5)      # within 32 blocks: no random despawn while watched
+        seen, points, flies = [], [], False
+        for _ in range(3):      # it naps 5 s at a time, or despawns this far below us: watch another
+            a.wait_until(lambda c: inside(), 30)
+            if not inside(): break
+            points = path(a, inside()[0]["eid"], 8); seen += points
+            ys = [p[1] for p in points] or [0]
+            flies = roamed(points) > 1 and max(ys) - min(ys) > 0.3
+            if flies: break
+        check(flies, f"the bat does not flutter: {roamed(points):.1f}")
+        top = max(p[1] for p in seen)
+        check(top < 30, f"the bat left its cave for y={top:.0f}")
         return f"appears in a dark room underground and flutters {roamed(points):.1f} blocks"
 
 def use_on_mob(a, ent, item=None, tries=1):

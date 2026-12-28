@@ -110,6 +110,7 @@ class Player(base.MCClient):
         self.sound_log = []        # (time, name, x, y, z, volume, pitch)
         self.block_log = []        # (time, pos, state)
         self.statuses = []         # (eid, status)
+        self.anims = []            # (eid, animation) : 1 = hurt
         self.velocities = []       # (eid, vx, vy, vz)
         self.attached = {}
         self.titles = []
@@ -197,6 +198,8 @@ class Player(base.MCClient):
             if e in E:
                 for k, v in zip("xyz", d): E[e][k] = v / 32
                 E[e]["tps"] = E[e].get("tps", 0) + 1         # teleports received
+        elif pid == 0x0B:
+            eid, i = dec_varint(b, 0); self.anims.append((eid, b[i]))
         elif pid == 0x1A: self.statuses.append(struct.unpack_from(">ib", b, 0))
         elif pid == 0x1B:
             a, v, leash = struct.unpack_from(">iib", b, 0); self.attached[(a, leash)] = v
@@ -258,7 +261,7 @@ class Player(base.MCClient):
     def tp(self, x, y, z, wait=0.35):
         n = len(self.pos_corrections)
         self.chat(f"/tp {self.name} {x} {y} {z}")
-        self.wait_until(lambda c: len(c.pos_corrections) > n, 3)
+        self.wait_until(lambda c: len(c.pos_corrections) > n, 15)    # returns as soon as it answers
         time.sleep(wait)
 
     def setblock(self, x, y, z, bid, meta=0):
@@ -367,7 +370,7 @@ class Player(base.MCClient):
 
     def open(self, pos, kind):
         self.win = None; self.use_on(pos)
-        self.wait_until(lambda c: c.win is not None, 2.0)
+        self.wait_until(lambda c: c.win is not None, 8.0)    # returns as soon as it opens
         check(self.win is not None and kind in self.win[1], f"window {self.win and self.win[1]} instead of {kind}")
         time.sleep(0.1)
         return self.win
@@ -433,7 +436,7 @@ def hits_to_kill(a, ent, most=40):
     for n in range(1, most + 1):
         e = a.ents.get(eid)
         if e is None or "gone" in e: return n - 1
-        a.tp(round(e["x"] + 1.2, 2), FLOOR + 1, round(e["z"], 2), 0.05)
+        a.tp(round(e["x"] + 1.2, 2), round(e["y"], 2), round(e["z"], 2), 0.05)
         a.look_at(e["x"], e["y"] + 0.6, e["z"]); a.attack(eid); time.sleep(0.6)
     return most
 

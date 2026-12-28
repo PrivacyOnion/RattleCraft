@@ -1,0 +1,319 @@
+// Les blocs de 1.13 a 1.21 : numeros a partir de 256. L'objet d'un bloc vaut
+// son numero + 744 sous 756, + 1244 ensuite. La table vient de
+// tools/gen_newer.py.
+use std::sync::OnceLock;
+
+pub const FIRST: u16 = 256;
+/// L'objet d'un bloc de cette table.
+pub fn item_of(id: u16) -> i16 { id as i16 + if id < 756 { 744 } else { 1244 } }
+
+pub const CUBE: u8 = 0;
+pub const PILLAR: u8 = 1;
+pub const STAIRS: u8 = 2;
+pub const SLAB: u8 = 3;
+pub const GLASS: u8 = 4;
+pub const FENCE: u8 = 5;
+pub const GATE: u8 = 6;
+pub const WALL: u8 = 7;
+pub const DOOR: u8 = 8;
+pub const TRAPDOOR: u8 = 9;
+// Ceux dont la meta porte un etat.
+pub const SIGN: u8 = 10;
+pub const WALLSIGN: u8 = 11;
+pub const BUTTON: u8 = 12;
+pub const PLATE: u8 = 13;
+pub const BED: u8 = 14;
+pub const BANNER: u8 = 15;
+pub const WALLBANNER: u8 = 16;
+pub const TORCH: u8 = 17;
+pub const HEAD: u8 = 18;
+pub const POT: u8 = 19;
+pub const FLOWER: u8 = 20;
+pub const TALL: u8 = 21;
+pub const PLANT: u8 = 22;
+pub const CORALFAN: u8 = 23;
+pub const CANDLE: u8 = 24;
+pub const CAKE: u8 = 25;
+pub const LANTERN: u8 = 26;
+pub const BARREL: u8 = 27;
+pub const FURNACE: u8 = 28;
+pub const CAMPFIRE: u8 = 29;
+pub const SPIN: u8 = 30;
+pub const ROD: u8 = 31;
+pub const CHAIN: u8 = 32;
+pub const LAYER: u8 = 33;
+pub const BLOCK: u8 = 34;
+pub const SHAPE: u8 = 35;
+pub const CROP: u8 = 36;
+pub const HANG: u8 = 37;
+pub const WATERPLANT: u8 = 38;
+
+#[derive(Drop)]
+pub struct Block {
+    pub name: &'static str,
+    pub kind: u8,
+    pub hardness: f32,
+    pub resistance: f32,
+    pub material: u8,
+    pub level: i32,
+    pub sound: &'static str,
+    pub light: u8,
+    pub old: u16,                        // l'etat montre a un client 1.8.9
+    pub drop: Option<(i16, i16, i32, i32)>, // objet, meta, au moins, au plus
+    pub modern_item: u32,
+    pub states: Vec<(u8, u32)>,          // meta -> etat 1.21.1
+    pub joined: Vec<u32>,                // barriere ou muret : etat selon les cotes relies
+    pub wall: u16,                       // panneau ou banniere : sa forme murale, sinon 0
+    pub plant: (i16, i16),               // pot : l'objet qu'il porte
+}
+
+static TABLE: OnceLock<Vec<Block>> = OnceLock::new();
+
+pub fn table() -> &'static Vec<Block> {
+    TABLE.get_or_init(|| {
+        let mut all = Vec::new();
+        for line in include_str!("newer.txt").lines() {
+            let f: Vec<&'static str> = line.split(' ').collect();
+            let word = |i: usize| f.get(i).copied().unwrap_or("");
+            if f.len() < 13 { continue; }
+            let kind = match word(2) {
+                "pillar" => PILLAR, "stairs" => STAIRS, "slab" => SLAB, "glass" => GLASS, "fence" => FENCE,
+                "gate" => GATE, "wall" => WALL, "door" => DOOR, "trapdoor" => TRAPDOOR,
+                "sign" => SIGN, "wallsign" => WALLSIGN, "button" => BUTTON, "plate" => PLATE, "bed" => BED,
+                "banner" => BANNER, "wallbanner" => WALLBANNER, "torch" => TORCH, "head" => HEAD, "pot" => POT,
+                "flower" => FLOWER, "tall" => TALL, "plant" => PLANT, "coralfan" => CORALFAN, "candle" => CANDLE,
+                "cake" => CAKE, "lantern" => LANTERN, "barrel" => BARREL, "furnace" => FURNACE,
+                "campfire" => CAMPFIRE, "spin" => SPIN, "rod" => ROD, "chain" => CHAIN, "layer" => LAYER,
+                "block" => BLOCK, "shape" => SHAPE, "crop" => CROP, "hang" => HANG, "waterplant" => WATERPLANT,
+                _ => CUBE,
+            };
+            let link = word(14);
+            let drop = {
+                let mut p = word(10).split(':').map(|v| v.parse::<i32>().unwrap_or(0));
+                match (p.next(), p.next(), p.next(), p.next()) {
+                    (Some(a), Some(b), Some(c), Some(d)) => Some((a as i16, b as i16, c, d)),
+                    _ => None,
+                }
+            };
+            let states = word(12).split(',').filter_map(|s| {
+                let mut p = s.split('=');
+                Some((p.next()?.parse::<u8>().ok()?, p.next()?.parse::<u32>().ok()?))
+            }).collect();
+            all.push(Block {
+                name: word(1), kind,
+                hardness: word(3).parse::<f32>().unwrap_or(1.5),
+                resistance: word(4).parse::<f32>().unwrap_or(6.0),
+                material: word(5).bytes().next().unwrap_or(b'r'),
+                level: word(6).parse::<i32>().unwrap_or(0),
+                sound: word(7),
+                light: word(8).parse::<u8>().unwrap_or(0),
+                old: word(9).parse::<u16>().unwrap_or(16),
+                drop,
+                modern_item: word(11).parse::<u32>().unwrap_or(0),
+                wall: if kind == POT { 0 } else { link.parse::<u16>().unwrap_or(0) },
+                plant: {
+                    let mut p = link.split(':').map(|v| v.parse::<i16>().unwrap_or(0));
+                    match (kind, p.next(), p.next()) { (POT, Some(a), Some(b)) => (a, b), _ => (0, 0) }
+                },
+                states,
+                joined: word(13).split(',').filter_map(|s| s.parse::<u32>().ok()).collect(),
+            });
+        }
+        all
+    })
+}
+
+// ------------------------------------------------- les objets qui ne sont pas des blocs
+#[derive(Drop)]
+pub struct Item {
+    pub id: i16,
+    pub name: &'static str,
+    pub stack: u8,
+    pub durability: i32,
+    pub modern: u32,
+    pub old: (i16, i16),        // ce qu'un client 1.8.9 tient a la place
+    pub like: i16,              // l'outil ou l'armure qui se comporte pareil, sinon lui-meme
+}
+
+pub const FIRST_ITEM: i16 = 1500;
+static ITEMS: OnceLock<Vec<Item>> = OnceLock::new();
+
+pub fn items() -> &'static Vec<Item> {
+    ITEMS.get_or_init(|| {
+        let mut all = Vec::new();
+        for line in include_str!("newer_items.txt").lines() {
+            let f: Vec<&'static str> = line.split(' ').collect();
+            let word = |i: usize| f.get(i).copied().unwrap_or("");
+            if f.len() < 6 { continue; }
+            let id = word(0).parse::<i16>().unwrap_or(0);
+            let mut old = word(5).split(':').map(|v| v.parse::<i16>().unwrap_or(0));
+            let like = match word(1) {
+                "netherite_sword" => 276, "netherite_shovel" => 277, "netherite_pickaxe" => 278,
+                "netherite_axe" => 279, "netherite_hoe" => 293, "netherite_helmet" => 310,
+                "netherite_chestplate" => 311, "netherite_leggings" => 312, "netherite_boots" => 313,
+                _ => id,
+            };
+            all.push(Item {
+                id, name: word(1),
+                stack: word(2).parse::<u8>().unwrap_or(64),
+                durability: word(3).parse::<i32>().unwrap_or(0),
+                modern: word(4).parse::<u32>().unwrap_or(1),
+                old: (old.next().unwrap_or(339), old.next().unwrap_or(0)),
+                like,
+            });
+        }
+        all
+    })
+}
+
+pub fn item(id: i16) -> Option<&'static Item> {
+    if id < FIRST_ITEM { return None; }
+    items().get((id - FIRST_ITEM) as usize)
+}
+pub fn like_item(id: i16) -> i16 { item(id).map(|i| i.like).unwrap_or(id) }
+pub fn is_netherite(id: i16) -> bool { like_item(id) != id }
+/// Un bloc ou un objet que cette table ajoute.
+pub fn is_item(id: i16) -> bool { item_block(id).is_some() || item(id).is_some() }
+/// "netherite_ingot" devient "Netherite Ingot".
+pub fn title(id: i16) -> Option<String> {
+    let name = match (item(id), item_block(id).and_then(get)) {
+        (Some(i), _) => i.name,
+        (None, Some(b)) => b.name,
+        _ => return None,
+    };
+    Some(name.split('_').map(|w| {
+        let mut c = w.chars();
+        match c.next() { Some(first) => first.to_uppercase().collect::<String>() + c.as_str(), None => String::new() }
+    }).collect::<Vec<String>>().join(" "))
+}
+fn named(name: &str) -> i16 { item_id(name).unwrap_or(-1) }
+/// Le numero d'un de ces blocs.
+pub fn block_id(name: &str) -> u16 { item_id(name).and_then(item_block).unwrap_or(0) }
+
+/// La table de forge : gabarit, equipement en diamant, lingot de netherite.
+pub fn smithing(template: i16, base: i16, addition: i16) -> Option<i16> {
+    if template != named("netherite_upgrade_smithing_template") || addition != named("netherite_ingot") { return None; }
+    items().iter().find(|i| i.like != i.id && i.like == base).map(|i| i.id)
+}
+
+/// Faim et saturation des nouveaux aliments.
+pub fn food(id: i16) -> Option<(i32, f32)> {
+    Some(match item(id)?.name {
+        "sweet_berries" | "glow_berries" => (2, 0.1),
+        "dried_kelp" => (1, 0.3),
+        "honey_bottle" => (6, 0.1),
+        "suspicious_stew" => (6, 0.6),
+        _ => return None,
+    })
+}
+
+/// Ce que le four tire d'un nouvel objet : (objet, meta, experience).
+pub fn smelt(id: i16) -> Option<(i16, i16, f32)> {
+    let name = match (item(id), item_block(id).and_then(get)) {
+        (Some(i), _) => i.name,
+        (None, Some(b)) => b.name,
+        _ => return None,
+    };
+    let ingot = named("copper_ingot");
+    Some(match name {
+        "raw_iron" | "deepslate_iron_ore" => (265, 0, 0.7),
+        "raw_gold" | "deepslate_gold_ore" | "nether_gold_ore" => (266, 0, 1.0),
+        "raw_copper" | "copper_ore" | "deepslate_copper_ore" => (ingot, 0, 0.7),
+        "ancient_debris" => (named("netherite_scrap"), 0, 2.0),
+        "deepslate_coal_ore" => (263, 0, 0.1),
+        "deepslate_diamond_ore" => (264, 0, 1.0),
+        "deepslate_emerald_ore" => (388, 0, 1.0),
+        "deepslate_lapis_ore" => (351, 4, 0.2),
+        "deepslate_redstone_ore" => (331, 0, 0.7),
+        "cobbled_deepslate" => (named("deepslate"), 0, 0.1),
+        "deepslate_bricks" => (named("cracked_deepslate_bricks"), 0, 0.1),
+        "deepslate_tiles" => (named("cracked_deepslate_tiles"), 0, 0.1),
+        "polished_blackstone_bricks" => (named("cracked_polished_blackstone_bricks"), 0, 0.1),
+        // Les troncs qui brulent donnent du charbon de bois.
+        n if (n.starts_with("cherry_") || n.starts_with("mangrove_") || n.starts_with("stripped_cherry_")
+              || n.starts_with("stripped_mangrove_")) && (n.ends_with("_log") || n.ends_with("_wood")) => (263, 1, 0.15),
+        _ => return None,
+    })
+}
+
+pub fn get(id: u16) -> Option<&'static Block> {
+    if id < FIRST { return None; }
+    table().get((id - FIRST) as usize)
+}
+
+/// Le bloc pose par cet objet, s'il est de ceux-ci.
+pub fn item_block(item: i16) -> Option<u16> {
+    let id = match item { 1000..=1499 => item - 744, 2000..=2239 => item - 1244, _ => return None } as u16;
+    get(id).filter(|b| b.modern_item != 0).map(|_| id)
+}
+
+pub fn item_id(name: &str) -> Option<i16> {
+    table().iter().position(|b| b.name == name && b.modern_item != 0).map(|i| item_of(FIRST + i as u16))
+        .or_else(|| items().iter().find(|i| i.name == name).map(|i| i.id))
+}
+
+pub fn kind(id: u16) -> Option<u8> { get(id).map(|b| b.kind) }
+pub fn is_stairs(id: u16) -> bool { kind(id) == Some(STAIRS) }
+pub fn is_slab(id: u16) -> bool { kind(id) == Some(SLAB) }
+pub fn is_barrel(id: u16) -> bool { kind(id) == Some(BARREL) }
+/// Le bloc en pot qui porte cet objet.
+pub fn potted(item: i16, meta: i16) -> Option<u16> {
+    table().iter().position(|b| b.kind == POT && b.plant == (item, meta)).map(|i| FIRST + i as u16)
+}
+
+/// Le bloc d'origine qui se comporte comme celui-ci (porte, trappe,
+/// barriere, portillon, muret, escalier, dalle), sinon lui-meme.
+pub fn like(id: u16) -> u16 {
+    match get(id) {
+        Some(b) => match b.kind {
+            STAIRS => if b.material == b'w' { 53 } else { 67 },
+            SLAB => if b.material == b'w' { 126 } else { 44 },
+            FENCE => 188, GATE => 183, WALL => 139, DOOR => 193, TRAPDOOR => 96,
+            SIGN => 63, WALLSIGN => 68, BED => 26, BANNER => 176, WALLBANNER => 177, TORCH => 50, HEAD => 144,
+            BUTTON => if b.material == b'r' { 77 } else { 143 },
+            PLATE => if b.material == b'r' { 70 } else { 72 },
+            POT | CANDLE => 140, FLOWER => 37, TALL => 175, CAKE => 92, FURNACE => 61, CHAIN => 101, LAYER => 171,
+            // Sans collision : comme de l'herbe haute.
+            PLANT | CORALFAN | WATERPLANT => 31, CROP => 59, HANG => 106,
+            _ => id,
+        },
+        None => id,
+    }
+}
+pub fn is_gate(id: u16) -> bool { id == 107 || matches!(like(id), 183..=187) }
+/// Un cube entier : on s'y accroche, les barrieres s'y relient.
+pub fn is_full(id: u16) -> bool { matches!(kind(id), Some(CUBE | PILLAR | GLASS | BARREL | FURNACE | SPIN | BLOCK)) }
+
+/// Lumiere arretee par le bloc.
+pub fn opacity(id: u16) -> u8 {
+    match get(id) {
+        Some(b) if b.name == "tinted_glass" => 15,
+        Some(b) if !matches!(b.kind, CUBE | PILLAR | BARREL | FURNACE | SPIN | BLOCK) => 0,
+        _ => 15,
+    }
+}
+pub fn light(id: u16) -> u8 { get(id).map(|b| b.light).unwrap_or(0) }
+
+/// L'etat montre a un client 1.8.9.
+pub fn old_state(state: u16) -> u16 {
+    let (id, meta) = (state >> 4, state & 15);
+    let b = match get(id) { Some(b) => b, None => return 16 };
+    match b.kind {
+        STAIRS => b.old | (meta & 7),
+        GATE | DOOR | TRAPDOOR | SIGN | WALLSIGN | BUTTON | PLATE | BED | BANNER | WALLBANNER | HEAD => b.old | meta,
+        TORCH => b.old | if meta == 0 { 5 } else { meta },
+        TALL => b.old | (meta & 8),
+        // Un four allume est un autre bloc.
+        FURNACE => ((if meta & 8 != 0 { 62u16 } else { 61 }) << 4) | (meta & 7),
+        SLAB => {
+            // Une dalle double 1.8 est un autre bloc.
+            if meta == 1 {
+                let full = match b.old >> 4 { 126 => 125u16, 182 => 181, _ => 43 };
+                (full << 4) | (b.old & 7)
+            } else { b.old | (meta & 8) }
+        }
+        // Un tronc garde son axe.
+        PILLAR if matches!(b.old >> 4, 17 | 162 | 170) && b.old & 12 == 0 => b.old | (meta & 12),
+        _ => b.old,
+    }
+}

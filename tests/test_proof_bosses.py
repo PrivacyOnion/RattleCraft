@@ -152,6 +152,7 @@ def wither():
             skulls = [o for o in a.ents.values() if o.get("type") == "object" and o.get("kind") == 66 and o.get("t", 0) >= since]
         a.cmd("/gamemode 1", 0.3)
         check(skulls, "no skull is fired"); check(struck < 20, "the skulls never hurt")
+        if a.dead: a.respawn()                       # a dead player cannot strike
         check(kill(a, eid, 20), f"the wither survives: {health_of(a, eid)}")
         a.wait_until(lambda c: c.items(399) or any(s and s[0] == 399 for s in c.inv), 5)
         check(a.items(399) or any(s and s[0] == 399 for s in a.inv), "no nether star")
@@ -195,6 +196,8 @@ def elder():
         a.give(36, 276, 1, 0, [(16, 20)]); a.hold(0)
         c = a.ents[eid]; a.tp(round(c["x"] + 1.5, 2), round(c["y"], 2), round(c["z"], 2), 0.2)
         for hits in range(1, 12):
+            c = a.ents[eid]                # it swims away: follow it, within reach
+            a.tp(round(c["x"] + 1.5, 2), round(c["y"], 2), round(c["z"], 2), 0.1)
             a.attack(eid); time.sleep(0.6)
             if "gone" in a.ents[eid]: break
         check("gone" in a.ents[eid] and hits >= 3, f"an elder guardian takes {hits} strong hits")

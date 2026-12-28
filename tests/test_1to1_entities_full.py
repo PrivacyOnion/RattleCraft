@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-RattleCraft v25 Track C — Comprehensive Protocol 47 (Minecraft 1.8.9) Test Suite
+Rattlestone v25 Track C — Comprehensive Protocol 47 (Minecraft 1.8.9) Test Suite
 Covers Categories 13-17, 20, 22-27 + local mock TLS sidecar (`auth-proxy=`) test.
 
 Categories tested:

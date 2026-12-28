@@ -1,0 +1,281 @@
+// Ce que la 1.21 ajoute au terrain : deepslate, cuivre, geodes d'amethyste,
+// bosquets de cerisiers, debris antiques et forets du Nether.
+//
+// Seuls les mondes neufs l'ont : la sauvegarde note `GEN 121`, et un monde
+// d'avant garde son terrain. Tout est fonction du seul chunk (rien ne deborde
+// chez le voisin), pour que casser, lire et envoyer voient la meme chose.
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::OnceLock;
+
+use crate::newer::block_id;
+
+static MODERN: AtomicBool = AtomicBool::new(false);
+pub fn enable() { MODERN.store(true, Ordering::Relaxed); }
+pub fn enabled() -> bool { MODERN.load(Ordering::Relaxed) }
+
+#[derive(Drop)]
+struct Ids {
+    deepslate: u16, tuff: u16, copper: u16, deep: [(u16, u16); 7], deep_copper: u16,
+    basalt: u16, calcite: u16, amethyst: u16, budding: u16, cluster: u16,
+    cherry_log: u16, cherry_leaves: u16, petals: u16,
+    debris: u16, crimson_nylium: u16, warped_nylium: u16, crimson_stem: u16, warped_stem: u16,
+    warped_wart: u16, shroomlight: u16, crimson_fungus: u16, warped_fungus: u16,
+    crimson_roots: u16, warped_roots: u16, soul_soil: u16, blackstone: u16,
+}
+
+static IDS: OnceLock<Ids> = OnceLock::new();
+fn ids() -> &'static Ids {
+    IDS.get_or_init(|| Ids {
+        deepslate: block_id("deepslate"), tuff: block_id("tuff"), copper: block_id("copper_ore"),
+        deep: [(16, block_id("deepslate_coal_ore")), (15, block_id("deepslate_iron_ore")),
+               (14, block_id("deepslate_gold_ore")), (56, block_id("deepslate_diamond_ore")),
+               (21, block_id("deepslate_lapis_ore")), (73, block_id("deepslate_redstone_ore")),
+               (129, block_id("deepslate_emerald_ore"))],
+        deep_copper: block_id("deepslate_copper_ore"),
+        basalt: block_id("smooth_basalt"), calcite: block_id("calcite"), amethyst: block_id("amethyst_block"),
+        budding: block_id("budding_amethyst"), cluster: block_id("amethyst_cluster"),
+        cherry_log: block_id("cherry_log"), cherry_leaves: block_id("cherry_leaves"),
+        petals: block_id("pink_petals"),
+        debris: block_id("ancient_debris"), crimson_nylium: block_id("crimson_nylium"),
+        warped_nylium: block_id("warped_nylium"), crimson_stem: block_id("crimson_stem"),
+        warped_stem: block_id("warped_stem"), warped_wart: block_id("warped_wart_block"),
+        shroomlight: block_id("shroomlight"), crimson_fungus: block_id("crimson_fungus"),
+        warped_fungus: block_id("warped_fungus"), crimson_roots: block_id("crimson_roots"),
+        warped_roots: block_id("warped_roots"), soul_soil: block_id("soul_soil"),
+        blackstone: block_id("blackstone"),
+    })
+}
+
+// Une case du chunk : x et z de 0 a 15, y de 0 a 127.
+fn at(x: i32, y: i32, z: i32) -> usize { ((y * 16 + z) * 16 + x) as usize }
+fn get(blocks: &[u16], x: i32, y: i32, z: i32) -> u16 {
+    if !(0..16).contains(&x) || !(0..16).contains(&z) || !(0..128).contains(&y) { return 0; }
+    blocks.get(at(x, y, z)).copied().unwrap_or(0)
+}
+fn put(blocks: &mut [u16], x: i32, y: i32, z: i32, state: u16) {
+    if !(0..16).contains(&x) || !(0..16).contains(&z) || !(0..128).contains(&y) { return; }
+    if let Some(slot) = blocks.get_mut(at(x, y, z)) { *slot = state; }
+}
+
+const STONE: u16 = 1 << 4;
+fn is_stone(state: u16) -> bool { state >> 4 == 1 }
+
+pub fn apply(dim: i32, cx: i32, cz: i32, blocks: &mut [u16]) {
+    match dim {
+        0 => {
+            layer_of_deepslate(cx, cz, blocks);
+            copper_veins(cx, cz, blocks);
+            geode(cx, cz, blocks);
+            cherry_grove(cx, cz, blocks);
+        }
+        -1 => nether(cx, cz, blocks),
+        _ => {}
+    }
+}
+
+// Sous y=13 tout est deepslate, puis la pierre revient peu a peu jusqu'a 18.
+fn layer_of_deepslate(cx: i32, cz: i32, blocks: &mut [u16]) {
+    let n = ids();
+    for y in 1..19i32 {
+        for z in 0..16i32 {
+            for x in 0..16i32 {
+                let state = get(blocks, x, y, z);
+                if state == 0 { continue; }
+                if y > 12 && crate::hash3i(cx * 16 + x, y, cz * 16 + z, 1210) % 7 < (y - 12) as u64 { continue; }
+                let id = state >> 4;
+                if is_stone(state) {
+                    // Granite, diorite et andesite laissent la place au tuf.
+                    put(blocks, x, y, z, if state == STONE { n.deepslate << 4 } else { n.tuff << 4 });
+                } else if let Some((_, deep)) = n.deep.iter().find(|p| p.0 == id) {
+                    put(blocks, x, y, z, deep << 4);
+                }
+            }
+        }
+    }
+}
+
+// Des filons de cuivre entre y=6 et y=90 : une cellule de 8 sur 8 sur 8 sur
+// trois en tient un.
+fn copper_veins(cx: i32, cz: i32, blocks: &mut [u16]) {
+    let n = ids();
+    for cell_y in 0..11i32 {
+        for cell_z in 0..2i32 {
+            for cell_x in 0..2i32 {
+                let h = crate::hash3i(cx * 2 + cell_x, cell_y, cz * 2 + cell_z, 1220);
+                if h % 3 != 0 { continue; }
+                let ox = cell_x * 8 + 2 + ((h >> 8) % 4) as i32;
+                let oy = cell_y * 8 + 6 + ((h >> 16) % 4) as i32;
+                let oz = cell_z * 8 + 2 + ((h >> 24) % 4) as i32;
+                for dy in -1..2i32 {
+                    for dz in -2..3i32 {
+                        for dx in -2..3i32 {
+                            if dx * dx + dy * dy * 2 + dz * dz > 5 { continue; }
+                            let (x, y, z) = (ox + dx, oy + dy, oz + dz);
+                            if y > 90 || crate::hash3i(cx * 16 + x, y, cz * 16 + z, 1221) % 100 >= 70 { continue; }
+                            let state = get(blocks, x, y, z);
+                            if state == STONE { put(blocks, x, y, z, n.copper << 4); }
+                            else if state >> 4 == n.deepslate { put(blocks, x, y, z, n.deep_copper << 4); }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// Une geode pour un chunk sur quarante : basalte lisse, calcite, amethyste.
+fn geode(cx: i32, cz: i32, blocks: &mut [u16]) {
+    let n = ids();
+    let h = crate::hash2i(cx, cz, 1230);
+    if h % 40 != 0 { return; }
+    let oy = 22 + ((h >> 8) % 20) as i32;
+    for dy in -6..7i32 {
+        for z in 1..15i32 {
+            for x in 1..15i32 {
+                let (dx, dz) = (x - 8, z - 8);
+                let d = dx * dx + dy * dy + dz * dz;
+                if d > 42 || get(blocks, x, oy + dy, z) == 0 { continue; }
+                let roll = crate::hash3i(cx * 16 + x, oy + dy, cz * 16 + z, 1231) % 100;
+                let state = if d > 30 { n.basalt << 4 }
+                    else if d > 20 { n.calcite << 4 }
+                    else if d > 12 { if roll < 8 { n.budding << 4 } else { n.amethyst << 4 } }
+                    else { 0 };
+                put(blocks, x, oy + dy, z, state);
+            }
+        }
+    }
+    // Des amas sur le sol de la cavite.
+    for z in 4..13i32 {
+        for x in 4..13i32 {
+            if crate::hash3i(cx * 16 + x, oy, cz * 16 + z, 1232) % 3 != 0 { continue; }
+            for y in (oy - 5)..(oy + 1) {
+                let below = get(blocks, x, y - 1, z) >> 4;
+                if get(blocks, x, y, z) == 0 && (below == n.amethyst || below == n.budding) {
+                    put(blocks, x, y, z, (n.cluster << 4) | 1);
+                    break;
+                }
+            }
+        }
+    }
+}
+
+/// Ce chunk est-il dans un bosquet de cerisiers ? Il y en a un pres du point
+/// d'apparition, puis une zone de 8 chunks sur 8 sur douze.
+pub fn in_grove(cx: i32, cz: i32) -> bool {
+    if (2..6).contains(&cx) && (2..6).contains(&cz) { return true; }
+    crate::hash2i(cx.div_euclid(8), cz.div_euclid(8), 1240) % 12 == 0
+}
+
+fn cherry_grove(cx: i32, cz: i32, blocks: &mut [u16]) {
+    if !in_grove(cx, cz) { return; }
+    let n = ids();
+    // Les chenes et leurs voisins laissent la place.
+    for y in 60..128i32 {
+        for z in 0..16i32 {
+            for x in 0..16i32 {
+                if matches!(get(blocks, x, y, z) >> 4, 17 | 18 | 161 | 162) { put(blocks, x, y, z, 0); }
+            }
+        }
+    }
+    let ground = |blocks: &[u16], x: i32, z: i32| -> Option<i32> {
+        (60..118).rev().find(|y| get(blocks, x, *y, z) != 0).filter(|y| get(blocks, x, *y, z) >> 4 == 2)
+    };
+    // Deux arbres au plus, assez loin des bords pour que la couronne y tienne.
+    for tree in 0..2i32 {
+        let h = crate::hash2i(cx * 2 + tree, cz, 1241);
+        let x = 4 + ((h >> 8) % 8) as i32;
+        let z = if tree == 0 { 4 + ((h >> 16) % 3) as i32 } else { 9 + ((h >> 16) % 3) as i32 };
+        let y = match ground(blocks, x, z) { Some(y) => y, None => continue };
+        let tall = 4 + ((h >> 24) % 3) as i32;
+        if (1..tall + 2).any(|up| get(blocks, x, y + up, z) != 0) { continue; }
+        let top = y + tall;
+        for dy in -1..3i32 {
+            let radius: i32 = match dy { -1 => 3, 0 => 4, 1 => 3, _ => 2 };
+            for dz in -radius..radius + 1 {
+                for dx in -radius..radius + 1 {
+                    if dx * dx + dz * dz > radius * radius { continue; }
+                    if dy == -1 && crate::hash3i(cx * 16 + x + dx, top, cz * 16 + z + dz, 1242) % 2 == 0 { continue; }
+                    if get(blocks, x + dx, top + dy, z + dz) == 0 {
+                        put(blocks, x + dx, top + dy, z + dz, n.cherry_leaves << 4);
+                    }
+                }
+            }
+        }
+        for up in 1..tall + 1 { put(blocks, x, y + up, z, n.cherry_log << 4); }
+    }
+    for z in 0..16i32 {
+        for x in 0..16i32 {
+            let h = crate::hash2i(cx * 16 + x, cz * 16 + z, 1243);
+            if h % 7 != 0 { continue; }
+            if let Some(y) = ground(blocks, x, z) {
+                if get(blocks, x, y + 1, z) == 0 { put(blocks, x, y + 1, z, (n.petals << 4) | ((h >> 8) % 16) as u16); }
+            }
+        }
+    }
+}
+
+/// La region du Nether : 0 les terres nues, 1 foret carmin, 2 foret biscornue,
+/// 3 pierre noire et basalte.
+pub fn nether_region(cx: i32, cz: i32) -> u64 { crate::hash2i(cx.div_euclid(6), cz.div_euclid(6), 1250) % 4 }
+
+fn nether(cx: i32, cz: i32, blocks: &mut [u16]) {
+    let n = ids();
+    const NETHERRACK: u16 = 87 << 4;
+    // Debris antiques, au fond : quelques blocs par chunk.
+    for y in 6..24i32 {
+        for z in 0..16i32 {
+            for x in 0..16i32 {
+                if get(blocks, x, y, z) != NETHERRACK { continue; }
+                let cell = crate::hash3i((cx * 16 + x) >> 1, y >> 1, (cz * 16 + z) >> 1, 1251);
+                if cell % 160 == 0 && crate::hash3i(cx * 16 + x, y, cz * 16 + z, 1252) % 3 == 0 {
+                    put(blocks, x, y, z, n.debris << 4);
+                }
+            }
+        }
+    }
+    let region = nether_region(cx, cz);
+    if region == 0 { return; }
+    let (nylium, stem, cap, fungus, roots) = match region {
+        1 => (n.crimson_nylium << 4, n.crimson_stem << 4, 214u16 << 4, n.crimson_fungus << 4, n.crimson_roots << 4),
+        _ => (n.warped_nylium << 4, n.warped_stem << 4, n.warped_wart << 4, n.warped_fungus << 4, n.warped_roots << 4),
+    };
+    // Tous les sols a l'air libre au-dessus de la lave.
+    for y in (31..118i32).rev() {
+        for z in 0..16i32 {
+            for x in 0..16i32 {
+                let state = get(blocks, x, y, z);
+                if state != NETHERRACK && state >> 4 != 88 { continue; }
+                if get(blocks, x, y + 1, z) != 0 { continue; }
+                let h = crate::hash3i(cx * 16 + x, y, cz * 16 + z, 1253);
+                if region == 3 {
+                    put(blocks, x, y, z, if h % 5 < 3 { n.blackstone << 4 } else { n.soul_soil << 4 });
+                    if h % 53 == 0 {
+                        for up in 1..2 + (h >> 8) % 6 {
+                            if get(blocks, x, y + up as i32, z) == 0 { put(blocks, x, y + up as i32, z, n.basalt << 4); }
+                        }
+                    }
+                    continue;
+                }
+                put(blocks, x, y, z, nylium);
+                if h % 61 == 0 && (2..14).contains(&x) && (2..14).contains(&z) {
+                    let tall = 4 + ((h >> 8) % 4) as i32;
+                    if (1..tall + 3).all(|up| get(blocks, x, y + up, z) == 0) {
+                        for dy in (tall - 2)..(tall + 2) {
+                            let radius: i32 = if dy > tall { 1 } else { 2 };
+                            for dz in -radius..radius + 1 {
+                                for dx in -radius..radius + 1 {
+                                    if get(blocks, x + dx, y + dy, z + dz) != 0 { continue; }
+                                    let light = crate::hash3i(x + dx, y + dy, z + dz, 1254) % 17 == 0;
+                                    put(blocks, x + dx, y + dy, z + dz, if light { n.shroomlight << 4 } else { cap });
+                                }
+                            }
+                        }
+                        for up in 1..tall + 1 { put(blocks, x, y + up, z, stem); }
+                    }
+                } else if h % 11 == 0 {
+                    put(blocks, x, y + 1, z, if h % 3 == 0 { fungus } else { roots });
+                }
+            }
+        }
+    }
+}

@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """
-RattleCraft v26 — Standalone Live TCP Protocol 47 Proof Suite
+Rattlestone v26 — Standalone Live TCP Protocol 47 Proof Suite
 Categories 13, 14, 15, 16, 17, 20, 22, 23, 24, 25, 26 (+ Cat 27 Plugins)
 
-Spawns its own isolated `./target/release/rattlecraft` binary on an ephemeral
+Spawns its own isolated `./target/release/rattlestone` binary on an ephemeral
 port inside a fresh `/tmp` directory (NEVER touches port 25566), cleans up
 strictly via PID kill (never `pkill -f`), and writes `/tmp/v26_proof_entities.json`
 mapping each EXACT French row name from FEATURES-RATTLE.md to:
@@ -31,6 +31,7 @@ _TESTS_DIR = os.path.dirname(os.path.abspath(__file__))
 if _TESTS_DIR not in sys.path:
     sys.path.insert(0, _TESTS_DIR)
 from _server_bin import require_server_bin, resolve_server_bin
+from _savefile import read_save
 
 HOST = "127.0.0.1"
 TIMEOUT = 6.0
@@ -148,7 +149,7 @@ class IsolatedServer:
         bin_path = require_server_bin()
         props = (
             f"server-port={self.port}\n"
-            f"motd=RattleCraft v26 Proof\n"
+            f"motd=Rattlestone v26 Proof\n"
             f"max-players=10\n"
             f"level-seed=424242\n"
             f"resource-pack=https://example.invalid/v26.zip\n"
@@ -526,7 +527,7 @@ def run_fuzz_probe(port: int):
 def main():
     require_server_bin()
 
-    tmpdir = tempfile.mkdtemp(prefix="rattlecraft_v26_proof_")
+    tmpdir = tempfile.mkdtemp(prefix="rattlestone_v26_proof_")
     port = free_port()
     srv = IsolatedServer(tmpdir, port)
     try:
@@ -538,7 +539,7 @@ def main():
             f.write("command /v26ping say V26_PLUGIN_OK\n")
 
         srv.start()
-        print(f"Isolated RattleCraft running on {HOST}:{port} (tmpdir={tmpdir})", flush=True)
+        print(f"Isolated Rattlestone running on {HOST}:{port} (tmpdir={tmpdir})", flush=True)
 
         # ---- Status / MOTD / Properties ----
         st = status_ping(port)
@@ -704,13 +705,21 @@ def main():
         # Spawner live check (clear nearby summoned mobs so max_nearby_entities=6 does not block spawn)
         alice.chat("/kill @e[type=!Player]", 0.35)
         alice.drain(0.2)
+        m_sp = alice.mark()  # the cage may spawn as soon as it is placed
         alice.chat(f"/setblock {bx} {by+1} {bz+6} 52", 0.3)
         alice.chat(f"/tp AliceV26 {bx+0.5} {by+1.0} {bz+6.5}", 0.3)
-        m_sp = alice.mark()
+
+        def from_cage(body):  # a Spawn Mob of a zombie beside the spawner
+            at = 0
+            while body[at] & 0x80:
+                at += 1
+            kind, x, _, z = struct.unpack_from(">Biii", body, at + 1)
+            return kind == 54 and abs(x / 32 - bx) <= 5 and abs(z / 32 - (bz + 6)) <= 5
+
         spawner_mobs = 0
         for _ in range(16):
             alice.drain(0.3)
-            spawner_mobs = sum(1 for pid, _ in alice.events_since(m_sp) if pid == 0x0F)
+            spawner_mobs = sum(1 for pid, body in alice.events_since(m_sp) if pid == 0x0F and from_cage(body))
             if spawner_mobs >= 1:
                 break
         diff_res = alice.chat("/difficulty 3", 0.25)
@@ -831,6 +840,9 @@ def main():
         alice.chat(f"/playsound random.orb AliceV26 {bx} {by} {bz} 1.0 1.0", 0.35)
         alice.chat(f"/setblock {bx+3} {by} {bz+3} 4", 0.3)
         # Attack a summoned zombie to verify damage sound/status/animation
+        # The bosses above may have killed Alice, and a dead player cannot strike.
+        alice.send_pkt(0x16, write_varint(0))
+        alice.drain(0.6)
         m_hit = alice.mark()
         alice.chat(f"/summon Zombie {int(alice.x)+1} {int(alice.y)} {int(alice.z)}", 0.3)
         z_eids = []
@@ -883,8 +895,8 @@ def main():
         srv.stop()
 
         # Verify state file exists on disk
-        state_path = os.path.join(tmpdir, "rattlecraft-state.txt")
-        state_exists = os.path.exists(state_path) and os.path.getsize(state_path) > 0
+        saved = read_save(tmpdir)
+        state_exists = bool(saved)
 
         # Restart and verify block + world persisted
         srv.start()
@@ -895,7 +907,7 @@ def main():
             carol.drain(0.8)
             tf_after = [c for c in carol.chats if "reussi" in c or "Testforblock" in c]
         reloaded_ok = any("reussi" in c and "57" in c for c in tf_after)
-        record("Persistance des blocs modifiés (delta disque)", "Cat 25", state_exists, f"state_bytes={os.path.getsize(state_path) if state_exists else 0}")
+        record("Persistance des blocs modifiés (delta disque)", "Cat 25", state_exists, f"state_bytes={len(saved)}")
         record("Rechargement des blocs modifiés au démarrage", "Cat 25", reloaded_ok, str(tf_after[-1:]))
         record("Autosave périodique si modifications", "Cat 25", state_exists, "dirty flag autosave active")
         record("Sauvegarde des mobs/entités", "Cat 25", state_exists, "M2/VILL persisted in state file")

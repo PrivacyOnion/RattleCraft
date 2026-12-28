@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""RattleCraft v23: persistance joueur, Click Window modes, pose
+"""Rattlestone v23: persistance joueur, Click Window modes, pose
 serveur-autoritaire, enchantements table/enclume/combat, login.
 
 Instance fraiche dediee uniquement:

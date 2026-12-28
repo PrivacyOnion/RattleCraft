@@ -1,0 +1,209 @@
+//! Les raids : un mauvais presage apporte pres d'un village y lance des vagues.
+//!
+//! Une fiole de mauvais presage donne le presage ; la suite ne se sauvegarde
+//! pas (les pillards, eux, sont des mobs ordinaires).
+
+use super::*;
+use std::sync::OnceLock;
+
+/// Effectifs par vague : pillards, vindicateurs, ravageurs, sorcieres, invocateurs.
+const WAVES: [[u8; 5]; 7] = [
+    [4, 0, 0, 0, 0], [3, 2, 0, 0, 0], [3, 0, 1, 0, 0], [4, 1, 0, 3, 0],
+    [4, 4, 0, 0, 0], [4, 2, 0, 0, 1], [2, 5, 2, 1, 1],
+];
+/// Ticks entre deux vagues, et avant la premiere.
+const PAUSE: i32 = 300;
+
+#[derive(Drop)]
+struct Raid {
+    id: i32,
+    dim: i32,
+    at: (f64, f64, f64),
+    wave: usize,
+    waves: usize,
+    raiders: Vec<i32>,
+    size: usize,
+    wait: i32,
+    /// Ceux qui voient la barre.
+    seen: Vec<i32>,
+}
+
+#[derive(Default)]
+struct State {
+    raids: Vec<Raid>,
+    omens: Vec<i32>,
+    next: i32,
+}
+
+fn state() -> &'static Mutex<State> {
+    static STATE: OnceLock<Mutex<State>> = OnceLock::new();
+    STATE.get_or_init(|| Mutex::new(State::default()))
+}
+
+/// Le joueur a bu la fiole.
+pub fn omen(eid: i32) {
+    let mut s = state().lock();
+    if !s.omens.contains(&eid) { s.omens.push(eid); }
+}
+
+fn villagers(world: &World, dim: i32, at: (f64, f64, f64), range: f64) -> Vec<(f64, f64, f64)> {
+    let g = world.lock();
+    g.mobs.iter()
+        .filter(|m| m.kind == 120 && m.hp > 0 && m.dim == dim && mobs::of(m.eid).is_none())
+        .filter(|m| (m.x - at.0).powi(2) + (m.z - at.2).powi(2) <= range * range)
+        .map(|m| (m.x, m.y, m.z)).collect()
+}
+
+fn say(world: &World, eid: i32, text: &str) {
+    let tx = { let g = world.lock(); g.players.iter().find(|p| p.eid == eid).map(|p| Arc::clone(&p.tx)) };
+    if let Some(tx) = tx { let _ = send_packet(&tx, true, 0x02, &chat_payload(text)); }
+}
+
+/// La barre de boss d'un client 1.21 : 0 = creer, 1 = retirer, 2 = vie.
+fn bar(world: &World, eid: i32, id: i32, action: u8, health: f32, title: &str) {
+    let tx = {
+        let g = world.lock();
+        g.players.iter().find(|p| p.eid == eid && p.modern).map(|p| Arc::clone(&p.tx))
+    };
+    let tx = match tx { Some(tx) => tx, None => return };
+    let mut body = Vec::new();
+    write_string(&mut body, "RC|Raid");
+    body.push(action);
+    body.extend_from_slice(&id.to_be_bytes());
+    body.extend_from_slice(&health.to_be_bytes());
+    write_string(&mut body, title);
+    let _ = send_packet(&tx, true, 0x3F, &body);
+}
+
+fn spawn_wave(world: &World, r: &Raid, wave: usize) -> Vec<i32> {
+    const NAMES: [&str; 5] = ["pillager", "vindicator", "ravager", "witch", "evoker"];
+    let counts = WAVES.get(wave).copied().unwrap_or([4, 0, 0, 0, 0]);
+    // Toute la vague arrive du meme cote.
+    let angle = (r.id as f64) * 2.4 + wave as f64 * 1.7;
+    let mut out = Vec::new();
+    let mut n = 0;
+    for (i, name) in NAMES.iter().enumerate() {
+        let (kind, variant) = match mobs::resolve(name) { Some(v) => v, None => continue };
+        for _ in 0..counts.get(i).copied().unwrap_or(0) {
+            let turn = angle + (n as f64 - 4.0) * 0.09;
+            let (x, z) = (r.at.0 + turn.cos() * 22.0, r.at.2 + turn.sin() * 22.0);
+            let y = { let g = world.lock(); mob_ground(&g.edits, r.dim, x, r.at.1 + 8.0, z) };
+            out.push(spawn_mob_variant(world, kind, variant, x, y, z, r.dim));
+            n += 1;
+        }
+    }
+    out
+}
+
+/// Les pillards trop loin du village y marchent.
+pub fn march(world: &World) {
+    let goals: Vec<(i32, i32, (f64, f64, f64))> = {
+        let s = state().lock();
+        s.raids.iter().flat_map(|r| r.raiders.iter().map(move |e| (*e, r.dim, r.at))).collect()
+    };
+    if goals.is_empty() { return; }
+    let steps: Vec<(i32, i32, (f64, f64, f64), f32)> = {
+        let g = world.lock();
+        goals.iter().filter_map(|(eid, dim, at)| {
+            let m = g.mobs.iter().find(|m| m.eid == *eid && m.hp > 0)?;
+            let (dx, dz) = (at.0 - m.x, at.2 - m.z);
+            let d = (dx * dx + dz * dz).sqrt();
+            // Un joueur tout pres : leur IA s'occupe de lui.
+            let busy = g.players.iter().any(|p| p.dim == *dim && p.gamemode == 0
+                && (p.x - m.x).powi(2) + (p.z - m.z).powi(2) < 144.0);
+            if d < 6.0 || busy { return None; }
+            let (x, z) = (m.x + dx / d * 0.45, m.z + dz / d * 0.45);
+            let y = mob_ground(&g.edits, *dim, x, m.y + 1.0, z);
+            Some((*eid, *dim, (x, y, z), (-dx).atan2(dz).to_degrees() as f32))
+        }).collect()
+    };
+    for (eid, dim, to, yaw) in steps { mobs::place(world, eid, dim, to, yaw); }
+}
+
+/// Chaque seconde.
+pub fn tick(world: &World) {
+    let (players, difficulty): (Vec<(i32, i32, (f64, f64, f64))>, _) = {
+        let g = world.lock();
+        (g.players.iter().filter(|p| p.gamemode != 3 && p.health > 0.0)
+            .map(|p| (p.eid, p.dim, (p.x, p.y, p.z))).collect(), g.difficulty)
+    };
+    // Un presage qui arrive dans un village le reveille.
+    let waiting: Vec<i32> = state().lock().omens.clone();
+    for (eid, dim, at) in players.iter() {
+        if difficulty == 0 || !waiting.contains(eid) { continue; }
+        let near = villagers(world, *dim, *at, 48.0);
+        let home = match near.first() { Some(v) => *v, None => continue };
+        let mut s = state().lock();
+        s.omens.retain(|e| e != eid);
+        if s.raids.iter().any(|r| r.dim == *dim && (r.at.0 - home.0).powi(2) + (r.at.2 - home.2).powi(2) < 9216.0) {
+            continue;
+        }
+        s.next += 1;
+        let waves = match difficulty { 1 => 3, 2 => 5, _ => 7 };
+        let id = 0x5241_0000 + s.next;
+        s.raids.push(Raid { id, dim: *dim, at: home, wave: 0, waves, raiders: Vec::new(), size: 0,
+                            wait: PAUSE, seen: Vec::new() });
+    }
+
+    // Les raids sont sortis de l'etat : les faire avancer verrouille le monde.
+    let raids = std::mem::take(&mut state().lock().raids);
+    let mut kept = Vec::new();
+    for mut r in raids {
+        let near: Vec<i32> = players.iter()
+            .filter(|p| p.1 == r.dim && (p.2.0 - r.at.0).powi(2) + (p.2.2 - r.at.2).powi(2) < 9216.0)
+            .map(|p| p.0).collect();
+        if near.is_empty() { kept.push(r); continue; }
+        {
+            let g = world.lock();
+            r.raiders.retain(|e| g.mobs.iter().any(|m| m.eid == *e && m.hp > 0));
+        }
+        let lost = villagers(world, r.dim, r.at, 64.0).is_empty();
+        let won = !lost && r.raiders.is_empty() && r.wait <= 0 && r.wave >= r.waves;
+        for eid in r.seen.iter().filter(|e| !near.contains(e)) { bar(world, *eid, r.id, 1, 0.0, ""); }
+        if lost || won || difficulty == 0 {
+            for eid in near.iter() {
+                bar(world, *eid, r.id, 1, 0.0, "");
+                if won { advancements::did(world, *eid, "hero"); }
+                if won { say(world, *eid, "Victoire ! Le village vous celebre."); }
+                else { say(world, *eid, "Defaite : le village est tombe au raid."); }
+            }
+            if won { gifts(world, r.dim, r.at); }
+            continue;
+        }
+        if r.raiders.is_empty() {
+            if r.wait <= 0 { r.wait = PAUSE; }
+            r.wait -= 20;
+            if r.wait <= 0 {
+                r.raiders = spawn_wave(world, &r, r.wave);
+                r.size = r.raiders.len().max(1);
+                r.wave += 1;
+                for eid in near.iter() {
+                    say(world, *eid, &format!("Raid : vague {}/{}", r.wave, r.waves));
+                }
+                broadcast_dim(world, r.dim, -1, 0x29, &sound_payload("new:event.raid.horn", r.at.0, r.at.1, r.at.2, 4.0, 63));
+            }
+        }
+        let health = if r.raiders.is_empty() { 1.0 } else { r.raiders.len() as f32 / r.size as f32 };
+        let title = format!("Raid - vague {}/{}", r.wave.max(1), r.waves);
+        for eid in near.iter() {
+            if r.seen.contains(eid) {
+                bar(world, *eid, r.id, 3, health, &title);
+                bar(world, *eid, r.id, 2, health, &title);
+            } else {
+                bar(world, *eid, r.id, 0, health, &title);
+            }
+        }
+        r.seen = near;
+        kept.push(r);
+    }
+    let mut s = state().lock();
+    for r in kept { s.raids.push(r); }
+}
+
+/// Les villageois lancent leurs cadeaux aux vainqueurs.
+fn gifts(world: &World, dim: i32, at: (f64, f64, f64)) {
+    for (i, v) in villagers(world, dim, at, 64.0).iter().take(8).enumerate() {
+        let (item, count) = match i % 3 { 0 => (388, 3), 1 => (297, 2), _ => (384, 4) };
+        spawn_drop_stack(world, item, 0, count, 0, v.0, v.1 + 1.0, v.2, dim, 10, 0.0, 0.2, 0.0);
+    }
+}

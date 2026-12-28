@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="../assets/banner.svg" alt="RattleCraft" width="100%">
+<img src="../assets/banner.svg" alt="Rattlestone" width="100%">
 
 # Brand guide
 
@@ -10,7 +10,7 @@
 
 ## The idea
 
-The mark is a letter **R** that is also a rattlesnake. The stem is its body, the foot is its head, and the leg breaks into three loose blocks: the rattle. One shape says both halves of the name, *rattle* and *craft*.
+The mark is a letter **R** that is also a rattlesnake. The stem is its body, the foot is its head, and the leg breaks into three loose blocks: the rattle. One shape says both halves of the name: the *rattle*, and the blocks of *stone* it is made of.
 
 Everything sits on a square grid. There are no gradients, shadows or textures.
 

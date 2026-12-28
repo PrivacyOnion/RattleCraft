@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""A 1.21.1 client (protocol 767) plays next to a 1.8.9 one.
+"""A 1.21.1 client (protocol 767), or a 1.20.6 one (766), plays next to a 1.8.9 one.
 
 The expected block states, items and entity types are the vanilla 1.21.1
 numbers, written here by hand so that the server's own tables are checked."""
@@ -135,7 +135,8 @@ def container(data, at, size, direct_from):
 
 
 class Modern:
-    def __init__(self, port, name):
+    def __init__(self, port, name, protocol=767):
+        self.protocol = protocol
         self.sock = socket.create_connection(("127.0.0.1", port), timeout=20)
         self.buffer = b""
         self.threshold = None
@@ -188,7 +189,7 @@ class Modern:
 
     # -- login and configuration
     def login(self, port):
-        self.send(0, varint(767) + string("127.0.0.1") + struct.pack(">H", port) + varint(2))
+        self.send(0, varint(self.protocol) + string("127.0.0.1") + struct.pack(">H", port) + varint(2))
         self.send(0, string(self.name) + bytes(16))
         pid, body = self.receive()
         check(pid == 3, f"expected Set Compression, got {pid} {body[:80]}")
@@ -339,8 +340,8 @@ class Modern:
         self.sock.close()
 
 
-def join(w):
-    m = Modern(w.srv.port, "Bob")        # Bob is an operator
+def join(w, protocol=767):
+    m = Modern(w.srv.port, "Bob", protocol)        # Bob is an operator
     check(m.wait(lambda: m.pos and m.blocks, 10), f"never spawned: pos {m.pos}, {len(m.blocks)} blocks")
     return m
 
@@ -367,6 +368,45 @@ def status():
         version = json.loads(text)["version"]
         check(version == {"name": "1.21.1", "protocol": 767}, f"status says {version}")
     return "the server list shows 1.21.1 to a 1.21.1 client"
+
+
+# 1.20.6 numbers some items differently: the diamond sword is one lower than in 1.21.1.
+OLDER_SWORD = 837
+
+
+@proof("1.20.6 : statut, registres et numéros d'objets")
+def older_version():
+    with Arena(size=16) as w:
+        s = socket.create_connection(("127.0.0.1", w.srv.port), timeout=5)
+        hello = varint(0) + varint(766) + string("127.0.0.1") + struct.pack(">H", w.srv.port) + varint(1)
+        s.sendall(varint(len(hello)) + hello + b"\x01\x00")
+        data = b""
+        while b'"players"' not in data:
+            got = s.recv(4096)
+            check(got, "no status")
+            data += got
+        s.close()
+        version = json.loads(data[data.index(b"{"):data.rindex(b"}") + 1])["version"]
+        check(version == {"name": "1.20.6", "protocol": 766}, f"status says {version}")
+        a = w.a
+        m = join(w, 766)
+        check(len(m.registries) == 8 and "minecraft:enchantment" not in m.registries, f"registries {m.registries}")
+        check(m.wait(lambda: m.block(8, 100, 8) == STONE, 10), f"platform is {m.block(8, 100, 8)}")
+        m.command("gamemode 1")
+        time.sleep(0.4)
+        m.creative(36, OLDER_SWORD, 1); m.send(0x2F, struct.pack(">h", 0))
+        time.sleep(1)
+        m.close()
+        time.sleep(0.8)
+        again = join(w, 766)
+        check(again.wait(lambda: again.slots.get(36) == (OLDER_SWORD, 1), 5), f"1.20.6 reads back {again.slots.get(36)}")
+        again.close()
+        time.sleep(0.8)
+        newer_one = join(w)
+        check(newer_one.wait(lambda: newer_one.slots.get(36) == (ITEM_SWORD, 1), 5),
+              f"1.21.1 reads {newer_one.slots.get(36)} for the same sword")
+        newer_one.close()
+    return "a 1.20.6 client joins, gets its own registries, and both versions read the same sword"
 
 
 @proof("1.21.1 : connexion, monde et blocs reliés à leurs voisins")
@@ -400,6 +440,51 @@ def world():
         check(m.wait(lambda: m.block(5, Y, 6) == FENCE_BOTH and m.block(4, Y, 6) == FENCE_EAST), "fence not joined again")
         m.close()
     return "joins, gets the registries and the chunks; fences, wire, door and double chest have the right states"
+
+
+def thrown_away(m):
+    """The chunks a vanilla client would drop: it only keeps those within 13 of
+    the centre it was told last, and believes itself at (0, 0) after a respawn."""
+    centre, kept, dropped = (0, 0), 0, 0
+    signed = lambda v: v - (1 << 32) if v >> 31 else v
+    with m.lock:
+        for pid, body in m.packets:
+            if pid == 0x47:
+                centre = (0, 0)
+            elif pid == 0x54:
+                x, at = read_varint(body, 0)
+                centre = (signed(x), signed(read_varint(body, at)[0]))
+            elif pid == 0x27:
+                cx, cz = struct.unpack_from(">ii", body, 0)
+                near = abs(cx - centre[0]) <= 13 and abs(cz - centre[1]) <= 13
+                kept, dropped = kept + near, dropped + (not near)
+    return kept, dropped
+
+
+@proof("1.21.1 : aucun chunk perdu loin du centre du monde")
+def far_chunks():
+    with Arena(size=8, view_distance=3) as w:
+        m = join(w)
+        m.command("tp Bob 3000 120 3000")
+        check(m.wait(lambda: m.pos and abs(m.pos[0] - 3000) < 2), f"tp ignored: {m.pos}")
+        m.command("setworldspawn")
+        m.command("tp Bob 8 120 8")
+        check(m.wait(lambda: abs(m.pos[0] - 8) < 2), f"tp back ignored: {m.pos}")
+        m.command("kill")
+        check(m.wait(lambda: m.health == 0), "Bob does not die")
+        before = len(m.got(0x27))
+        m.send(0x09, varint(0))
+        check(m.wait(lambda: len(m.got(0x27)) >= before + 49, 15), f"{len(m.got(0x27)) - before} chunks after respawning")
+        kept, dropped = thrown_away(m)
+        check(not dropped, f"{dropped} chunks thrown away after respawning far away ({kept} kept)")
+        check(m.wait(lambda: abs(m.pos[0] - 3000) < 40), f"respawned at {m.pos}")
+        m.close(); time.sleep(0.5)
+        again = join(w)
+        check(again.wait(lambda: len(again.got(0x27)) >= 49, 15), f"{len(again.got(0x27))} chunks on joining again")
+        kept, lost = thrown_away(again)
+        check(not lost, f"{lost} chunks thrown away on joining again far away ({kept} kept)")
+        again.close()
+    return f"respawn and reconnection 3000 blocks out: every chunk is kept ({kept} on joining)"
 
 
 @proof("1.21.1 : poser, casser, parler avec un joueur 1.8.9")
@@ -589,7 +674,8 @@ def goods():
         check(m.wait(near), "the villager never appeared")
         a.tp(2.5, Y, 2.5)
         villager = near()[0]
-        m.command(f"tp Bob 10.5 {Y} 10.5")
+        at = m.ents[villager][1]                      # it walks: stand next to it
+        m.command(f"tp Bob {at[0] + 1.5:.2f} {Y} {at[2]:.2f}")
         time.sleep(0.5)
         m.send(0x16, varint(villager) + varint(0) + varint(0) + b"\0")
         check(m.wait(lambda: m.got(0x2D)), "no trade list")
@@ -640,6 +726,37 @@ def goods():
         check(m.wait(lambda: m.got(0x15, swiftness) or m.got(0x13, swiftness)), "the potion is not swiftness")
         m.close()
         return "a villager trade, a signed book that opens, a drawn map and a potion of swiftness"
+
+
+@proof("1.21.1 : liste des commandes et Tab")
+def modern_commands():
+    with Arena(size=4) as w:
+        m = join(w)
+        check(m.wait(lambda: m.got(0x11), 8), "no command list sent")
+        tree = m.got(0x11)[0]
+        count, at = read_varint(tree, 0)
+        check(count == 215, f"{count} nodes")          # the root, then 107 commands with one argument each
+        for word in (b"gamemode", b"summon", b"tp", b"minecraft:ask_server"):
+            check(word in tree, f"{word} missing from the list")
+        check(tree[-1] == 0, "the root is not node 0")
+        for number, text, start, wanted in ((7, "/gamemode su", 10, "survival"), (8, "/time set ni", 10, "night")):
+            m.send(0x0B, varint(number) + string(text))
+            check(m.wait(lambda: any(read_varint(b, 0)[0] == number for b in m.got(0x10)), 8), f"no answer to {text!r}")
+            body = next(b for b in m.got(0x10) if read_varint(b, 0)[0] == number)
+            _, p = read_varint(body, 0)
+            got_start, p = read_varint(body, p)
+            length, p = read_varint(body, p)
+            matches, p = read_varint(body, p)
+            check((got_start, length) == (start, len(text) - start), f"{text!r}: replaces {got_start}+{length}")
+            words = []
+            for _ in range(matches):
+                n, p = read_varint(body, p)
+                words.append(body[p:p + n].decode())
+                p += n
+                check(body[p] == 0, "unexpected tooltip")
+                p += 1
+            check(wanted in words and p == len(body), f"{text!r} gave {words}")
+    return "the client gets 107 commands and asks the server to complete their arguments"
 
 
 if __name__ == "__main__":

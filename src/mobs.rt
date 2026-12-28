@@ -1,0 +1,636 @@
+//! Les mobs d'apres la 1.8.
+//!
+//! Chaque espece emprunte le comportement d'un mob 1.8 (`ai`) et porte une
+//! variante >= `SPECIES` : la sauvegarde la conserve deja. Un client 1.8.9
+//! voit le mob `look`, un client 1.21.1 le vrai mob.
+
+use super::*;
+use std::sync::OnceLock;
+
+/// variante = SPECIES + 2 * rang dans `ALL` (paire : l'IA zombie lit le bit 0).
+/// L'ordre de `ALL` est ecrit dans les mondes : on ajoute a la fin seulement.
+pub const SPECIES: i32 = 1000;
+
+pub const FIRE_PROOF: u8 = 1;
+pub const UNDEAD: u8 = 2;
+pub const BURNS: u8 = 4;
+
+pub struct Species {
+    pub name: &'static str,
+    /// Type d'entite 1.21.1.
+    pub modern: u32,
+    pub ai: i32,
+    pub look: i32,
+    pub hp: i32,
+    /// Degats au corps a corps en difficulte normale, 0 = aucun.
+    pub melee: i32,
+    /// 0 paisible, 1 neutre, 2 hostile.
+    pub category: i32,
+    pub shoots: bool,
+    pub xp: i32,
+    /// (objet 1.8 "id:meta" ou nom 1.21, minimum, maximum).
+    pub drops: &'static [(&'static str, i32, i32)],
+    pub food: &'static [&'static str],
+    pub flags: u8,
+}
+
+const fn s(name: &'static str, modern: u32, ai: i32, look: i32, hp: i32, melee: i32, category: i32, xp: i32,
+           drops: &'static [(&'static str, i32, i32)], food: &'static [&'static str], flags: u8) -> Species {
+    Species { name, modern, ai, look, hp, melee, category, shoots: ai == 51, xp, drops, food, flags }
+}
+
+pub static ALL: [Species; 43] = [
+    s("husk", 54, 54, 54, 20, 3, 2, 5, &[("367:0", 0, 2)], &[], UNDEAD),
+    s("stray", 102, 51, 51, 20, 0, 2, 5, &[("262:0", 0, 2), ("352:0", 0, 2)], &[], UNDEAD | BURNS),
+    s("bogged", 11, 51, 51, 16, 0, 2, 5, &[("262:0", 0, 2), ("352:0", 0, 2)], &[], UNDEAD | BURNS),
+    s("drowned", 27, 54, 54, 20, 3, 2, 5, &[("367:0", 0, 2), ("copper_ingot", 0, 1)], &[], UNDEAD),
+    s("phantom", 76, 65, 65, 20, 6, 2, 5, &[("phantom_membrane", 0, 1)], &[], UNDEAD),
+    s("vex", 112, 65, 65, 14, 9, 2, 3, &[], &[], 0),
+    s("vindicator", 114, 54, 120, 24, 13, 2, 5, &[("388:0", 0, 1)], &[], 0),
+    s("evoker", 35, 66, 66, 24, 0, 2, 10, &[("449:0", 1, 1), ("388:0", 0, 1)], &[], 0),
+    s("pillager", 80, 51, 51, 24, 0, 2, 5, &[("262:0", 0, 2), ("ominous_bottle", 0, 1)], &[], 0),
+    s("ravager", 85, 54, 99, 100, 12, 2, 20, &[("421:0", 1, 1)], &[], 0),
+    s("illusioner", 55, 51, 51, 32, 0, 2, 5, &[], &[], 0),
+    s("piglin", 78, 57, 57, 16, 5, 1, 5, &[], &[], 0),
+    s("piglin_brute", 79, 54, 57, 50, 13, 2, 20, &[], &[], FIRE_PROOF),
+    s("hoglin", 51, 54, 90, 40, 6, 2, 5, &[("319:0", 2, 4), ("334:0", 0, 1)], &["crimson_fungus"], 0),
+    s("zoglin", 123, 54, 90, 40, 6, 2, 5, &[("367:0", 1, 3)], &[], UNDEAD | FIRE_PROOF),
+    s("strider", 103, 90, 90, 20, 0, 0, 2, &[("287:0", 0, 5)], &["warped_fungus"], FIRE_PROOF),
+    s("shulker", 88, 65, 68, 30, 0, 2, 5, &[("450:0", 0, 1)], &[], 0),
+    s("warden", 116, 54, 99, 500, 30, 2, 5, &[("sculk_catalyst", 1, 1)], &[], FIRE_PROOF),
+    s("breeze", 12, 61, 61, 30, 0, 2, 10, &[("breeze_rod", 1, 2)], &[], 0),
+    s("armadillo", 2, 90, 101, 12, 0, 0, 2, &[], &["375:0"], 0),
+    s("bee", 7, 65, 65, 10, 2, 1, 2, &[], &[], 0),
+    s("fox", 42, 101, 95, 10, 0, 0, 2, &[], &["sweet_berries", "glow_berries"], 0),
+    s("panda", 74, 92, 92, 20, 0, 0, 2, &[("bamboo", 0, 2)], &["bamboo"], 0),
+    s("cat", 15, 98, 98, 10, 0, 0, 2, &[("287:0", 0, 2)], &["349:0", "349:1"], 0),
+    s("llama", 65, 92, 100, 22, 0, 0, 2, &[("334:0", 0, 2)], &["296:0", "170:0"], 0),
+    s("trader_llama", 108, 92, 100, 22, 0, 0, 2, &[("334:0", 0, 2)], &["296:0"], 0),
+    s("wandering_trader", 115, 120, 120, 20, 0, 0, 0, &[], &[], 0),
+    s("parrot", 75, 65, 65, 6, 0, 0, 2, &[("288:0", 1, 2)], &[], 0),
+    s("dolphin", 24, 94, 94, 10, 3, 1, 2, &[("349:0", 0, 1)], &[], 0),
+    s("turtle", 111, 90, 90, 30, 0, 0, 2, &[("seagrass", 0, 2)], &["seagrass"], 0),
+    s("cod", 20, 94, 94, 3, 0, 0, 1, &[("349:0", 1, 1), ("351:15", 0, 1)], &[], 0),
+    s("salmon", 86, 94, 94, 3, 0, 0, 1, &[("349:1", 1, 1), ("351:15", 0, 1)], &[], 0),
+    s("tropical_fish", 110, 94, 94, 3, 0, 0, 1, &[("349:2", 1, 1)], &[], 0),
+    s("pufferfish", 83, 94, 94, 3, 0, 0, 1, &[("349:3", 1, 1)], &[], 0),
+    s("glow_squid", 48, 94, 94, 10, 0, 0, 2, &[("glow_ink_sac", 1, 3)], &[], 0),
+    s("axolotl", 5, 94, 94, 14, 2, 0, 1, &[], &["tropical_fish_bucket"], 0),
+    s("goat", 49, 92, 91, 10, 0, 0, 2, &[], &["296:0"], 0),
+    s("frog", 43, 101, 101, 10, 0, 0, 1, &[], &["341:0"], 0),
+    s("tadpole", 104, 94, 94, 6, 0, 0, 0, &[], &["341:0"], 0),
+    s("camel", 14, 92, 100, 32, 0, 0, 2, &[], &["cactus", "81:0"], 0),
+    s("sniffer", 95, 92, 92, 14, 0, 0, 2, &[], &["torchflower_seeds"], 0),
+    s("allay", 0, 65, 65, 20, 0, 0, 0, &[], &[], 0),
+    s("polar_bear", 81, 57, 92, 30, 6, 1, 2, &[("349:0", 0, 2)], &[], 0),
+];
+
+pub fn species(variant: i32) -> Option<&'static Species> {
+    if variant >= SPECIES { ALL.get(((variant - SPECIES) / 2) as usize) } else { None }
+}
+
+pub fn variant_of(name: &str) -> i32 {
+    ALL.iter().position(|s| s.name == name).map(|i| SPECIES + 2 * i as i32).unwrap_or(0)
+}
+
+/// Le mob (kind, variante) d'un nom 1.21.
+pub fn resolve(name: &str) -> Option<(i32, i32)> {
+    let name = name.strip_prefix("minecraft:").unwrap_or(name);
+    if let Some(i) = ALL.iter().position(|s| s.name == name) {
+        let ai = ALL.get(i).map(|s| s.ai).unwrap_or(0);
+        return Some((ai, SPECIES + 2 * i as i32));
+    }
+    Some(match name {
+        "creeper" => (50, 0), "skeleton" => (51, 0), "wither_skeleton" => (51, 1), "spider" => (52, 0),
+        "giant" => (53, 0), "zombie" => (54, 0), "zombie_villager" => (54, 1), "slime" => (55, 4),
+        "ghast" => (56, 0), "zombified_piglin" => (57, 0), "enderman" => (58, 0), "cave_spider" => (59, 0),
+        "silverfish" => (60, 0), "blaze" => (61, 0), "magma_cube" => (62, 4), "ender_dragon" => (63, 0),
+        "wither" => (64, 0), "bat" => (65, 0), "witch" => (66, 0), "endermite" => (67, 0),
+        "guardian" => (68, 0), "elder_guardian" => (68, 1), "pig" => (90, 0), "sheep" => (91, 0),
+        "cow" => (92, 0), "chicken" => (93, 0), "squid" => (94, 0), "wolf" => (95, 0), "mooshroom" => (96, 0),
+        "snow_golem" => (97, 0), "ocelot" => (98, 0), "iron_golem" => (99, 0), "horse" => (100, 0),
+        "donkey" => (100, 1), "mule" => (100, 2), "skeleton_horse" => (100, 3), "zombie_horse" => (100, 4),
+        "rabbit" => (101, 0), "villager" => (120, 0),
+        _ => return None,
+    })
+}
+
+/// L'oeuf tenu fait naitre (kind, variante).
+pub fn egg(item: i16, meta: i16) -> Option<(i32, i32)> {
+    if item == 383 {
+        return if ent_is_mob_kind(meta as u8) { Some((meta as i32, ent_default_variant(meta as i32))) } else { None };
+    }
+    let name = newer::item(item)?.name;
+    resolve(name.strip_suffix("_spawn_egg")?)
+}
+
+// ------------------------------------------------ ce que chaque client voit
+
+/// eid -> (type 1.21.1, mob montre en 1.8.9, variante).
+fn worn() -> &'static Mutex<HashMap<i32, (u32, i32, i32)>> {
+    static WORN: OnceLock<Mutex<HashMap<i32, (u32, i32, i32)>>> = OnceLock::new();
+    WORN.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// A appeler avant d'annoncer un mob.
+pub fn tag(eid: i32, kind: i32, variant: i32) {
+    let entry = if let Some(s) = species(variant) {
+        Some((s.modern, s.look, variant))
+    } else {
+        // Variantes 1.8 qui sont un autre mob en 1.21.
+        match (kind, variant) {
+            (51, 1) => Some((120, 51, variant)),
+            (68, 1) => Some((29, 68, variant)),
+            (100, 1) => Some((25, 100, variant)),
+            (100, 2) => Some((71, 100, variant)),
+            (100, 3) => Some((92, 100, variant)),
+            (100, 4) => Some((125, 100, variant)),
+            (54, v) if v < SPECIES && v & 1 != 0 => Some((126, 54, variant)),
+            _ => None,
+        }
+    };
+    let mut w = worn().lock();
+    match entry {
+        Some(e) => { w.insert(eid, e); }
+        None => { w.remove(&eid); }
+    }
+}
+
+/// Un projectile qu'un client 1.21.1 voit autrement qu'une fleche.
+pub fn tag_entity(eid: i32, modern: u32, look: i32) {
+    worn().lock().insert(eid, (modern, look, 0));
+}
+
+pub fn modern_of(eid: i32) -> Option<u32> {
+    worn().lock().get(&eid).map(|e| e.0)
+}
+
+pub fn look(eid: i32, kind: i32) -> i32 {
+    worn().lock().get(&eid).map(|e| e.1).unwrap_or(kind)
+}
+
+pub fn of(eid: i32) -> Option<&'static Species> {
+    let variant = worn().lock().get(&eid).map(|e| e.2)?;
+    species(variant)
+}
+
+/// Le client 1.8.9 voit un autre mob : ses cases propres le feraient planter.
+pub fn plain_look(eid: i32) -> bool {
+    of(eid).map(|s| s.look != s.ai).unwrap_or(false)
+}
+
+// ----------------------------------------------------------------- butins
+
+fn stack(token: &str) -> (i32, i32) {
+    match token.split_once(':') {
+        Some((id, meta)) => (id.parse().unwrap_or(0), meta.parse().unwrap_or(0)),
+        None => (newer::item_id(token).map(|i| i as i32).unwrap_or(0), 0),
+    }
+}
+
+pub fn drops(s: &Species, looting: i32, rng: &mut u64) -> Vec<(i32, i32, i32)> {
+    let mut v = Vec::new();
+    for (what, low, high) in s.drops.iter() {
+        let (item, meta) = stack(what);
+        let more = if *high > *low { looting.clamp(0, 3) } else { 0 };
+        let n = ent_rng_range(rng, *low, *high + more);
+        if item > 0 { ent_push_drop(&mut v, item, meta, n); }
+    }
+    v
+}
+
+pub fn eats(s: &Species, item: i32) -> bool {
+    s.food.iter().any(|f| stack(f).0 == item)
+}
+
+// ------------------------------------------------------------- apparitions
+
+fn roll(rng: &mut u64, n: i32) -> i32 {
+    bridge::world::v25_rng_int(rng, n)
+}
+
+/// Un monstre qui allait naitre ici prend la forme du lieu.
+pub fn hostile(kind: i32, dim: i32, biome: u8, rng: &mut u64) -> (i32, i32) {
+    let name = if dim == -1 {
+        match kind {
+            57 if roll(rng, 100) < 25 => "piglin",
+            57 if roll(rng, 100) < 12 => "hoglin",
+            _ => "",
+        }
+    } else if dim == 0 {
+        match kind {
+            54 if biome_is_desert(biome) && roll(rng, 10) < 8 => "husk",
+            51 if biome_is_cold(biome) && roll(rng, 10) < 8 => "stray",
+            51 if matches!(biome, 6 | 134) && roll(rng, 10) < 5 => "bogged",
+            // Patrouille de pillards, rare, en plaine.
+            54 if biome == 1 && roll(rng, 100) < 2 => "pillager",
+            _ => "",
+        }
+    } else {
+        ""
+    };
+    match resolve(name) {
+        Some(found) => found,
+        None => (kind, -1),
+    }
+}
+
+/// Une bete d'apres la 1.8 a la place d'un animal de surface ou d'un calmar.
+pub fn passive(biome: u8, ground: u16, y: i32, day: bool, rng: &mut u64) -> Option<(i32, i32)> {
+    let wet = matches!(ground, 8 | 9);
+    // La nuit, des noyes remontent des mers et des rivieres.
+    if wet && !day && roll(rng, 4) == 0 { return resolve("drowned"); }
+    let choices: &[&str] = if wet {
+        if y < 30 { &["glow_squid", "glow_squid", "axolotl"] }
+        else if matches!(biome, 7 | 11) { &["salmon", "salmon", "cod"] }
+        else { &["cod", "cod", "salmon", "tropical_fish", "pufferfish", "dolphin"] }
+    } else {
+        match biome {
+            2 | 17 => &["camel", "armadillo"],
+            3 | 20 | 34 | 13 => &["goat", "llama"],
+            6 | 134 => &["frog", "frog", "tadpole"],
+            21 | 22 | 23 => &["panda", "parrot", "parrot", "ocelot"],
+            35 | 36 => &["armadillo", "llama"],
+            5 | 19 | 30 | 32 | 33 => &["fox", "fox", "wolf"],
+            12 => &["polar_bear", "fox"],
+            16 | 26 => &["turtle"],
+            1 | 4 | 129 | 132 => &["bee", "bee", "cat", "sniffer"],
+            _ => return None,
+        }
+    };
+    // Une fois sur trois sur terre, les deux tiers du temps dans l'eau.
+    if roll(rng, 3) > if wet { 1 } else { 0 } { return None; }
+    let name = choices.get(roll(rng, choices.len() as i32) as usize)?;
+    resolve(name)
+}
+
+// ------------------------------------------------------------ comportements
+
+#[derive(Clone, Copy)]
+struct Brain {
+    x: f64, y: f64, z: f64,
+    wait: i32,
+    /// Ce que porte un allay, et pour qui.
+    held: i16,
+    owner: i32,
+}
+
+fn brains() -> &'static Mutex<HashMap<i32, Brain>> {
+    static BRAINS: OnceLock<Mutex<HashMap<i32, Brain>>> = OnceLock::new();
+    BRAINS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// Le joueur donne un objet a un allay : il ira en chercher d'autres.
+pub fn give(mob: i32, at: (f64, f64, f64), player: i32, item: i16) -> bool {
+    if of(mob).map(|s| s.name) != Some("allay") { return false; }
+    let mut b = brains().lock();
+    b.insert(mob, Brain { x: at.0, y: at.1, z: at.2, wait: 0, held: item, owner: player });
+    true
+}
+
+#[derive(Clone, Copy)]
+struct Seen {
+    eid: i32,
+    x: f64, y: f64, z: f64,
+    dim: i32,
+    survival: bool,
+    gold: bool,
+}
+
+fn watched(world: &World) -> Vec<Seen> {
+    let g = world.lock();
+    g.players.iter().filter(|p| p.gamemode != 3 && p.health > 0.0).map(|p| Seen {
+        eid: p.eid, x: p.x, y: p.y, z: p.z, dim: p.dim, survival: p.gamemode == 0 || p.gamemode == 2,
+        gold: p.armor.iter().any(|a| matches!(a.0, 314..=317)),
+    }).collect()
+}
+
+fn nearest(players: &[Seen], dim: i32, at: (f64, f64, f64), range: f64) -> Option<Seen> {
+    let far = |p: &Seen| (p.x - at.0).powi(2) + (p.y - at.1).powi(2) + (p.z - at.2).powi(2);
+    players.iter().filter(|p| p.dim == dim && p.survival && far(p) <= range * range)
+        .min_by(|a, b| far(a).partial_cmp(&far(b)).unwrap_or(std::cmp::Ordering::Equal)).copied()
+}
+
+/// Deplace un mob que son IA 1.8 ne sait pas mener.
+pub fn place(world: &World, eid: i32, dim: i32, to: (f64, f64, f64), yaw: f32) {
+    {
+        let mut g = world.lock();
+        for m in g.mobs.iter_mut() {
+            if m.eid == eid { m.x = to.0; m.y = to.1; m.z = to.2; }
+        }
+        let store = ent_store_mut(&mut g, dim);
+        let i = store.index_of(eid);
+        if i >= 0 {
+            ent_set_f32(&mut store.x, i as usize, to.0 as f32);
+            ent_set_f32(&mut store.y, i as usize, to.1 as f32);
+            ent_set_f32(&mut store.z, i as usize, to.2 as f32);
+        }
+    }
+    broadcast_dim(world, dim, -1, 0x18, &teleport_payload(eid, to.0, to.1, to.2, yaw, 0.0));
+}
+
+fn toward(from: (f64, f64, f64), to: (f64, f64, f64), step: f64) -> ((f64, f64, f64), f32) {
+    let (dx, dy, dz) = (to.0 - from.0, to.1 - from.1, to.2 - from.2);
+    let d = (dx * dx + dy * dy + dz * dz).sqrt();
+    let k = if d > step { step / d } else { 1.0 };
+    let yaw = (-dx).atan2(dz).to_degrees() as f32;
+    ((from.0 + dx * k, from.1 + dy * k, from.2 + dz * k), yaw)
+}
+
+/// Un coup sur un joueur, avec son effet (id, ticks) et une poussee.
+fn hit(world: &World, target: i32, dmg: f32, through_armor: bool, effect: Option<(u8, i32)>, push: (f64, f64, f64)) {
+    let mut moved: Option<(Arc<net::Link>, Vec<u8>)> = None;
+    let landed = {
+        let mut g = world.lock();
+        let tick = g.tick;
+        let mut landed = false;
+        for p in g.players.iter_mut() {
+            if p.eid != target { continue; }
+            if dmg > 0.0 { landed = survival::player_hurt(p, dmg, survival::HURT_MELEE, through_armor, tick); }
+            else { landed = survival::mortal(p.gamemode); }
+            if landed && (push.0 != 0.0 || push.1 != 0.0 || push.2 != 0.0) {
+                moved = Some((Arc::clone(&p.tx), velocity_payload(target, push.0, push.1, push.2)));
+            }
+        }
+        landed
+    };
+    if let Some((tx, p)) = moved { let _ = send_packet(&tx, true, 0x12, &p); }
+    if landed {
+        if let Some((id, ticks)) = effect { v19_apply_effect_world(world, target, id, 0, ticks); }
+    }
+}
+
+/// Un coup porte par un mob d'une espece : son effet propre.
+pub fn melee_effect(eid: i32) -> Option<(u8, i32)> {
+    match of(eid)?.name {
+        "husk" => Some((17, 140)),
+        _ => None,
+    }
+}
+
+/// La fleche d'un stray ralentit, celle d'un bogged empoisonne.
+pub fn arrow_effect(world: &World, owner: i32, target: i32) {
+    let effect = match of(owner).map(|s| s.name) {
+        Some("stray") => (2u8, 600),
+        Some("bogged") => (19u8, 100),
+        _ => return,
+    };
+    v19_apply_effect_world(world, target, effect.0, 0, effect.1);
+}
+
+/// Tous les 2 ticks : les especes qui ont leur facon d'agir.
+pub fn tick(world: &World, counter: u64) {
+    let mobs: Vec<(i32, i32, f64, f64, f64, &'static Species)> = {
+        let listed: Vec<(i32, i32, f64, f64, f64)> = {
+            let g = world.lock();
+            g.mobs.iter().filter(|m| m.hp > 0).map(|m| (m.eid, m.dim, m.x, m.y, m.z)).collect()
+        };
+        listed.iter().filter_map(|m| of(m.0).map(|s| (m.0, m.1, m.2, m.3, m.4, s))).collect()
+    };
+    let players = watched(world);
+    if counter % 20 == 0 { shriekers(world, &players); }
+    if counter % 1200 == 600 { phantoms(world, counter); }
+    if mobs.is_empty() { return; }
+    let mut alive: HashSet<i32> = HashSet::new();
+    for (eid, dim, x, y, z, s) in mobs.iter() {
+        let (eid, dim, at) = (*eid, *dim, (*x, *y, *z));
+        alive.insert(eid);
+        let mut b = brains().lock().get(&eid).copied()
+            .unwrap_or(Brain { x: at.0, y: at.1, z: at.2, wait: 40, held: -1, owner: -1 });
+        b.wait -= 2;
+        match s.name {
+            "phantom" | "vex" => {
+                let phantom = s.name == "phantom";
+                if let Some(p) = nearest(&players, dim, at, if phantom { 48.0 } else { 24.0 }) {
+                    // Le fantome tourne au-dessus puis pique ; le vex fonce.
+                    let diving = !phantom || b.wait <= 0;
+                    let angle = (counter as f64 + eid as f64 * 31.0) * 0.06;
+                    let goal = if diving { (p.x, p.y + 1.0, p.z) }
+                        else { (p.x + angle.cos() * 9.0, p.y + 9.0, p.z + angle.sin() * 9.0) };
+                    let (to, yaw) = toward((b.x, b.y, b.z), goal, if diving { 0.8 } else { 0.5 });
+                    b.x = to.0; b.y = to.1; b.z = to.2;
+                    place(world, eid, dim, to, yaw);
+                    if (p.x - to.0).powi(2) + (p.y + 1.0 - to.1).powi(2) + (p.z - to.2).powi(2) < 2.5 && (diving) {
+                        hit(world, p.eid, s.melee as f32, false, None, (0.0, 0.25, 0.0));
+                        b.wait = if phantom { 100 } else { 30 };
+                        if !phantom {
+                            // Le vex recule avant de revenir.
+                            b.y += 3.0;
+                        }
+                    }
+                } else {
+                    b.x = at.0; b.y = at.1; b.z = at.2;
+                }
+            }
+            "shulker" => {
+                // Immobile ; sa balle souleve.
+                place(world, eid, dim, (b.x, b.y, b.z), 0.0);
+                if b.wait <= 0 {
+                    if let Some(p) = nearest(&players, dim, (b.x, b.y, b.z), 16.0) {
+                        hit(world, p.eid, 4.0, false, None, (0.0, 0.9, 0.0));
+                        broadcast_dim(world, dim, -1, 0x2A, &particle_payload(13, p.x, p.y + 1.0, p.z, 10));
+                        b.wait = 80;
+                    }
+                }
+            }
+            "warden" => {
+                if b.wait <= 0 {
+                    if let Some(p) = nearest(&players, dim, at, 20.0) {
+                        let d2 = (p.x - at.0).powi(2) + (p.z - at.2).powi(2);
+                        v19_apply_effect_world(world, p.eid, 15, 0, 120);
+                        if d2 > 9.0 {
+                            // Onde sonique : l'armure ne l'arrete pas.
+                            let d = d2.sqrt();
+                            hit(world, p.eid, 10.0, true, None, ((p.x - at.0) / d * 0.8, 0.4, (p.z - at.2) / d * 0.8));
+                            broadcast_dim(world, dim, -1, 0x2A, &particle_payload(1, p.x, p.y + 1.0, p.z, 3));
+                        }
+                        b.wait = 80;
+                    }
+                }
+            }
+            "evoker" => {
+                if b.wait <= 0 {
+                    if let Some(p) = nearest(&players, dim, at, 16.0) {
+                        let vexes = mobs.iter().filter(|m| m.5.name == "vex"
+                            && (m.2 - at.0).abs() < 16.0 && (m.4 - at.2).abs() < 16.0).count();
+                        if vexes < 3 {
+                            let v = variant_of("vex");
+                            for side in [-1.0f64, 1.0] { spawn_mob_variant(world, 65, v, at.0 + side, at.1 + 2.0, at.2, dim); }
+                        } else {
+                            // Les machoires sortent sous les pieds.
+                            hit(world, p.eid, 6.0, false, None, (0.0, 0.3, 0.0));
+                            broadcast_dim(world, dim, -1, 0x2A, &particle_payload(1, p.x, p.y, p.z, 2));
+                        }
+                        b.wait = 160;
+                    }
+                }
+            }
+            "breeze" => {
+                if b.wait <= 0 {
+                    if let Some(p) = nearest(&players, dim, at, 16.0) {
+                        items::wind_charge(world, eid, dim, (at.0, at.1 + 1.0, at.2), (p.x, p.y + 0.5, p.z));
+                        b.wait = 60;
+                    }
+                }
+            }
+            "piglin" => {
+                // Sans or sur soi, on est une proie.
+                if counter % 20 == 0 {
+                    if let Some(p) = nearest(&players, dim, at, 12.0) {
+                        if !p.gold {
+                            let mut g = world.lock();
+                            let store = ent_store_mut(&mut g, dim);
+                            let i = store.index_of(eid);
+                            if i >= 0 { ent_set_i32(&mut store.anger, i as usize, 400); }
+                        }
+                    }
+                }
+            }
+            "goat" => {
+                if b.wait <= 0 {
+                    b.wait = 300 + (eid * 37 % 200).abs();
+                    if let Some(p) = nearest(&players, dim, at, 7.0) {
+                        let d = ((p.x - at.0).powi(2) + (p.z - at.2).powi(2)).sqrt().max(0.1);
+                        hit(world, p.eid, 2.0, false, None, ((p.x - at.0) / d * 1.1, 0.45, (p.z - at.2) / d * 1.1));
+                    }
+                }
+            }
+            "frog" => {
+                if b.wait <= 0 {
+                    // Une grenouille gobe les petits slimes.
+                    let prey = {
+                        let g = world.lock();
+                        g.mobs.iter().filter(|m| m.dim == dim && m.kind == 55 && m.hp == 1
+                            && (m.x - at.0).powi(2) + (m.z - at.2).powi(2) < 16.0).map(|m| (m.eid, m.x, m.y, m.z)).next()
+                    };
+                    if let Some((prey, px, py, pz)) = prey {
+                        let events = { let mut g = world.lock(); ent_damage_locked(&mut g, prey, 10, 2, 0) };
+                        ent_apply_events(world, events);
+                        spawn_drop_meta(world, 341, 0, block_coord(px), block_coord(py), block_coord(pz), dim);
+                    }
+                    b.wait = 60;
+                }
+            }
+            "sniffer" | "armadillo" | "turtle" => {
+                if b.wait <= 0 {
+                    if b.wait > -40 && b.x != 0.0 {
+                        b.wait = 2400 + (eid * 53 % 2400).abs();
+                        let what = match s.name {
+                            "sniffer" => if eid & 1 == 0 { "torchflower_seeds" } else { "pitcher_pod" },
+                            "armadillo" => "armadillo_scute",
+                            _ => "turtle_scute",
+                        };
+                        if counter > 1200 {
+                            if let Some(item) = newer::item_id(what) {
+                                spawn_drop_meta(world, item, 0, block_coord(at.0), block_coord(at.1), block_coord(at.2), dim);
+                            }
+                        }
+                    } else {
+                        b.wait = 1200;
+                    }
+                }
+            }
+            "allay" => {
+                if b.held > 0 {
+                    let wanted = {
+                        let g = world.lock();
+                        g.drops.iter().filter(|d| d.dim == dim && d.item == b.held && d.pickup_delay <= 0
+                            && (d.x - b.x).powi(2) + (d.z - b.z).powi(2) < 256.0).map(|d| (d.eid, d.x, d.y, d.z)).next()
+                    };
+                    let owner = players.iter().find(|p| p.eid == b.owner && p.dim == dim).copied();
+                    let goal = match (wanted, owner) {
+                        (Some(d), _) => Some((d.1, d.2 + 0.5, d.3)),
+                        (None, Some(p)) => Some((p.x + 1.0, p.y + 1.5, p.z)),
+                        _ => None,
+                    };
+                    if let Some(goal) = goal {
+                        let (to, yaw) = toward((b.x, b.y, b.z), goal, 0.6);
+                        b.x = to.0; b.y = to.1; b.z = to.2;
+                        place(world, eid, dim, to, yaw);
+                    }
+                    if let (Some(d), Some(p)) = (wanted, owner) {
+                        if (d.1 - b.x).powi(2) + (d.3 - b.z).powi(2) < 1.5 {
+                            // Rapporte l'objet aux pieds de son ami.
+                            let mut g = world.lock();
+                            for item in g.drops.iter_mut() {
+                                if item.eid == d.0 { item.x = p.x; item.y = p.y + 0.2; item.z = p.z; }
+                            }
+                            drop(g);
+                            broadcast_dim(world, dim, -1, 0x18, &teleport_payload(d.0, p.x, p.y + 0.2, p.z, 0.0, 0.0));
+                        }
+                    }
+                } else {
+                    b.x = at.0; b.y = at.1; b.z = at.2;
+                }
+            }
+            _ => {}
+        }
+        brains().lock().insert(eid, b);
+    }
+    if counter % 1200 == 0 { brains().lock().retain(|eid, _| alive.contains(eid)); }
+}
+
+/// Quatre cris d'un hurleur sous les pieds d'un joueur : le warden sort.
+fn shriekers(world: &World, players: &[Seen]) {
+    static HEARD: OnceLock<Mutex<HashMap<i32, (i32, u64)>>> = OnceLock::new();
+    let heard = HEARD.get_or_init(|| Mutex::new(HashMap::new()));
+    let shrieker = newer::block_id("sculk_shrieker");
+    if shrieker == 0 { return; }
+    let now = world.lock().tick;
+    for p in players.iter().filter(|p| p.survival) {
+        let (x, y, z) = (block_coord(p.x), block_coord(p.y), block_coord(p.z));
+        let on = block_at_dim(world, p.dim, x, y - 1, z) >> 4 == shrieker || block_at_dim(world, p.dim, x, y, z) >> 4 == shrieker;
+        if !on { continue; }
+        let cries = {
+            let mut h = heard.lock();
+            let entry = h.entry(p.eid).or_insert((0, 0));
+            if now < entry.1 + 100 { continue; }
+            entry.0 += 1;
+            entry.1 = now;
+            let n = entry.0;
+            if n >= 4 { entry.0 = 0; }
+            n
+        };
+        broadcast_dim(world, p.dim, -1, 0x29, &sound_payload("mob.wither.spawn", p.x, p.y, p.z, 0.6, 40));
+        v19_apply_effect_world(world, p.eid, 15, 0, 240);
+        let there = {
+            let g = world.lock();
+            g.mobs.iter().any(|m| m.dim == p.dim && m.hp > 0 && of(m.eid).map(|s| s.name) == Some("warden")
+                && (m.x - p.x).abs() < 48.0 && (m.z - p.z).abs() < 48.0)
+        };
+        if cries >= 4 && !there {
+            spawn_mob_variant(world, 54, variant_of("warden"), p.x + 3.0, p.y, p.z + 3.0, p.dim);
+        }
+    }
+}
+
+fn rested() -> &'static Mutex<HashMap<String, u64>> {
+    static RESTED: OnceLock<Mutex<HashMap<String, u64>>> = OnceLock::new();
+    RESTED.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// Un joueur a dormi (ou touche son lit).
+pub fn slept(name: &str, tick: u64) {
+    rested().lock().insert(name.to_string(), tick);
+}
+
+/// La nuit, les fantomes viennent sur qui n'a pas dormi depuis trois jours.
+fn phantoms(world: &World, counter: u64) {
+    let (night, allowed, tick, awake) = {
+        let g = world.lock();
+        let time = g.time.rem_euclid(24000);
+        let v: Vec<(String, f64, f64, f64)> = g.players.iter()
+            .filter(|p| p.dim == 0 && p.gamemode == 0).map(|p| (p.name.clone(), p.x, p.y, p.z)).collect();
+        (time >= 13000 && time < 23000, g.gamerules.get("doInsomnia").map(|v| v != "false").unwrap_or(true)
+            && g.difficulty > 0, g.tick, v)
+    };
+    if !night || !allowed { return; }
+    for (name, x, y, z) in awake.iter() {
+        let since = *rested().lock().entry(name.clone()).or_insert(tick);
+        if tick.saturating_sub(since) < 72000 || *y < 60.0 { continue; }
+        let n = 1 + (counter / 1200 % 3) as i32;
+        for i in 0..n {
+            spawn_mob_variant(world, 65, variant_of("phantom"), *x + i as f64 * 2.0 - 2.0, *y + 14.0, *z + 3.0, 0);
+        }
+    }
+}

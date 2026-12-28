@@ -16,7 +16,7 @@ Covers:
 
 Usage:
     python3 tests/test_rc13_random_tick.py
-    RATTLECRAFT_BIN=/path/to/rattlecraft python3 tests/test_rc13_random_tick.py
+    RATTLESTONE_BIN=/path/to/rattlestone python3 tests/test_rc13_random_tick.py
 """
 import os
 import re
@@ -34,13 +34,13 @@ REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 def resolve_bin():
     for candidate in (
-        os.environ.get("RATTLECRAFT_BIN"),
+        os.environ.get("RATTLESTONE_BIN"),
         os.path.join(REPO_ROOT, "tests", "_server_bin"),
-        os.path.join(REPO_ROOT, "target", "release", "rattlecraft"),
+        os.path.join(REPO_ROOT, "target", "release", "rattlestone"),
     ):
         if candidate and os.path.isfile(candidate) and os.access(candidate, os.X_OK):
             return candidate
-    raise RuntimeError("No executable RattleCraft binary found (set RATTLECRAFT_BIN or build release).")
+    raise RuntimeError("No executable Rattlestone binary found (set RATTLESTONE_BIN or build release).")
 
 
 def enc_varint(v):

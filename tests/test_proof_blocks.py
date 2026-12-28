@@ -333,9 +333,10 @@ def utility_items():
         a.cmd("/gamemode 1"); a.chat("/summon Cow"); a.wait_until(lambda c: c.mobs(92), 3); cow = a.mobs(92)[0]
         hand(a, 420, count=1); a.survive(); a.interact(cow["eid"]); time.sleep(.3)
         check(a.attached.get((cow["eid"], 1)) == a.eid and a.inv[36][0] < 0, f"lead: {a.attached} {a.inv[36]}")
-        a.cmd("/gamemode 1"); c = a.ents[cow["eid"]]; far = (c["x"] + 8, Y, c["z"]); a.tp(*far); d0 = a.dist(a.ents[cow["eid"]]); time.sleep(4.0)
-        d1 = a.dist(a.ents[cow["eid"]])
-        check(d0 > 6 and d1 < 4.5, f"the leashed cow does not follow: {d0:.1f} -> {d1:.1f} blocks away")
+        a.cmd("/gamemode 1"); c = a.ents[cow["eid"]]; x0 = c["x"]; a.tp(x0 + 8, Y, c["z"]); time.sleep(4.0)
+        # measured from where the cow was: it starts walking while the teleport is still being confirmed
+        d1 = a.dist(a.ents[cow["eid"]]); walked = a.ents[cow["eid"]]["x"] - x0
+        check(walked > 3 and d1 < 4.5, f"the leashed cow does not follow: walked {walked:.1f}, {d1:.1f} blocks away")
         a.interact(cow["eid"]); time.sleep(.3)
         check(a.attached.get((cow["eid"], 1)) == -1 and (a.items(420) or a.count(420)), f"lead not undone {a.attached}")
         a.chat("/summon Cow"); a.wait_until(lambda c: len(c.mobs(92)) > 1, 3); other = [m for m in a.mobs(92) if m["eid"] != cow["eid"]][0]
@@ -346,6 +347,7 @@ def utility_items():
             t = text.encode()
             disp = b"\x08\x00\x04Name" + struct.pack(">H", len(t)) + t + b"\x00"
             return b"\x0a\x00\x00" + b"\x0a\x00\x07display" + disp + b"\x00"
+        p = a.ents[pig["eid"]]; a.tp(p["x"] + 1.5, Y, p["z"]); time.sleep(.3)
         hand(a, 421, count=1, nbt=named("Bouboule")); a.survive(); a.interact(pig["eid"]); time.sleep(.3)
         meta = a.ents[pig["eid"]].get("meta", {})
         check(meta.get(2) == "Bouboule" and a.inv[36][0] < 0, f"name tag: {meta}")

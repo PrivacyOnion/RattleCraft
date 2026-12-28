@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""RattleCraft v18: spawner, beacon, equipement mobs, chat couleurs,
+"""Rattlestone v18: spawner, beacon, equipement mobs, chat couleurs,
 resource pack (properties requis), banniere, wagonnet coffre,
 monument (setblock prismarine + tp), neige/meteo.
 Serveur frais avec server.properties resource-pack=https://example.invalid/pack.zip

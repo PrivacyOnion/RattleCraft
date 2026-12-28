@@ -7,7 +7,7 @@ Static checks run always against src/main.rt:
 - verifies no direct truncating conversion of player/mob/drop/command
   position variables remains in src/main.rt.
 
-Live checks run when RATTLECRAFT_BIN points to a compiled server binary:
+Live checks run when RATTLESTONE_BIN points to a compiled server binary:
 - starts a fresh server on an ephemeral port (!= 25566) in a temp directory
   and stops it by PID on exit;
 - bootstraps /op on the test player (matching current main behavior);
@@ -27,7 +27,7 @@ Live checks run when RATTLECRAFT_BIN points to a compiled server binary:
 Run static only:
     python3 tests/test_rc31_neg_coords.py
 Run static + live:
-    RATTLECRAFT_BIN=$PWD/target/release/rattlecraft python3 tests/test_rc31_neg_coords.py
+    RATTLESTONE_BIN=$PWD/target/release/rattlestone python3 tests/test_rc31_neg_coords.py
 """
 import math
 import os
@@ -582,16 +582,16 @@ def main():
     s_fail, s_total = run_static_checks()
     print(f"Static summary: {s_total - s_fail}/{s_total} passed")
 
-    bin_path = os.environ.get("RATTLECRAFT_BIN", "")
+    bin_path = os.environ.get("RATTLESTONE_BIN", "")
     l_fail, l_total = 0, 0
     if bin_path:
         if not os.path.isfile(bin_path) or not os.access(bin_path, os.X_OK):
-            print(f"FAIL [live]: RATTLECRAFT_BIN is not executable: {bin_path}")
+            print(f"FAIL [live]: RATTLESTONE_BIN is not executable: {bin_path}")
             return 1
         l_fail, l_total = run_live_checks(bin_path)
         print(f"Live summary: {l_total - l_fail}/{l_total} passed")
     else:
-        print("INFO [live]: skipped (set RATTLECRAFT_BIN to run live 4-quadrant tests)")
+        print("INFO [live]: skipped (set RATTLESTONE_BIN to run live 4-quadrant tests)")
 
     return 1 if (s_fail + l_fail) else 0
 

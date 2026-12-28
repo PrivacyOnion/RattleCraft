@@ -12,7 +12,7 @@
 
 ## Where things stand
 
-RattleCraft runs Minecraft 1.8.9. An audit of the scoreboard (RC-11) checked each green line against the test behind it: 177 of the 294 claimed features held up. Today 321 of 329 are proven, 2 wait for a real proof and 7 are out of reach for now. The server did not lose anything, the claim got honest.
+Rattlestone runs Minecraft 1.8.9. An audit of the scoreboard (RC-11) checked each green line against the test behind it: 177 of the 294 claimed features held up. Today 321 of 329 are proven, 2 wait for a real proof and 7 are out of reach for now. The server did not lose anything, the claim got honest.
 
 The next step is still **not more features**. It is making sure that what exists can be built by others, behaves as claimed, and holds up when something goes wrong.
 
@@ -76,7 +76,7 @@ In the tables below, ✅ is done and tested, 🟡 is partly done, ⬜ is open.
 
 > **Finish line:** every green line has a test that a real vanilla 1.8.9 server would also pass.
 
-The scoreboard dropped from 294 to 177 with the [audit](docs/audit-rc11-294-greens.md). That is the point: a lower number that is true is worth more. It lists the 117 lines to prove again.
+The scoreboard dropped from 294 to 177 with the RC-11 audit. That is the point: a lower number that is true is worth more. It left 117 lines to prove again.
 
 | Issue | Work | Priority | State |
 |:--|:--|:--:|:--|
@@ -184,6 +184,11 @@ riding, enchanted items, crafting, the enchanting table, the anvil, beacons, vil
 potions work. The block and item numbers come from
 [minecraft-data](https://github.com/PrismarineJS/minecraft-data) (`tools/gen_modern.py`).
 
+Newer content is added version by version. The blocks of 1.9 to 1.12 are in (`src/legacy.rt` gives 1.8.9
+players a look-alike), and so is 1.9 combat with the off hand, for modern players. Elytra, shulker boxes, observers, every block and item of 1.13 to 1.21 too (netherite included).
+New worlds get deepslate, copper, geodes, cherry groves, ancient debris and the two Nether forests.
+Next: what the new function blocks and items do, then mobs, more of the 1.18+ terrain and the world height.
+
 Still to do: a test with the official client, more entity details, and the worlds from -64 to 319 that the
 modern game expects.
 
@@ -206,4 +211,4 @@ modern game expects.
 4. Fix the code and run every suite.
 5. Update the scoreboard in the same pull request.
 
-Full descriptions of every item are in the [issue playbook](agents/CREATE-ISSUES.md#catalogue).
+Each item is tracked in the [issues](https://github.com/PrivacyOnion/Rattlestone/issues).

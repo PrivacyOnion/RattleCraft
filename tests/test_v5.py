@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Tests v5 RattleCraft: admin, scoreboard, equipes, commandes vanilla,
+"""Tests v5 Rattlestone: admin, scoreboard, equipes, commandes vanilla,
 gamerules, worldborder, achievements, plugins, wither, tab completion."""
 import os, sys, time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -31,8 +31,8 @@ def main():
     # plugin bienvenue (hook join ou chat bonjour)
     m = a.snapshot(); a.send_chat("bonjour tout le monde")
     t.step("plugin chat hook", chat_has(a, m, "Salut"))
-    m = a.snapshot(); a.send_chat("/rattlecraft")
-    t.step("plugin commande custom /rattlecraft", chat_has(a, m, "RattleCraft, un serveur"))
+    m = a.snapshot(); a.send_chat("/rattlestone")
+    t.step("plugin commande custom /rattlestone", chat_has(a, m, "Rattlestone, un serveur"))
     m = a.snapshot(); a.send_chat("/plugins")
     t.step("/plugins liste", chat_has(a, m, "regles"))
     # admin

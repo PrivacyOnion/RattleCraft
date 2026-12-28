@@ -1,0 +1,233 @@
+// Ecrire beaucoup de blocs d'un coup (/fill, /clone et les commandes
+// d'edition). set_block_dim envoie un paquet par bloc et relance la redstone a
+// chaque bloc d'air : ici un seul verrou, un paquet par chunk, et les
+// reactions seulement la ou quelque chose peut reagir.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use super::{
+    blocks, blocks_at_dim, broadcast_chunk, chunk_version_bump, edits_mut, write_varint,
+    harden, light_opacity, mech_schedule_many, observe, redstone_v3, schedule, tripwire_refresh,
+    World, MECH_EV_COMPARATOR, MECH_EV_DISPENSE, MECH_EV_FIRE, MECH_EV_FLUID, MECH_EV_GRAVITY,
+    MECH_EV_HOPPER, MECH_EV_REPEATER, MECH_EV_TORCH, MECH_OBSERVER,
+};
+
+const FAR: u8 = 0;
+const CHANGED: u8 = 1;
+const NEAR: u8 = 2;
+
+// Les blocs dont l'etat depend du courant : un changement a cote demande un
+// calcul de redstone.
+fn wired(id: u16) -> bool {
+    matches!(id, 23 | 25 | 27 | 28 | 29 | 33 | 46 | 54 | 55 | 66 | 69 | 70 | 71 | 72 | 75 | 76 | 77
+        | 84 | 92 | 93 | 94 | 96 | 118 | 123 | 124 | 131 | 137 | 143 | 146 | 147 | 148 | 149 | 150
+        | 151 | 152 | 154 | 157 | 158 | 165 | 167 | 178)
+}
+
+fn fluid(id: u16) -> bool { matches!(id, 8..=11) }
+fn falls(id: u16) -> bool { matches!(id, 12 | 13 | 145 | 122 | 252) }
+
+// Un liquide peut-il entrer dans cette case ?
+fn open_to(from: u16, to: u16) -> bool {
+    let id = to >> 4;
+    if to == 0 { return true; }
+    if fluid(id) { return (id <= 9) != (from <= 9); }
+    light_opacity(id) < 15
+}
+
+// Une boite autour des blocs changes, pour lire les voisins sans table.
+#[derive(Drop)]
+struct Around {
+    x0: i32, y0: i32, z0: i32,
+    w: i32, h: i32, d: i32,
+    flag: Vec<u8>,
+    state: Vec<u16>,
+}
+
+impl Around {
+    fn index(&self, x: i32, y: i32, z: i32) -> Option<usize> {
+        let (lx, ly, lz) = (x - self.x0, y - self.y0, z - self.z0);
+        if lx < 0 || ly < 0 || lz < 0 || lx >= self.w || ly >= self.h || lz >= self.d { return None; }
+        Some(((ly * self.d + lz) * self.w + lx) as usize)
+    }
+    fn flag(&self, x: i32, y: i32, z: i32) -> u8 {
+        self.index(x, y, z).and_then(|i| self.flag.get(i).copied()).unwrap_or(FAR)
+    }
+    fn state(&self, x: i32, y: i32, z: i32) -> u16 {
+        self.index(x, y, z).and_then(|i| self.state.get(i).copied()).unwrap_or(0)
+    }
+}
+
+// Rend le nombre de blocs qui ont vraiment change.
+pub fn set(world: &World, dim: i32, wanted: &[(i32, i32, i32, u16)]) -> usize {
+    let changed = put(world, dim, wanted);
+    if !changed.is_empty() { react(world, dim, &changed); }
+    changed.len()
+}
+
+// Sans reactions : les blocs restent tels quels (edition facon WorldEdit).
+pub fn place(world: &World, dim: i32, wanted: &[(i32, i32, i32, u16)]) -> usize {
+    put(world, dim, wanted).len()
+}
+
+fn put(world: &World, dim: i32, wanted: &[(i32, i32, i32, u16)]) -> Vec<(i32, i32, i32, u16, u16)> {
+    let cells: Vec<(i32, i32, i32)> = wanted.iter()
+        .filter(|c| c.1 >= 0 && c.1 <= 255).map(|c| (c.0, c.1, c.2)).collect();
+    let old = blocks_at_dim(world, dim, &cells);
+    let changed: Vec<(i32, i32, i32, u16, u16)> = wanted.iter()
+        .filter(|c| c.1 >= 0 && c.1 <= 255).zip(old.iter())
+        .filter(|(c, was)| c.3 != **was)
+        .map(|(c, was)| (c.0, c.1, c.2, c.3, *was)).collect();
+    if changed.is_empty() { return changed; }
+    let observers = write(world, dim, &changed);
+    send(world, dim, &changed);
+    if observers {
+        for c in changed.iter() { observe(world, dim, c.0, c.1, c.2); }
+    }
+    changed
+}
+
+fn write(world: &World, dim: i32, changed: &[(i32, i32, i32, u16, u16)]) -> bool {
+    let mut chunks: BTreeSet<(i32, i32)> = BTreeSet::new();
+    let mut g = world.lock();
+    for c in changed.iter() {
+        let (x, y, z, state) = (c.0, c.1, c.2, c.3);
+        edits_mut(&mut g, dim).insert((x, y, z), state);
+        chunks.insert((x.div_euclid(16), z.div_euclid(16)));
+        if state >> 4 == MECH_OBSERVER { g.observers = true; }
+        if state >> 4 == 151 || state >> 4 == 178 { g.day_sensors.insert((dim, x, y, z)); }
+        blocks::forget_in(&mut g, (x, y, z, dim), state >> 4);
+    }
+    for (cx, cz) in chunks.iter() { chunk_version_bump(&mut g, dim, cx * 16, cz * 16); }
+    g.dirty = true; g.dirty_seq = g.dirty_seq.wrapping_add(1);
+    g.observers
+}
+
+// Paquet 0x22 (Multi Block Change) : un par chunk touche.
+fn send(world: &World, dim: i32, changed: &[(i32, i32, i32, u16, u16)]) {
+    let mut chunks: BTreeMap<(i32, i32), Vec<(i32, i32, i32, u16, u16)>> = BTreeMap::new();
+    for c in changed.iter() {
+        chunks.entry((c.0.div_euclid(16), c.2.div_euclid(16))).or_insert_with(Vec::new).push(*c);
+    }
+    for ((cx, cz), list) in chunks.iter() {
+        let mut payload = Vec::with_capacity(12 + list.len() * 4);
+        payload.extend_from_slice(&cx.to_be_bytes());
+        payload.extend_from_slice(&cz.to_be_bytes());
+        write_varint(&mut payload, list.len() as u32);
+        for c in list.iter() {
+            payload.push((((c.0 & 15) << 4) | (c.2 & 15)) as u8);
+            payload.push(c.1 as u8);
+            write_varint(&mut payload, c.3 as u32);
+        }
+        broadcast_chunk(world, dim, *cx, *cz, 0x22, &payload);
+    }
+}
+
+fn around(world: &World, dim: i32, changed: &[(i32, i32, i32, u16, u16)]) -> Around {
+    let (mut lo, mut hi) = ((i32::MAX, i32::MAX, i32::MAX), (i32::MIN, i32::MIN, i32::MIN));
+    for c in changed.iter() {
+        lo = (lo.0.min(c.0), lo.1.min(c.1), lo.2.min(c.2));
+        hi = (hi.0.max(c.0), hi.1.max(c.1), hi.2.max(c.2));
+    }
+    let (w, h, d) = (hi.0 - lo.0 + 5, hi.1 - lo.1 + 5, hi.2 - lo.2 + 5);
+    let volume = (w as usize) * (h as usize) * (d as usize);
+    let mut a = Around { x0: lo.0 - 2, y0: lo.1 - 2, z0: lo.2 - 2, w, h, d,
+                         flag: vec![FAR; volume], state: vec![0; volume] };
+    for c in changed.iter() {
+        if let Some(i) = a.index(c.0, c.1, c.2) { if let Some(f) = a.flag.get_mut(i) { *f = CHANGED; } }
+    }
+    // Les cases a deux pas ou moins d'un changement.
+    for c in changed.iter() {
+        for dx in -2..=2i32 {
+            for dy in -2..=2i32 {
+                for dz in -2..=2i32 {
+                    if dx.abs() + dy.abs() + dz.abs() > 2 { continue; }
+                    if let Some(i) = a.index(c.0 + dx, c.1 + dy, c.2 + dz) {
+                        if let Some(f) = a.flag.get_mut(i) { if *f == FAR { *f = NEAR; } }
+                    }
+                }
+            }
+        }
+    }
+    let mut cells: Vec<(i32, i32, i32)> = Vec::new();
+    let mut slots: Vec<usize> = Vec::new();
+    for ly in 0..h { for lz in 0..d { for lx in 0..w {
+        let i = ((ly * d + lz) * w + lx) as usize;
+        let y = a.y0 + ly;
+        if a.flag.get(i).copied().unwrap_or(FAR) != FAR && y >= 0 && y <= 255 {
+            cells.push((a.x0 + lx, y, a.z0 + lz));
+            slots.push(i);
+        }
+    }}}
+    let states = blocks_at_dim(world, dim, &cells);
+    for (i, s) in slots.iter().zip(states.iter()) { if let Some(v) = a.state.get_mut(*i) { *v = *s; } }
+    a
+}
+
+const SIDES: [(i32, i32, i32); 6] = [(1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0), (0, 0, 1), (0, 0, -1)];
+
+fn react(world: &World, dim: i32, changed: &[(i32, i32, i32, u16, u16)]) {
+    let a = around(world, dim, changed);
+    let mut wires: Vec<(i32, i32, i32)> = Vec::new();
+    let mut ropes: Vec<(i32, i32, i32)> = Vec::new();
+    let mut events: Vec<(i32, u8, i32, i32, i32)> = Vec::new();
+    let mut sand: BTreeSet<(i32, i32, i32)> = BTreeSet::new();
+    let lava = if dim == -1 { 10 } else { 30 };
+    // De bas en haut : le sable pose sur du sable qui tombe tombe aussi.
+    for ly in 0..a.h { for lz in 0..a.d { for lx in 0..a.w {
+        let (x, y, z) = (a.x0 + lx, a.y0 + ly, a.z0 + lz);
+        let flag = a.flag(x, y, z);
+        if flag == FAR { continue; }
+        let state = a.state(x, y, z);
+        let id = state >> 4;
+        if wired(id) { wires.push((x, y, z)); }
+        if id == 131 || id == 132 { ropes.push((x, y, z)); }
+        let touched = flag == CHANGED || SIDES.iter().any(|s| a.flag(x + s.0, y + s.1, z + s.2) == CHANGED);
+        if !touched { continue; }
+        match id {
+            8..=11 => {
+                let open = SIDES.iter().filter(|s| s.1 <= 0)
+                    .any(|s| open_to(id, a.state(x + s.0, y + s.1, z + s.2)));
+                if open { events.push((if id <= 9 { 5 } else { lava }, MECH_EV_FLUID, x, y, z)); }
+            }
+            51 => events.push((30, MECH_EV_FIRE, x, y, z)),
+            93 | 94 => events.push((1, MECH_EV_REPEATER, x, y, z)),
+            149 | 150 => events.push((2, MECH_EV_COMPARATOR, x, y, z)),
+            75 | 76 => events.push((2, MECH_EV_TORCH, x, y, z)),
+            23 | 25 | 158 => events.push((1, MECH_EV_DISPENSE, x, y, z)),
+            154 => events.push((1, MECH_EV_HOPPER, x, y, z)),
+            60 => { if flag == CHANGED { schedule(world, 100, x, y, z, dim); } }
+            _ => {}
+        }
+        if falls(id) {
+            let below = a.state(x, y - 1, z);
+            if below == 0 || fluid(below >> 4) || below >> 4 == 51 || sand.contains(&(x, y - 1, z)) {
+                sand.insert((x, y, z));
+                events.push((2, MECH_EV_GRAVITY, x, y, z));
+            }
+        }
+    }}}
+    // Ce qui a disparu comptait peut-etre aussi.
+    for c in changed.iter() {
+        if wired(c.4 >> 4) { wires.push((c.0, c.1, c.2)); }
+        if c.4 >> 4 == 131 || c.4 >> 4 == 132 { ropes.push((c.0, c.1, c.2)); }
+    }
+    mech_schedule_many(world, dim, &events);
+    // Les torches, fleurs ou rails qui ont perdu leur support.
+    for c in changed.iter() {
+        if c.3 != 0 { continue; }
+        let held = SIDES.iter().any(|s| a.state(c.0 + s.0, c.1 + s.1, c.2 + s.2) != 0);
+        if held { blocks::settle(world, dim, c.0, c.1, c.2); }
+    }
+    for c in changed.iter() {
+        if matches!(c.3 >> 4, 8 | 9 | 252) { harden(world, dim, c.0, c.1, c.2, c.3); }
+    }
+    for p in ropes.iter() { tripwire_refresh(world, dim, p.0, p.1, p.2); }
+    // Un calcul de redstone couvre une grande boite : un par groupe suffit.
+    let mut done: Vec<(i32, i32, i32)> = Vec::new();
+    for p in wires.iter() {
+        if done.iter().any(|q| (p.0 - q.0).abs() <= 8 && (p.1 - q.1).abs() <= 4 && (p.2 - q.2).abs() <= 8) { continue; }
+        done.push(*p);
+        redstone_v3(world, dim, p.0, p.1, p.2);
+    }
+}

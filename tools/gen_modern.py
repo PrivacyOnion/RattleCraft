@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Builds src/modern.txt, the tables that let 1.21.1 clients play.
+"""Builds src/modern.txt, the tables that let 1.20.6 and 1.21.1 clients play.
 
 The numbers come from PrismarineJS minecraft-data (MIT), which is not part of
 this repository:
@@ -17,6 +17,12 @@ One line per table entry, the first word says what it is:
     C <1.21.1 block state> <block> <family> <mask>   states that join their neighbours
     R <hex>   body of one Registry Data packet
     T <hex>   body of the Update Tags packet
+
+1.20.6 shares the packet, block and entity numbers of 1.21.1. What differs:
+
+    O <1.21.1 item id> <1.20.6 item id>
+    n <1.8 enchantment> <1.20.6 enchantment id>   (built into the client there)
+    r <hex>   body of one Registry Data packet for 1.20.6
 """
 import json
 import struct
@@ -188,6 +194,8 @@ def entity_table():
             out.append((f"{prefix}{old}", ENTITIES[name]))
     out.append(("player", ENTITIES["player"]))
     out.append(("lightning", ENTITIES["lightning_bolt"]))
+    # la fusee qui pousse un joueur en elytres ; sans elle le client voit un allay
+    out.append(("firework_rocket", ENTITIES["firework_rocket"]))
     return out
 
 
@@ -300,8 +308,20 @@ def enchantment_table():
     return [(old, names.index(name)) for old, name in sorted(ENCHANTMENTS.items())]
 
 
-def registries():
-    for rid, reg in CODEC.items():
+def older_items():
+    """1.21.1 item ids that 1.20.6 numbers differently; items it lacks look like stone."""
+    old = {i["name"]: i["id"] for i in load("1.20.5/items.json")}
+    return [(new, old.get(name, old["stone"])) for name, new in sorted(ITEMS.items(), key=lambda e: e[1])
+            if old.get(name, old["stone"]) != new]
+
+
+def older_enchantments():
+    old = {e["name"]: e["id"] for e in load("1.20.5/enchantments.json")}
+    return [(number, old[name]) for number, name in sorted(ENCHANTMENTS.items())]
+
+
+def registries(codec=CODEC):
+    for rid, reg in codec.items():
         entries = reg["entries"]
         body = string(rid) + varint(len(entries))
         for e in entries:
@@ -351,6 +371,13 @@ def main():
     lines += [f"C {s} {g} {f} {m}" for s, g, f, m in connecting_states()]
     lines += [f"R {body.hex()}" for body in registries()]
     lines.append(f"T {tags().hex()}")
+    lines += [f"O {new} {old}" for new, old in older_items()]
+    lines += [f"n {number} {new}" for number, new in older_enchantments()]
+    older = load("1.20.5/loginPacket.json")["dimensionCodec"]
+    for rid in ("minecraft:worldgen/biome", "minecraft:dimension_type"):
+        # the M table and the dimension numbers are shared by both versions
+        assert [e["key"] for e in older[rid]["entries"]] == [e["key"] for e in CODEC[rid]["entries"]], rid
+    lines += [f"r {body.hex()}" for body in registries(older)]
     (ROOT / "src" / "modern.txt").write_text("\n".join(lines) + "\n")
     print(f"src/modern.txt: {len(lines)} lines")
 

@@ -1,13 +1,15 @@
 #!/usr/bin/env python3
-"""RC-06: a world saved under the old name (aura-rattle-state.txt) opens without loss.
+"""RC-06: a world saved in an earlier form (a single file, old names included) opens without loss.
 
 Checks, on a real server:
-  a) the old save is loaded, and the next save writes rattlecraft-state.txt
+  a) the old save is loaded, and the next save writes the save folder
      with the same block, while the old file keeps every byte;
   b) once the new save exists, the old one is ignored;
-  c) a damaged old save falls back to its own .bak.
+  c) a damaged old save falls back to its own .bak;
+  d) a rattlecraft-state.txt save is loaded, wins over an aura-rattle one, and stays untouched;
+  e) a rattlestone-state.txt world becomes the folder, and the file is moved to old-save/.
 
-    RATTLECRAFT_BIN=$PWD/target/release/rattlecraft python3 tests/test_rc06_migration.py
+    RATTLESTONE_BIN=$PWD/target/release/rattlestone python3 tests/test_rc06_migration.py
 """
 import os
 import shutil
@@ -17,8 +19,10 @@ import tempfile
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from _server_bin import require_server_bin
 import test_rc32_atomic_save as rc32
+from _savefile import read_save
 
-OLD, NEW = "aura-rattle-state.txt", "rattlecraft-state.txt"
+OLD, SINGLE = "aura-rattle-state.txt", "rattlestone-state.txt"
+CRAFT = "rattlecraft-state.txt"  # the name used from the first rename to the second
 POS = "20 70 20"
 IRON, GOLD = 42, 41
 RESULTS = []
@@ -72,9 +76,9 @@ def main():
         write(d, OLD, save(IRON))
         ok, seen = block_there(d, IRON, then_save=True)
         check("a) old save is loaded", ok, seen)
-        new = read(d, NEW)
-        check("a) next save uses the new name and keeps the block",
-              new is not None and f"E 0 {POS} {IRON << 4}\n" in new, (new or "")[:200])
+        new = read_save(d)
+        check("a) next save is the save folder and keeps the block",
+              f"E 0 {POS} {IRON << 4}\n" in new, new[:200])
         check("a) old file is untouched", read(d, OLD) == save(IRON))
 
         write(d, OLD, save(GOLD))
@@ -87,6 +91,27 @@ def main():
         write(d, OLD + ".bak", save(GOLD))
         ok, seen = block_there(d, GOLD)
         check("c) damaged old save falls back to its .bak", ok, seen)
+
+        d = tempfile.mkdtemp(prefix="rc06_")
+        dirs.append(d)
+        write(d, OLD, save(GOLD))
+        write(d, CRAFT, save(IRON))
+        ok, seen = block_there(d, IRON, then_save=True)
+        check("d) the later old name wins", ok, seen)
+        new = read_save(d)
+        check("d) it is saved in the save folder", f"E 0 {POS} {IRON << 4}\n" in new, new[:200])
+        check("d) old files are untouched", read(d, CRAFT) == save(IRON) and read(d, OLD) == save(GOLD))
+
+        d = tempfile.mkdtemp(prefix="rc06_")
+        dirs.append(d)
+        write(d, SINGLE, save(GOLD))
+        ok, seen = block_there(d, GOLD, then_save=True)
+        check("e) a single-file world is loaded", ok, seen)
+        check("e) it becomes the save folder", f"E 0 {POS} {GOLD << 4}\n" in read_save(d), read_save(d)[:200])
+        check("e) the single file is moved aside, not destroyed",
+              read(d, SINGLE) is None and read(d, os.path.join("old-save", SINGLE)) == save(GOLD), os.listdir(d))
+        ok, seen = block_there(d, GOLD)
+        check("e) the world is there after a restart", ok, seen)
     finally:
         for d in dirs:
             shutil.rmtree(d, ignore_errors=True)

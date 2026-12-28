@@ -1,4 +1,4 @@
-# Plugins RattleCraft
+# Plugins Rattlestone
 
 ## Un plugin en cinq minutes
 
@@ -24,7 +24,7 @@ Exemples fournis dans `plugins/` :
 | `economy.txt` | pièces gagnées en minant, `/balance`, `/pay` |
 | `home.txt` | `/sethome`, `/home` |
 | `kit.txt` | `/kit`, une fois par heure |
-| `welcome.txt` | message d'accueil, `/rattlecraft` |
+| `welcome.txt` | message d'accueil, `/rattlestone` |
 
 
 Plugins = fichiers texte `plugins/*.aura` (ou `.txt`), une règle par
@@ -79,7 +79,7 @@ msg contains mot | msg starts /prefixe      (insensible à la casse)
 block==46 | block!=7 | item==267 | dim==-1 | gamemode==0
 health<5 | x>-17 | x<17 | y>=64 | z<=100    (== != < > <= >=)
 var:compteur>=10                            (variable du plugin)
-perm:rattlecraft.vip                               (node du joueur, op = tout)
+perm:rattlestone.vip                               (node du joueur, op = tout)
 arg1==maison                                (argument de commande)
 chance:25                                   (% déterministe tick+joueur)
 ```
@@ -109,7 +109,7 @@ Placeholders dans les textes : `{player} {msg} {x} {y} {z} {dim}
 ## Commandes custom
 
 ```
-command /pet perm rattlecraft.pet do spawn 95 ~+2 ~ ~ ; tell Un loup !
+command /pet perm rattlestone.pet do spawn 95 ~+2 ~ ~ ; tell Un loup !
 ```
 
 - `perm <node>` optionnel : joueur sans le node (et non-op) reçoit
