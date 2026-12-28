@@ -1,0 +1,316 @@
+// Edition facon WorldEdit : deux coins (//pos1, //pos2, ou la hache en bois :
+// clic gauche puis clic droit), puis //set, //replace, //copy, //paste,
+// //undo... Reserve aux operateurs. Comme WorldEdit, les blocs sont poses tels
+// quels : le sable ne tombe pas et l'eau ne coule pas toute seule.
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, OnceLock};
+
+use super::{admin_block_id, admin_lower, blocks_at_dim, bulk, chat_payload, send_packet,
+            spawn_drop_stack, World};
+use super::net;
+
+const MAX: i64 = 500_000;
+const UNDO_STEPS: usize = 15;
+const UNDO_CELLS: usize = 1_500_000;
+pub const WAND: i16 = 271; // hache en bois
+
+type Cell = (i32, i32, i32, u16);
+type Pos = (i32, i32, i32);
+
+#[derive(Drop)]
+struct Step { dim: i32, cells: Vec<Cell> }
+
+#[derive(Drop)]
+struct Session {
+    pos1: Option<(i32, i32, i32, i32)>, // x, y, z, dimension
+    pos2: Option<(i32, i32, i32, i32)>,
+    clip: Vec<Cell>, // relatif a la place du joueur au moment de la copie
+    undo: Vec<Step>,
+    redo: Vec<Step>,
+}
+
+impl Session {
+    fn new() -> Session { Session { pos1: None, pos2: None, clip: Vec::new(), undo: Vec::new(), redo: Vec::new() } }
+}
+
+static SESSIONS: OnceLock<Mutex<HashMap<String, Session>>> = OnceLock::new();
+
+fn with<R>(name: &str, work: impl FnOnce(&mut Session) -> R) -> R {
+    let mut all = SESSIONS.get_or_init(|| Mutex::new(HashMap::new())).lock();
+    work(all.entry(name.to_string()).or_insert_with(Session::new))
+}
+
+fn say(tx: &Arc<net::Link>, text: &str) {
+    let _ = send_packet(tx, true, 0x02, &chat_payload(text));
+}
+
+/// Un coin de la selection, par la commande ou la hache.
+pub fn select(tx: &Arc<net::Link>, name: &str, which: u8, at: Pos, dim: i32) {
+    with(name, |s| {
+        let corner = Some((at.0, at.1, at.2, dim));
+        if which == 1 { s.pos1 = corner; } else { s.pos2 = corner; }
+    });
+    let size = bounds(name).map(|(lo, hi, _)| format!(" ({} blocs)", volume(lo, hi))).unwrap_or_default();
+    say(tx, &format!("Coin {} : {} {} {}{}", which, at.0, at.1, at.2, size));
+}
+
+fn bounds(name: &str) -> Option<(Pos, Pos, i32)> {
+    let (a, b) = with(name, |s| (s.pos1, s.pos2));
+    let (a, b) = (a?, b?);
+    if a.3 != b.3 { return None; }
+    Some(((a.0.min(b.0), a.1.min(b.1).max(0), a.2.min(b.2)),
+          (a.0.max(b.0), a.1.max(b.1).min(255), a.2.max(b.2)), a.3))
+}
+
+fn volume(lo: Pos, hi: Pos) -> i64 {
+    (hi.0 as i64 - lo.0 as i64 + 1).max(0) * (hi.1 as i64 - lo.1 as i64 + 1).max(0)
+        * (hi.2 as i64 - lo.2 as i64 + 1).max(0)
+}
+
+fn region(lo: Pos, hi: Pos) -> Vec<Pos> {
+    let mut out = Vec::new();
+    for y in lo.1..=hi.1 { for z in lo.2..=hi.2 { for x in lo.0..=hi.0 { out.push((x, y, z)); } } }
+    out
+}
+
+// "stone", "wool:14", "35:14" : identifiant et donnee reunis.
+fn parse_block(raw: &str) -> Option<u16> {
+    let text = admin_lower(raw);
+    let text = text.strip_prefix("minecraft:").unwrap_or(&text);
+    let (name, data) = match text.split_once(':') {
+        Some((n, d)) => (n, d.parse::<u16>().ok()?),
+        None => (text, 0),
+    };
+    if data > 15 { return None; }
+    let id = admin_block_id(name)?;
+    Some(if id == 0 { 0 } else { (id << 4) | data })
+}
+
+// Ecrit et retient ce qu'il y avait, pour //undo.
+fn apply(world: &World, name: &str, dim: i32, wanted: Vec<Cell>) -> usize {
+    let cells: Vec<Pos> = wanted.iter().map(|c| (c.0, c.1, c.2)).collect();
+    let before = blocks_at_dim(world, dim, &cells);
+    let mut old: Vec<Cell> = Vec::new();
+    let mut new: Vec<Cell> = Vec::new();
+    for (c, was) in wanted.iter().zip(before.iter()) {
+        if c.1 < 0 || c.1 > 255 || c.3 == *was { continue; }
+        old.push((c.0, c.1, c.2, *was));
+        new.push(*c);
+    }
+    let count = bulk::place(world, dim, &new);
+    if count > 0 {
+        with(name, |s| {
+            s.undo.push(Step { dim, cells: old });
+            s.redo.clear();
+            while s.undo.len() > UNDO_STEPS
+                || (s.undo.len() > 1 && s.undo.iter().map(|u| u.cells.len()).sum::<usize>() > UNDO_CELLS) {
+                s.undo.remove(0);
+            }
+        });
+    }
+    count
+}
+
+// //undo et //redo : rejouer un pas et garder son inverse.
+fn replay(world: &World, name: &str, back: bool) -> Option<usize> {
+    let step = with(name, |s| if back { s.undo.pop() } else { s.redo.pop() })?;
+    let cells: Vec<Pos> = step.cells.iter().map(|c| (c.0, c.1, c.2)).collect();
+    let now: Vec<Cell> = cells.iter().zip(blocks_at_dim(world, step.dim, &cells).iter())
+        .map(|(p, st)| (p.0, p.1, p.2, *st)).collect();
+    let count = bulk::place(world, step.dim, &step.cells);
+    let inverse = Step { dim: step.dim, cells: now };
+    with(name, |s| if back { s.redo.push(inverse) } else { s.undo.push(inverse) });
+    Some(count)
+}
+
+// Un quart de tour dans le sens des aiguilles : les blocs orientes suivent.
+fn turn(state: u16) -> u16 {
+    let (id, meta) = (state >> 4, state & 15);
+    let low = meta & 3;
+    let meta = match id {
+        53 | 67 | 108 | 109 | 114 | 128 | 134 | 135 | 136 | 156 | 163 | 164 | 180 =>
+            (meta & !3) | [2u16, 3, 1, 0].get(low as usize).copied().unwrap_or(0),
+        17 | 162 => match meta & 12 { 4 => low | 8, 8 => low | 4, _ => meta },
+        50 | 75 | 76 => match meta { 1 => 3, 3 => 2, 2 => 4, 4 => 1, other => other },
+        23 | 29 | 33 | 34 | 54 | 61 | 62 | 65 | 68 | 130 | 146 | 154 | 158 | 177 =>
+            (meta & 8) | match meta & 7 { 2 => 5, 5 => 3, 3 => 4, 4 => 2, other => other },
+        26 | 86 | 91 | 93 | 94 | 107 | 149 | 150 | 183..=187 => (meta & !3) | ((low + 1) & 3),
+        64 | 71 | 193..=197 => if meta & 8 != 0 { meta } else { (meta & !3) | ((low + 1) & 3) },
+        63 | 176 => (meta + 4) & 15,
+        _ => meta,
+    };
+    (id << 4) | meta
+}
+
+// Vers ou le joueur regarde, pour //stack.
+fn facing(yaw: f32, pitch: f32) -> Pos {
+    if pitch < -45.0 { return (0, 1, 0); }
+    if pitch > 45.0 { return (0, -1, 0); }
+    let a = yaw.rem_euclid(360.0);
+    if a >= 315.0 || a < 45.0 { (0, 0, 1) } else if a < 135.0 { (-1, 0, 0) }
+    else if a < 225.0 { (0, 0, -1) } else { (1, 0, 0) }
+}
+
+// Boule ou cylindre autour de `at` ; `hollow` ne garde que la paroi.
+fn round(at: Pos, radius: i32, height: Option<i32>, hollow: bool) -> Vec<Pos> {
+    let limit = (radius as f64 + 0.5) * (radius as f64 + 0.5);
+    let inside = |x: i32, y: i32, z: i32| -> bool {
+        let flat = (x * x + z * z) as f64;
+        match height { Some(h) => flat <= limit && y >= 0 && y < h, None => flat + (y * y) as f64 <= limit }
+    };
+    let (bottom, top) = match height { Some(h) => (0, h - 1), None => (-radius, radius) };
+    let mut out = Vec::new();
+    for y in bottom..=top {
+        for z in -radius..=radius {
+            for x in -radius..=radius {
+                if !inside(x, y, z) { continue; }
+                // Un cylindre creux reste ouvert en haut et en bas.
+                let wall = !inside(x + 1, y, z) || !inside(x - 1, y, z) || !inside(x, y, z + 1) || !inside(x, y, z - 1)
+                    || (height.is_none() && (!inside(x, y + 1, z) || !inside(x, y - 1, z)));
+                if hollow && !wall { continue; }
+                out.push((at.0 + x, at.1 + y, at.2 + z));
+            }
+        }
+    }
+    out
+}
+
+const HELP: &str = "//wand //pos1 //pos2 //set //replace //walls //outline //size //count //copy //cut //paste [-a] //rotate //stack //sphere //hsphere //cyl //hcyl //undo //redo";
+
+pub fn command(world: &World, tx: &Arc<net::Link>, name: &str, parts: &[&str],
+               at: (f64, f64, f64), yaw: f32, pitch: f32, dim: i32) {
+    let cmd = admin_lower(parts.first().copied().unwrap_or(""));
+    let arg = |i: usize| -> &str { parts.get(i).copied().unwrap_or("") };
+    let feet = (at.0.floor() as i32, at.1.floor() as i32, at.2.floor() as i32);
+    match cmd.as_str() {
+        "//help" => say(tx, HELP),
+        "//wand" => {
+            spawn_drop_stack(world, WAND, 0, 1, 0, at.0, at.1 + 0.5, at.2, dim, 0, 0.0, 0.1, 0.0);
+            say(tx, "Hache en bois : clic gauche = coin 1, clic droit = coin 2");
+        }
+        "//pos1" | "//pos2" => {
+            let given = (arg(1).parse::<i32>(), arg(2).parse::<i32>(), arg(3).parse::<i32>());
+            let spot = match given { (Ok(x), Ok(y), Ok(z)) => (x, y, z), _ => feet };
+            select(tx, name, if cmd == "//pos1" { 1 } else { 2 }, spot, dim);
+        }
+        "//desel" => { with(name, |s| { s.pos1 = None; s.pos2 = None; }); say(tx, "Selection effacee"); }
+        "//undo" | "//redo" => {
+            match replay(world, name, cmd == "//undo") {
+                Some(n) => say(tx, &format!("{} bloc(s) remis", n)),
+                None => say(tx, "Rien a defaire"),
+            }
+        }
+        "//paste" => {
+            let skip_air = arg(1) == "-a";
+            let wanted: Vec<Cell> = with(name, |s| s.clip.iter()
+                .filter(|c| !(skip_air && c.3 == 0))
+                .map(|c| (feet.0 + c.0, feet.1 + c.1, feet.2 + c.2, c.3)).collect());
+            if wanted.is_empty() { say(tx, "Presse-papiers vide : //copy d'abord"); return; }
+            let n = apply(world, name, dim, wanted);
+            say(tx, &format!("{} bloc(s) colles", n));
+        }
+        "//rotate" => {
+            let angle = arg(1).parse::<i32>().unwrap_or(90);
+            if angle % 90 != 0 { say(tx, "Usage: //rotate 90|180|270"); return; }
+            let quarters = angle.rem_euclid(360) / 90;
+            let n = with(name, |s| {
+                for _ in 0..quarters {
+                    for c in s.clip.iter_mut() { *c = (-c.2, c.1, c.0, turn(c.3)); }
+                }
+                s.clip.len()
+            });
+            say(tx, &format!("Presse-papiers tourne de {} degres ({} blocs)", angle.rem_euclid(360), n));
+        }
+        "//sphere" | "//hsphere" | "//cyl" | "//hcyl" => {
+            let block = parse_block(arg(1));
+            let radius = arg(2).parse::<i32>().unwrap_or(0);
+            let tall = if cmd.ends_with("cyl") { Some(arg(3).parse::<i32>().unwrap_or(1).clamp(1, 255)) } else { None };
+            match block {
+                Some(state) if radius >= 1 && radius <= 48 => {
+                    if tall.map_or(false, |h| 4 * radius as i64 * radius as i64 * h as i64 > MAX * 2) {
+                        say(tx, "Forme trop grande"); return;
+                    }
+                    let wanted: Vec<Cell> = round(feet, radius, tall, cmd.starts_with("//h"))
+                        .iter().map(|p| (p.0, p.1, p.2, state)).collect();
+                    let n = apply(world, name, dim, wanted);
+                    say(tx, &format!("{} bloc(s) poses", n));
+                }
+                _ => say(tx, &format!("Usage: {} <bloc> <rayon 1-48>{}", cmd, if tall.is_some() { " [hauteur]" } else { "" })),
+            }
+        }
+        "//set" | "//replace" | "//walls" | "//outline" | "//size" | "//count" | "//copy" | "//cut" | "//stack" => {
+            let (lo, hi, selected) = match bounds(name) {
+                Some(b) => b,
+                None => { say(tx, "Choisis deux coins : //pos1 et //pos2, ou //wand"); return; }
+            };
+            let size = volume(lo, hi);
+            if cmd == "//size" {
+                say(tx, &format!("{} x {} x {} = {} blocs", hi.0 - lo.0 + 1, hi.1 - lo.1 + 1, hi.2 - lo.2 + 1, size));
+                return;
+            }
+            if size > MAX { say(tx, &format!("Selection trop grande : {} blocs, {} au plus", size, MAX)); return; }
+            match cmd.as_str() {
+                "//set" | "//walls" | "//outline" => match parse_block(arg(1)) {
+                    Some(state) => {
+                        let wanted: Vec<Cell> = region(lo, hi).iter().filter(|p| {
+                            let side = p.0 == lo.0 || p.0 == hi.0 || p.2 == lo.2 || p.2 == hi.2;
+                            cmd == "//set" || side || (cmd == "//outline" && (p.1 == lo.1 || p.1 == hi.1))
+                        }).map(|p| (p.0, p.1, p.2, state)).collect();
+                        let n = apply(world, name, selected, wanted);
+                        say(tx, &format!("{} bloc(s) changes", n));
+                    }
+                    None => say(tx, &format!("Usage: {} <bloc[:donnee]>", cmd)),
+                },
+                "//replace" | "//count" => {
+                    // Sans donnee precisee, toutes les variantes du bloc comptent.
+                    let from = parse_block(arg(1));
+                    let exact = arg(1).rsplit(':').next().map_or(false, |d| d.parse::<u16>().is_ok() && arg(1).contains(':'));
+                    let to = parse_block(arg(2));
+                    let from = match from {
+                        Some(f) => f,
+                        None => { say(tx, "Usage: //count <bloc> | //replace <de> <vers>"); return; }
+                    };
+                    let cells = region(lo, hi);
+                    let found: Vec<Pos> = cells.iter().zip(blocks_at_dim(world, selected, &cells).iter())
+                        .filter(|(_, st)| if exact { **st == from } else { **st >> 4 == from >> 4 })
+                        .map(|(p, _)| *p).collect();
+                    if cmd == "//count" { say(tx, &format!("{} bloc(s)", found.len())); return; }
+                    match to {
+                        Some(state) => {
+                            let n = apply(world, name, selected, found.iter().map(|p| (p.0, p.1, p.2, state)).collect());
+                            say(tx, &format!("{} bloc(s) remplaces", n));
+                        }
+                        None => say(tx, "Usage: //replace <de> <vers>"),
+                    }
+                }
+                "//copy" | "//cut" => {
+                    let cells = region(lo, hi);
+                    let clip: Vec<Cell> = cells.iter().zip(blocks_at_dim(world, selected, &cells).iter())
+                        .map(|(p, st)| (p.0 - feet.0, p.1 - feet.1, p.2 - feet.2, *st)).collect();
+                    let n = clip.len();
+                    with(name, |s| s.clip = clip);
+                    if cmd == "//cut" { apply(world, name, selected, cells.iter().map(|p| (p.0, p.1, p.2, 0)).collect()); }
+                    say(tx, &format!("{} bloc(s) {}", n, if cmd == "//cut" { "coupes" } else { "copies" }));
+                }
+                _ => {
+                    let times = arg(1).parse::<i32>().unwrap_or(1).clamp(1, 64);
+                    if size * times as i64 > MAX { say(tx, "Trop de blocs pour //stack"); return; }
+                    let dir = facing(yaw, pitch);
+                    let step = (dir.0 * (hi.0 - lo.0 + 1), dir.1 * (hi.1 - lo.1 + 1), dir.2 * (hi.2 - lo.2 + 1));
+                    let cells = region(lo, hi);
+                    let states = blocks_at_dim(world, selected, &cells);
+                    let mut wanted: Vec<Cell> = Vec::new();
+                    for k in 1..=times {
+                        for (p, st) in cells.iter().zip(states.iter()) {
+                            wanted.push((p.0 + step.0 * k, p.1 + step.1 * k, p.2 + step.2 * k, *st));
+                        }
+                    }
+                    let n = apply(world, name, selected, wanted);
+                    say(tx, &format!("{} bloc(s) empiles", n));
+                }
+            }
+        }
+        _ => say(tx, HELP),
+    }
+}

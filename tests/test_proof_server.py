@@ -181,6 +181,52 @@ def monitoring():
     return "60 pigs spawned over several ticks, the TPS bar shows, and the profile names where the time went"
 
 
+@proof("Édition façon WorldEdit (//set, //copy, //paste, //undo, hache)")
+def worldedit():
+    with Arena(size=20) as w:
+        a = w.a
+        def say(command, expect):
+            n = len(a.chats); a.chat(command)
+            check(a.wait_until(lambda c: any(expect in m for m in c.chats[n:]), 15),
+                  f"{command}: {a.chats[n:]}")
+        h = Y + 8
+        is_block = lambda pos, bid, meta=None: check(a.wait_block(pos, bid, 6, meta=meta),
+                                                      f"{pos}: {a.block(*pos)}, not {bid}")
+        say(f"//pos1 2 {h} 2", "Coin 1")
+        say(f"//pos2 5 {h + 2} 4", "36 blocs")
+        say("//size", "4 x 3 x 3")
+        say("//set stone", "36 bloc(s) changes")
+        is_block((5, h + 2, 4), 1)
+        say("//replace stone wool:14", "36 bloc(s) remplaces")
+        is_block((2, h, 2), 35, 14)
+        say("//walls glass", "bloc(s) changes")
+        is_block((3, h + 1, 3), 35)
+        is_block((2, h + 1, 3), 20)
+        say("//undo", "remis"); is_block((2, h + 1, 3), 35)
+        say("//redo", "remis"); is_block((2, h + 1, 3), 20)
+        # A stair copied and turned a quarter still faces the right way.
+        say(f"//pos1 10 {h} 10", "Coin 1"); say(f"//pos2 10 {h} 10", "Coin 2")
+        say("//set 53", "1 bloc(s)")          # ascends east
+        a.tp(10.5, h, 8.5)
+        say("//copy", "1 bloc(s) copies")     # two blocks south of the player
+        say("//rotate 90", "tourne")
+        say("//paste", "1 bloc(s) colles")
+        is_block((8, h, 8), 53, 2)            # two blocks west, ascends south
+        say(f"//pos1 14 {h} 2", "Coin 1"); say(f"//pos2 14 {h} 2", "Coin 2")
+        say("//set sand", "1 bloc(s)")
+        time.sleep(1)
+        is_block((14, h, 2), 12)              # edits do not fall
+        say("//sphere 41 3", "bloc(s) poses")
+        # The wooden axe: left click marks a corner and breaks nothing.
+        a.tp(4.5, Y, 8.5); a.give(36, 271); a.hold(0)
+        n = len(a.chats); a.dig(0, 4, FLOOR, 9, 1)
+        check(a.wait_until(lambda c: any("Coin 1 : 4" in m for m in c.chats[n:]), 5), a.chats[n:])
+        is_block((4, FLOOR, 9), 1)
+        n = len(a.chats); a.use_on((6, FLOOR, 9))
+        check(a.wait_until(lambda c: any("Coin 2 : 6" in m for m in c.chats[n:]), 5), a.chats[n:])
+    return "selection by command and axe, set, replace, walls, undo, redo, copy, turned paste, sphere"
+
+
 @proof("Skins des joueurs")
 def skins():
     with Arena(size=8) as w:

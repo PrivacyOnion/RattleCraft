@@ -1792,7 +1792,7 @@ pub fn debug_profiler_report(ticks_elapsed: u64, avg_mspt: f64) -> String {
 
 /// Toutes les commandes du serveur, pour la completion et pour la liste que
 /// recoit un client 1.21.1.
-pub const COMMANDS: [&str; 85] = [
+pub const COMMANDS: [&str; 107] = [
     "/achievement","/aide","/ban","/ban-ip","/banlist","/blockdata","/clear","/clone",
     "/commandblock","/debug","/defaultgamemode","/deop","/difficulty","/donner","/effect",
     "/enchant","/end","/entitydata","/execute","/export-anvil","/feed","/fill","/gamemode",
@@ -1804,6 +1804,8 @@ pub const COMMANDS: [&str; 85] = [
     "/teleport","/tell","/tellraw","/testfor","/testforblock","/testforblocks","/time",
     "/title","/tp","/tps","/trade","/trigger","/unban","/vehicle","/w","/weather",
     "/whitelist","/worldborder","/xp","/loopspawn","/profiler","/spark","/tpsbar",
+    "//copy","//count","//cut","//cyl","//desel","//hcyl","//help","//hsphere","//outline","//paste","//pos1",
+    "//pos2","//redo","//replace","//rotate","//set","//size","//sphere","//stack","//undo","//walls","//wand",
 ];
 
 const GAMERULES: [&str; 16] = [
@@ -1857,7 +1859,7 @@ pub fn tab_complete_1to1(input: &str, players: &[String]) -> Vec<String> {
     };
     if !words.is_empty() {
         for w in words.iter() { offer(&mut matches, w, &low); }
-    } else if first == "/summon" && parts.len() == 2 {
+    } else if (first == "/summon" || first == "/loopspawn") && parts.len() == 2 {
         for id in all_mob_ids_1to1().iter() {
             if let Some(spec) = mob_spec_1to1(*id) { offer(&mut matches, spec.name, &low); }
         }

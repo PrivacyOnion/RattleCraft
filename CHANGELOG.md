@@ -42,6 +42,8 @@ called AURA-Rattle, are in [docs/history](docs/history/CHANGELOG-aura-v2-v26.md)
 
 ### Added
 
+- **WorldEdit-like commands** for operators: `//wand`, `//set`, `//replace`, `//walls`, `//copy`,
+  `//paste`, `//rotate`, `//stack`, `//sphere`, `//cyl`, `//undo`, `//redo`.
 - **TNT no longer stalls the server**: each ray step of an explosion searched the whole list of nearby
   blocks. With 1,000 TNT the worst tick goes from 168 ms to 23 ms, and server CPU from 4.2 s to 0.6 s.
 - **`/profiler`** (or `/spark`) records where tick time goes and writes a report to `profils/`, **`/tpsbar`**

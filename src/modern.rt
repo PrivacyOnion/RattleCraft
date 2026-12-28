@@ -779,7 +779,7 @@ fn command_tree() -> Vec<u8> {
     for n in 0..count { w = w.varint(1 + n * 2); }
     for (n, name) in names.iter().enumerate() {
         // Mot executable avec un enfant.
-        w = w.u8(0x05).varint(1).varint(2 + n as u32 * 2).string(name.trim_start_matches('/'));
+        w = w.u8(0x05).varint(1).varint(2 + n as u32 * 2).string(&name[1..]);
         // Argument executable avec suggestions : "brigadier:string" (5), tout
         // le reste de la ligne (2).
         w = w.u8(0x16).varint(0).string("args").varint(5).varint(2).string("minecraft:ask_server");

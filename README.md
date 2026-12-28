@@ -50,14 +50,14 @@ The target is simple to state and hard to reach: **behave exactly like vanilla 1
 
 ## Size
 
-**99,286 lines** of code and documentation.
+**99,688 lines** of code and documentation.
 
 | Part | Files | Lines |
 |:--|--:|--:|
-| The server, in Rattle | 31 | 63,273 |
-| Tests, tools and benchmark, in Python | 81 | 31,656 |
-| Documentation | 14 | 4,357 |
-| **Total** | **126** | **99,286** |
+| The server, in Rattle | 32 | 63,612 |
+| Tests, tools and benchmark, in Python | 81 | 31,702 |
+| Documentation | 14 | 4,374 |
+| **Total** | **127** | **99,688** |
 
 <sub>Every line of the tracked <code>.rt</code>, <code>.py</code> and <code>.md</code> files, blank lines and comments included. Generated tables, images and saves are not counted.</sub>
 
@@ -102,6 +102,21 @@ The vanilla command set with selectors and tab completion, scoreboards, teams an
 
 </td>
 <td valign="top">
+
+Building tools, for operators:
+
+| Command | What it does |
+|---|---|
+| `//wand`, `//pos1`, `//pos2` | Select two corners (the wooden axe: left click, right click) |
+| `//set`, `//replace`, `//walls`, `//outline` | Fill the selection, up to 500,000 blocks |
+| `//copy`, `//cut`, `//paste [-a]`, `//rotate`, `//stack` | Move builds around |
+| `//sphere`, `//hsphere`, `//cyl`, `//hcyl` | Shapes around you |
+| `//undo`, `//redo` | The last 15 edits |
+| `/profiler` (or `/spark`) `[start seconds / stop]` | Where tick time goes, saved in `profils/` |
+| `/tpsbar` | TPS and tick time above the hotbar |
+| `/loopspawn <mob> <count>` | Spawn many mobs, ten a tick |
+
+Blocks placed by `//` commands stay as they are: sand does not fall and water does not flow until touched.
 
 ### Plugins
 Small sandboxed text scripts that reload when you save the file. They have no file or network access. [Five examples](plugins/) are included.

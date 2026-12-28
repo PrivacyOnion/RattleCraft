@@ -60,6 +60,17 @@ impl Around {
 
 // Rend le nombre de blocs qui ont vraiment change.
 pub fn set(world: &World, dim: i32, wanted: &[(i32, i32, i32, u16)]) -> usize {
+    let changed = put(world, dim, wanted);
+    if !changed.is_empty() { react(world, dim, &changed); }
+    changed.len()
+}
+
+// Sans reactions : les blocs restent tels quels (edition facon WorldEdit).
+pub fn place(world: &World, dim: i32, wanted: &[(i32, i32, i32, u16)]) -> usize {
+    put(world, dim, wanted).len()
+}
+
+fn put(world: &World, dim: i32, wanted: &[(i32, i32, i32, u16)]) -> Vec<(i32, i32, i32, u16, u16)> {
     let cells: Vec<(i32, i32, i32)> = wanted.iter()
         .filter(|c| c.1 >= 0 && c.1 <= 255).map(|c| (c.0, c.1, c.2)).collect();
     let old = blocks_at_dim(world, dim, &cells);
@@ -67,14 +78,13 @@ pub fn set(world: &World, dim: i32, wanted: &[(i32, i32, i32, u16)]) -> usize {
         .filter(|c| c.1 >= 0 && c.1 <= 255).zip(old.iter())
         .filter(|(c, was)| c.3 != **was)
         .map(|(c, was)| (c.0, c.1, c.2, c.3, *was)).collect();
-    if changed.is_empty() { return 0; }
+    if changed.is_empty() { return changed; }
     let observers = write(world, dim, &changed);
     send(world, dim, &changed);
     if observers {
         for c in changed.iter() { observe(world, dim, c.0, c.1, c.2); }
     }
-    react(world, dim, &changed);
-    changed.len()
+    changed
 }
 
 fn write(world: &World, dim: i32, changed: &[(i32, i32, i32, u16, u16)]) -> bool {
