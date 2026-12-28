@@ -264,6 +264,32 @@ def reach():
     return "a block, a pig and bedrock are all still there"
 
 
+@proof("Creeper : cratère sur place, rien avec mobGriefing=false ; la perle reste hors du mur")
+def griefing_and_pearl():
+    with Arena(size=10, difficulty=2) as w:
+        a = w.a; a.cmd("/gamerule mobGriefing false", 0.3); time.sleep(5.5)
+        a.tp(2.5, Y, 2.5); a.fill((8, Y, -2), (8, Y + 3, 6), 1)
+        a.give(36, 368, 1); a.hold(0); a.survive(); a.cmd("/effect Anna resistance 60 4", 0.3)
+        a.look(-90, 0); a.use(); time.sleep(2.0)
+        x, y, z = a.pos
+        check(x > 4, f"the pearl did not carry the player: {a.pos}")
+        for up in (0, 1):
+            spot = (int(x // 1), int(y // 1) + up, int(z // 1))
+            check(a.block(*spot)[0] == 0, f"the player is inside a block at {spot}: {a.block(*spot)}")
+        holes = lambda: [(bx, bz) for bx in range(-2, 7) for bz in range(-2, 7) if a.block(bx, FLOOR, bz)[0] != 1]
+        def blown_up():
+            a.cmd("/gamemode 1", 0.2); a.tp(2.5, Y, 2.5); creeper = a.summon("Creeper", 50); a.survive()
+            a.wait_until(lambda c: "gone" in c.ents[creeper["eid"]], 20)
+            check("gone" in a.ents[creeper["eid"]], "the creeper never exploded")
+            time.sleep(0.5)
+        blown_up()
+        check(not holes(), f"mobGriefing=false, yet the creeper broke the floor at {holes()[:6]}")
+        a.cmd("/gamemode 1", 0.2); a.cmd("/gamerule mobGriefing true", 0.3)
+        blown_up()
+        check(holes(), "the creeper left no crater where it stood")
+    return "a creeper craters the floor only with mobGriefing, and the pearl stops in front of the wall"
+
+
 @proof("Skins des joueurs")
 def skins():
     with Arena(size=8) as w:

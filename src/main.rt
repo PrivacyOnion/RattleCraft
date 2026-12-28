@@ -2045,6 +2045,9 @@ struct Shared {
     zombie_cures: HashMap<i32, bridge::entities::ZombieCureState>,
     cart_fuel: HashMap<i32, i32>,
     cart_fuse: HashMap<i32, i32>,
+    // Mobs morts pendant le tick, retires avant que leurs effets soient joues :
+    // (dim, eid) -> espece, place, variante, vie, drapeaux, age.
+    departed: HashMap<(i32, i32), (i32, f64, f64, f64, i32, i32, i32, i32)>,
     cart_inv: HashMap<i32, Vec<(i16, u8, i16, i32)>>,
     village_rep: i32,
     // Reputation aupres du village, par joueur (<= -15 : le golem attaque).
@@ -4218,7 +4221,11 @@ fn ent_env_bits(dim: i32, x: f32, y: f32, z: f32,
     let head = block(by + 1) >> 4;
     let mut env = 0;
     if feet == 8 || feet == 9 || head == 8 || head == 9 { env |= 1; }
-    let sky = dim == 0 && y >= (overworld_height(bx, bz) + 1) as f32 - 0.5;
+    // Au fond d'un trou ou d'un cratere, le ciel reste visible.
+    let sky = dim == 0 && {
+        let top = overworld_height(bx, bz);
+        y >= (top + 1) as f32 - 0.5 || (by + 1..=top).all(|yy| block(yy) >> 4 == 0)
+    };
     if sky { env |= 2; } else { env |= 8; }
     if dim == -1 || (dim == 0 && biome_temp(bx, bz) > 1.1) { env |= 4; }
     env
@@ -4739,6 +4746,22 @@ fn ent_tick_dim_locked(g: &mut Shared, dim: i32,
     let mut moves: Vec<(i32, f64, f64, f64, i32)> = Vec::new();
     if !shadow {
         moves = ent_mirror_sync_locked(g, dim, counter);
+        // Sans ca un creeper explosait en (0, 64, 0) et pas sur place.
+        for e in tagged.iter() {
+            let found = {
+                let store = ent_store_mut(g, dim);
+                let idx = store.index_of(e.2);
+                if idx < 0 { None } else {
+                    let i = idx as usize;
+                    Some((ent_get_u8(&store.kind, i) as i32,
+                          ent_get_f32(&store.x, i) as f64, ent_get_f32(&store.y, i) as f64,
+                          ent_get_f32(&store.z, i) as f64, ent_get_i32(&store.variant, i),
+                          ent_get_i32(&store.hp, i), ent_get_i32(&store.flags, i),
+                          ent_get_i32(&store.age, i)))
+                }
+            };
+            if let Some(info) = found { g.departed.insert((dim, e.2), info); }
+        }
         ent_store_mut(g, dim).compact();
     }
     (tagged, moves)
@@ -4955,6 +4978,7 @@ fn ent_interact_locked(g: &mut Shared, player_eid: i32, player_name: &str,
 // File bornee (les evenements peuvent en engendrer : golem, explosion).
 fn ent_apply_events(world: &World, events: Vec<(i32, i32, i32, i32, i32)>) {
     let mut queue: Vec<(i32, i32, i32, i32, i32)> = events;
+    let done: Vec<(i32, i32)> = queue.iter().map(|e| (e.0, e.2)).collect();
     let mut head: usize = 0;
     let mut applied: i32 = 0;
     while head < queue.len() && head < 512 {
@@ -4991,7 +5015,7 @@ fn ent_apply_events(world: &World, events: Vec<(i32, i32, i32, i32, i32)>) {
                     None => (skind, sx, sy, sz, variant, shp, flags, age),
                 });
             }
-            out
+            out.or_else(|| g.departed.get(&(dim, eid)).copied())
         };
         let (kind, mx, my, mz, variant, hp, flags, age) = match info {
             Some(v) => v,
@@ -5085,7 +5109,7 @@ fn ent_apply_events(world: &World, events: Vec<(i32, i32, i32, i32, i32)>) {
             3 => {
                 // Explosion creeper : rayon fixe main (puissance a/10,
                 // charge 6 non distinguee, ecart documente).
-                explode(world, dim, block_coord(mx), block_coord(my), block_coord(mz));
+                explode_mob(world, dim, block_coord(mx), block_coord(my), block_coord(mz), 4.0);
             }
             4 => {
                 // Drop : a = item*256+meta, b = nombre.
@@ -5273,6 +5297,8 @@ fn ent_apply_events(world: &World, events: Vec<(i32, i32, i32, i32, i32)>) {
         let mut g = world.lock();
         g.ent_events_applied = g.ent_events_applied.wrapping_add(applied);
     }
+    let mut g = world.lock();
+    for key in done.iter() { g.departed.remove(key); }
 }
 
 // ---------- v3: physique / fluides / redstone etendue ----------
@@ -5998,6 +6024,17 @@ fn try_open_end_portal(world: &World, dim: i32, x: i32, y: i32, z: i32) {
 // vanilla, chaine TNT meche 10-30, drops 1/puissance, degats formule
 // + armure dans le pont). Puissance 4 = TNT/creeper/cristal/skull.
 fn explode_with_power(world: &World, dim: i32, cx: i32, cy: i32, cz: i32, power: f32, sets_fire: bool) {
+    blast(world, dim, (cx, cy, cz), power, sets_fire, true);
+}
+
+// L'explosion d'un mob : avec mobGriefing=false elle blesse sans rien casser.
+fn explode_mob(world: &World, dim: i32, cx: i32, cy: i32, cz: i32, power: f32) {
+    let breaks = world.lock().gamerules.get("mobGriefing").map(|v| v != "false").unwrap_or(true);
+    blast(world, dim, (cx, cy, cz), power, false, breaks);
+}
+
+fn blast(world: &World, dim: i32, center: (i32, i32, i32), power: f32, sets_fire: bool, breaks: bool) {
+    let (cx, cy, cz) = center;
     let r: i32 = (power.ceil() as i32 + 3).clamp(4, 10);
     let mut around: Vec<(i32, i32, i32)> = Vec::new();
     for dy in -r..=r {
@@ -6009,13 +6046,14 @@ fn explode_with_power(world: &World, dim: i32, cx: i32, cy: i32, cz: i32, power:
     }
     let blocks: Vec<(i32, i32, i32, u16)> = around.iter().zip(blocks_at_dim(world, dim, &around).iter())
         .filter(|(_, st)| **st != 0).map(|(c, st)| (c.0, c.1, c.2, *st)).collect();
-    let res = {
+    let mut res = {
         let mut g = world.lock();
         bridge::world::explosion_live_apply(
             cx as f64 + 0.5, cy as f64 + 0.5, cz as f64 + 0.5,
             power, sets_fire, &blocks, &mut g.world_rng,
         )
     };
+    if !breaks { res.destroyed.clear(); res.fire_pos.clear(); }
     let mut tnt_chain: Vec<(i32, i32, i32)> = Vec::new();
     let olds = blocks_at_dim(world, dim, &res.destroyed);
     for ((bx, by, bz), was) in res.destroyed.iter().zip(olds.iter()) {
@@ -7315,9 +7353,9 @@ fn spawn_wither_skull(world: &World, x: f64, y: f64, z: f64,
 
 fn wither_skull_impact(world: &World, dim: i32, x: f64, y: f64, z: f64, blue: bool) {
     // Bleu: plus destructeur (2 explosions decalees), normal: explosion simple.
-    explode(world, dim, block_coord(x), block_coord(y), block_coord(z));
+    explode_mob(world, dim, block_coord(x), block_coord(y), block_coord(z), 4.0);
     if blue {
-        explode(world, dim, block_coord(x), block_coord(y) + 1, block_coord(z));
+        explode_mob(world, dim, block_coord(x), block_coord(y) + 1, block_coord(z), 4.0);
     }
     // Effet wither (id 20, 10 s) sur les joueurs survie proches.
     // Paquet effet par joueur concerne (eid dans le payload).
@@ -7584,7 +7622,7 @@ fn wither_dragon_tick(world: &World, counter: u64) {
                 bridge::entities::wither_live_step(wst, *boss_eid, nearest.is_some(), blue_roll)
             };
             if wres.did_spawn_explosion {
-                explode_with_power(world, dim, block_coord(x), block_coord(y) + 1, block_coord(z), 7.0, false);
+                explode_mob(world, dim, block_coord(x), block_coord(y) + 1, block_coord(z), 7.0);
                 broadcast_dim(world, dim, -1, 0x29,
                     &sound_payload("mob.wither.spawn", x, y, z, 1.0, 63));
             }
@@ -7762,7 +7800,7 @@ fn wither_dragon_tick(world: &World, counter: u64) {
             }
         }
         if boom {
-            explode(world, dim, block_coord(x), block_coord(y) + 1, block_coord(z));
+            explode_mob(world, dim, block_coord(x), block_coord(y) + 1, block_coord(z), 4.0);
         }
         for s in shots.iter() {
             spawn_wither_skull(world, s.0, s.1, s.2, s.3, s.4, s.5, dim, *boss_eid, s.6);
@@ -10892,7 +10930,7 @@ fn world_tick(world: World, queue: LogQueue) {
             spawn_projectile(&world, *pkind, *sx, *sy, *sz, *vx, *vy, *vz, *sdim, *owner);
         }
         for (bx, by, bz, bdim) in booms.iter() {
-            explode(&world, *bdim, *bx, *by, *bz);
+            explode_mob(&world, *bdim, *bx, *by, *bz, 4.0);
         }
         // Une monture guidee ne suit que horse_tick.
         let guided: Vec<i32> = { let g = world.lock(); g.guided.keys().cloned().collect() };
@@ -25045,7 +25083,7 @@ fn handle_client(stream: TcpStream, queue: LogQueue, world: World) {
     // depuis l'ancien endroit sont ignores jusqu'a la confirmation (vanilla).
     let mut arriving: Option<(f64, f64, f64, u32)> = None;
     let mut departed: (f64, f64, f64) = (0.0, 0.0, 0.0);
-    let mut portal_charge: i32 = 0;
+    let mut portal_since: Option<u64> = None;
     let mut credits_pending: bool = false;
     let mut last_y: f64 = py;
     let mut fall_dist: f64 = 0.0;
@@ -26644,10 +26682,13 @@ fn handle_client(stream: TcpStream, queue: LogQueue, world: World) {
                         // portail du Nether est inerte (aucun voyage).
                         let allow_nether = { let g = world.lock(); g.allow_nether };
                         if pdim != 1 && portal_cool == 0 && portal_stay.is_none() && allow_nether {
-                            portal_charge += 1;
-                            let need = if gamemode == 1 { 1 } else { V20_PORTAL_CHARGE };
-                            if portal_charge >= need {
-                                portal_charge = 0;
+                            // Quatre secondes de jeu, quel que soit le nombre
+                            // de paquets envoyes par le client.
+                            let now = world.lock().tick;
+                            let since = *portal_since.get_or_insert(now);
+                            let need = if gamemode == 1 { 0 } else { V20_PORTAL_CHARGE as u64 };
+                            if now.wrapping_sub(since) >= need {
+                                portal_since = None;
                                 let (target, nx, ny, nz) = v20_portal_travel(&world, pdim, px, py, pz, src_meta);
                                 departed = (px, py, pz);
                                 pdim = target; px = nx; py = ny; pz = nz;
@@ -26659,7 +26700,7 @@ fn handle_client(stream: TcpStream, queue: LogQueue, world: World) {
                             }
                         }
                     } else {
-                        portal_charge = 0;
+                        portal_since = None;
                         if (feet >> 4 == 119 || feet2 >> 4 == 119) && pdim == 0 && portal_cool == 0 {
                             pdim = 1; px = 0.5; py = 70.0; pz = 20.5; pcx = 0; pcz = 1;
                             portal_cool = V20_PORTAL_COOL;
@@ -30422,6 +30463,7 @@ fn main() {
         zombie_cures: HashMap::new(),
         cart_fuel: HashMap::new(),
         cart_fuse: HashMap::new(),
+        departed: HashMap::new(),
         cart_inv: HashMap::new(),
         village_rep: 0,
         village_rep_by: HashMap::new(), weak_mobs: HashMap::new(),

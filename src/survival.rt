@@ -649,7 +649,7 @@ fn impact(world: &World, kind: i32, eid: i32, owner: i32, at: (f64, f64, f64), d
     let (x, y, z) = at;
     match kind {
         66 | 166 => wither_skull_impact(world, dim, x, y, z, kind == 166),
-        63 => explode(world, dim, block_coord(x), block_coord(y), block_coord(z)),
+        63 => crate::explode_mob(world, dim, block_coord(x), block_coord(y), block_coord(z), 4.0),
         64 => {
             let (bx, by, bz) = (block_coord(x), block_coord(y), block_coord(z));
             if block_at_dim(world, dim, bx, by, bz) == 0 && gamerule_bool(world, "mobGriefing", true) {
@@ -695,10 +695,28 @@ pub fn effect_at(world: &World, dim: i32, effect: i32, at: (f64, f64, f64), data
     broadcast_dim(world, dim, -1, 0x28, &ep);
 }
 
+// Ou poser le joueur : au point touche s'il y a la place pour les pieds et la
+// tete, sinon juste au-dessus ou un peu en retrait, vers le lanceur.
+fn pearl_spot(world: &World, dim: i32, at: (f64, f64, f64), from: (f64, f64, f64)) -> Option<(f64, f64, f64)> {
+    let free = |p: (f64, f64, f64)| (0..2).all(|up| {
+        !is_solid_id(block_at_dim(world, dim, block_coord(p.0), block_coord(p.1) + up, block_coord(p.2)) >> 4)
+    });
+    let (dx, dz) = (from.0 - at.0, from.2 - at.2);
+    let long = (dx * dx + dz * dz).sqrt().max(0.001);
+    let back = (at.0 + dx / long * 0.7, at.1, at.2 + dz / long * 0.7);
+    [at, (at.0, at.1.floor() + 1.0, at.2), back, (back.0, back.1.floor() + 1.0, back.2)]
+        .iter().copied().find(|p| free(*p))
+}
+
 fn pearl_land(world: &World, owner: i32, at: (f64, f64, f64), dim: i32) {
     // 5 % des perles font naitre un endermite la ou l'on arrive.
     let mite = { let g = world.lock(); (g.tick.wrapping_mul(0x9E37_79B9).wrapping_add(owner as u64) >> 7) % 20 == 0 };
     if mite { let _ = crate::spawn_mob(world, 67, at.0, at.1, at.2, dim); }
+    let from = {
+        let g = world.lock();
+        g.players.iter().find(|p| p.eid == owner && p.dim == dim).map(|p| (p.x, p.y, p.z))
+    };
+    let at = match from.and_then(|from| pearl_spot(world, dim, at, from)) { Some(v) => v, None => return };
     let tx = {
         let mut g = world.lock();
         let tick = g.tick;

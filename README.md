@@ -50,14 +50,14 @@ The target is simple to state and hard to reach: **behave exactly like vanilla 1
 
 ## Size
 
-**100,234 lines** of code and documentation.
+**100,326 lines** of code and documentation.
 
 | Part | Files | Lines |
 |:--|--:|--:|
-| The server, in Rattle | 32 | 63,903 |
-| Tests, tools and benchmark, in Python | 81 | 31,928 |
-| Documentation | 14 | 4,403 |
-| **Total** | **127** | **100,234** |
+| The server, in Rattle | 32 | 63,963 |
+| Tests, tools and benchmark, in Python | 81 | 31,954 |
+| Documentation | 14 | 4,409 |
+| **Total** | **127** | **100,326** |
 
 <sub>Every line of the tracked <code>.rt</code>, <code>.py</code> and <code>.md</code> files, blank lines and comments included. Generated tables, images and saves are not counted.</sub>
 

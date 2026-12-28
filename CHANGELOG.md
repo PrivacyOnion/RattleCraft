@@ -19,6 +19,12 @@ called AURA-Rattle, are in [docs/history](docs/history/CHANGELOG-aura-v2-v26.md)
   player whatever its case.
 - Blazes and ghasts sank into the ground and then fell through it.
 - A mob that was hit did not flash red.
+- Zombies and skeletons at the bottom of a hole open to the sky did not burn in daylight.
+- **A creeper exploded at (0, 64, 0) instead of where it stood,** digging a crater at spawn and leaving its
+  surroundings intact.
+- `mobGriefing=false` now also stops creepers, ghasts and the wither from breaking blocks.
+- An ender pearl no longer puts its thrower inside a wall or above the Nether roof.
+- A nether portal takes four seconds of game time, however many movement packets the client sends.
 - The WorldEdit axe no longer stops an operator in survival from mining: there it selects only after `//wand`.
 
 - **A 1.21.1 client was thrown out on joining** ("Failed to decode ... UPDATE_RECIPES" through ViaVersion):
