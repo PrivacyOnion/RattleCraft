@@ -1,0 +1,125 @@
+// server.properties : le fichier complet et commente, et les reglages que le
+// reste du serveur consulte sans verrou.
+
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
+use std::sync::OnceLock;
+use std::time::Duration;
+
+static ADDRESS: OnceLock<String> = OnceLock::new();
+static SPAWN_PROTECTION: AtomicI32 = AtomicI32::new(0);
+static FORCE_GAMEMODE: AtomicBool = AtomicBool::new(false);
+static ALLOW_FLIGHT: AtomicBool = AtomicBool::new(false);
+static IDLE_MINUTES: AtomicU64 = AtomicU64::new(0);
+static OP_LEVEL: AtomicI32 = AtomicI32::new(4);
+
+// (cle, valeur ecrite, explication ; "# ..." seul ouvre une rubrique)
+const SETTINGS: [(&str, &str, &str); 33] = [
+    ("#", "", "Reseau"),
+    ("server-port", "25566", "port du serveur (25565 : le port par defaut de Minecraft)"),
+    ("server-ip", "", "adresse d'ecoute ; vide : toutes les interfaces"),
+    ("motd", "", "texte affiche dans la liste des serveurs"),
+    ("max-players", "20", "joueurs en meme temps ; les ops entrent toujours"),
+    ("#", "", "Comptes"),
+    ("premium", "false", "true : seuls les comptes Minecraft achetes entrent, avec leur skin"),
+    ("white-list", "", "true ou false ; vide : reglee par /whitelist"),
+    ("op-permission-level", "4", "niveau donne par /op (1 a 4)"),
+    ("#", "", "Jeu"),
+    ("gamemode", "", "survival, creative, adventure ou spectator ; vide : creative"),
+    ("force-gamemode", "false", "true : remet ce mode a chaque connexion"),
+    ("difficulty", "", "peaceful, easy, normal ou hard ; vide : reglee par /difficulty"),
+    ("hardcore", "false", "true : une mort met le joueur en spectateur"),
+    ("pvp", "true", "false : les joueurs ne se blessent pas"),
+    ("allow-flight", "false", "true : ne pas corriger un joueur qui reste en l'air"),
+    ("spawn-protection", "0", "rayon autour du spawn ou seuls les ops construisent ; 0 : aucun"),
+    ("player-idle-timeout", "0", "minutes sans rien faire avant expulsion ; 0 : jamais"),
+    ("enable-command-block", "false", "true : les blocs de commande fonctionnent"),
+    ("#", "", "Monde"),
+    ("level-seed", "", "graine (un nombre) ; a choisir avant la premiere partie"),
+    ("level-type", "", "DEFAULT, FLAT, AMPLIFIED, LARGEBIOMES ou CUSTOMIZED"),
+    ("view-distance", "2", "distance de vue en chunks (2 a 7)"),
+    ("spawn-monsters", "true", "monstres"),
+    ("spawn-animals", "true", "animaux"),
+    ("allow-nether", "true", "portails vers le Nether"),
+    ("#", "", "Pack de ressources"),
+    ("resource-pack", "", "adresse du pack propose aux joueurs"),
+    ("resource-pack-sha1", "", "son empreinte SHA-1"),
+    ("#", "", "Avance"),
+    ("online-mode", "", "autre nom de premium"),
+    ("auth-proxy", "", "ancien reglage, sans effet sur la connexion"),
+    ("session-server", "", "pour les tests : autre serveur de session que Mojang"),
+];
+
+/// Cree server.properties, ou y ajoute les cles qui manquent. Les valeurs
+/// ajoutees sont celles que le serveur utilisait deja.
+#[unconfined]
+pub fn complete_properties() {
+    let text = std::fs::read_to_string("server.properties").unwrap_or_default();
+    let has = |key: &str| text.lines().any(|line| line.split('=').next().map(str::trim) == Some(key));
+    let mut added = String::new();
+    let mut heading = "";
+    for (key, value, why) in SETTINGS.iter() {
+        if *key == "#" {
+            heading = why;
+            continue;
+        }
+        // Les reglages avances ne sont ecrits par personne d'autre que l'admin.
+        if heading == "Avance" || has(key) { continue; }
+        if !heading.is_empty() {
+            added.push_str(&format!("\n# --- {} ---\n", heading));
+            heading = "";
+        }
+        added.push_str(&format!("# {}\n{}={}\n", why, key, value));
+    }
+    if added.is_empty() { return; }
+    let mut out = if text.is_empty() {
+        "# Reglages du serveur Rattlestone. Redemarrer apres un changement.\n\
+         # Une valeur vide laisse le serveur decider.\n".to_string()
+    } else {
+        text.clone()
+    };
+    if !out.ends_with('\n') { out.push('\n'); }
+    out.push_str(&added);
+    let _ = std::fs::write("server.properties", out);
+}
+
+/// Les cles lues ici plutot que dans le monde.
+pub fn set(key: &str, value: &str) {
+    let number = value.parse::<i64>().unwrap_or(0).max(0);
+    let yes = value.eq_ignore_ascii_case("true");
+    match key {
+        "server-ip" => { let _ = ADDRESS.set(value.to_string()); }
+        "spawn-protection" => SPAWN_PROTECTION.store(number.min(30000000) as i32, Ordering::Relaxed),
+        "force-gamemode" => FORCE_GAMEMODE.store(yes, Ordering::Relaxed),
+        "allow-flight" => ALLOW_FLIGHT.store(yes, Ordering::Relaxed),
+        "player-idle-timeout" => IDLE_MINUTES.store(number as u64, Ordering::Relaxed),
+        "op-permission-level" => OP_LEVEL.store(number.clamp(1, 4) as i32, Ordering::Relaxed),
+        _ => {}
+    }
+}
+
+pub fn server_ip() -> String {
+    ADDRESS.get().cloned().unwrap_or_else(|| "0.0.0.0".to_string())
+}
+
+pub fn spawn_protection() -> i32 {
+    SPAWN_PROTECTION.load(Ordering::Relaxed)
+}
+
+pub fn force_gamemode() -> bool {
+    FORCE_GAMEMODE.load(Ordering::Relaxed)
+}
+
+pub fn allow_flight() -> bool {
+    ALLOW_FLIGHT.load(Ordering::Relaxed)
+}
+
+pub fn idle_limit() -> Option<Duration> {
+    match IDLE_MINUTES.load(Ordering::Relaxed) {
+        0 => None,
+        m => Some(Duration::from_secs(m.saturating_mul(60))),
+    }
+}
+
+pub fn op_level() -> i32 {
+    OP_LEVEL.load(Ordering::Relaxed)
+}
