@@ -1,0 +1,235 @@
+// Comptes premium (online-mode) : chiffrement de la connexion, verification
+// de la session aupres de Mojang et skins. Active par premium=true dans
+// server.properties ; sans cela rien ici ne s'execute.
+//
+// HTTPS : le serveur n'a pas de TLS a lui, il lance curl, qui verifie le
+// certificat. Aucun repli hors ligne : sans reponse valide, pas d'entree.
+
+use std::collections::HashMap;
+use std::io::Read;
+use std::net::TcpStream;
+use std::process::{Command, Stdio};
+use std::sync::{Arc, Mutex, OnceLock};
+
+use crate::net;
+
+const MOJANG: &str = "https://sessionserver.mojang.com";
+
+#[derive(Drop)]
+struct Setup {
+    key: crate::RsaKey,
+    public: Vec<u8>, // cle publique au format DER, envoyee au client
+    session: String,
+}
+
+static SETUP: OnceLock<Setup> = OnceLock::new();
+// uuid -> (textures, signature), tel que Mojang les donne.
+static SKINS: OnceLock<Mutex<HashMap<String, (String, String)>>> = OnceLock::new();
+
+fn skins() -> &'static Mutex<HashMap<String, (String, String)>> {
+    SKINS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+pub fn skin(uuid: &str) -> Option<(String, String)> {
+    skins().lock().get(uuid).cloned()
+}
+
+pub fn premium() -> bool {
+    SETUP.get().is_some()
+}
+
+/// Prepare la cle du serveur ; une erreur doit empecher le demarrage.
+#[unconfined]
+pub fn enable(session: &str) -> Result<(), String> {
+    let found = Command::new("curl").arg("--version").stdin(Stdio::null()).output();
+    if !found.map(|o| o.status.success()).unwrap_or(false) {
+        return Err("premium=true demande la commande curl (sudo apt install curl)".to_string());
+    }
+    let mut rng = match crate::rng_from_entropy() {
+        Some(r) => r,
+        None => return Err("premium=true : /dev/urandom illisible".to_string()),
+    };
+    let key = crate::rsa_keygen_1024(&mut rng);
+    let public = crate::spki_der(&key.n, &key.e);
+    let session = if session.is_empty() { MOJANG } else { session };
+    let _ = SETUP.set(Setup { key, public, session: session.trim_end_matches('/').to_string() });
+    Ok(())
+}
+
+// ------------------------------- AES-128-CFB8 ------------------------------
+// Un octet de flux coute un bloc AES entier : tables precalculees, et seul le
+// premier octet du dernier tour est calcule.
+
+#[derive(Drop)]
+pub struct Cipher {
+    rk: Vec<u32>,
+    te: Vec<u32>, // quatre tables de 256 a la suite
+    sbox: Vec<u8>,
+    reg: u128,
+}
+
+impl Cipher {
+    /// La cle partagee sert aussi de vecteur initial (protocole Minecraft).
+    pub fn new(secret: &[u8]) -> Option<Cipher> {
+        let aes = crate::aes128_new(secret)?;
+        let mut rk: Vec<u32> = Vec::new();
+        for i in 0..44usize {
+            let mut w = 0u32;
+            for j in 0..4usize { w = (w << 8) | aes.round_keys[i * 4 + j] as u32; }
+            rk.push(w);
+        }
+        let mut te: Vec<u32> = Vec::new();
+        for turn in 0..4u32 {
+            for x in 0..256usize {
+                let s = aes.sbox[x];
+                let two = crate::gf_mul(s, 2) as u32;
+                let three = crate::gf_mul(s, 3) as u32;
+                let word = (two << 24) | ((s as u32) << 16) | ((s as u32) << 8) | three;
+                te.push(word.rotate_right(8 * turn));
+            }
+        }
+        let mut reg = 0u128;
+        for b in secret.iter() { reg = (reg << 8) | *b as u128; }
+        Some(Cipher { rk, te, sbox: aes.sbox.clone(), reg })
+    }
+
+    fn mix(&self, a: u32, b: u32, c: u32, d: u32) -> u32 {
+        self.te[(a >> 24) as usize]
+            ^ self.te[256 + ((b >> 16) & 255) as usize]
+            ^ self.te[512 + ((c >> 8) & 255) as usize]
+            ^ self.te[768 + (d & 255) as usize]
+    }
+
+    fn keystream(&self) -> u8 {
+        let mut s0 = (self.reg >> 96) as u32 ^ self.rk[0];
+        let mut s1 = (self.reg >> 64) as u32 ^ self.rk[1];
+        let mut s2 = (self.reg >> 32) as u32 ^ self.rk[2];
+        let mut s3 = self.reg as u32 ^ self.rk[3];
+        for round in 1..9usize {
+            let t0 = self.mix(s0, s1, s2, s3) ^ self.rk[round * 4];
+            let t1 = self.mix(s1, s2, s3, s0) ^ self.rk[round * 4 + 1];
+            let t2 = self.mix(s2, s3, s0, s1) ^ self.rk[round * 4 + 2];
+            let t3 = self.mix(s3, s0, s1, s2) ^ self.rk[round * 4 + 3];
+            s0 = t0;
+            s1 = t1;
+            s2 = t2;
+            s3 = t3;
+        }
+        let ninth = self.mix(s0, s1, s2, s3) ^ self.rk[36];
+        self.sbox[(ninth >> 24) as usize] ^ (self.rk[40] >> 24) as u8
+    }
+
+    pub fn encrypt(&mut self, data: &mut [u8]) {
+        for i in 0..data.len() {
+            let c = data[i] ^ self.keystream();
+            data[i] = c;
+            self.reg = (self.reg << 8) | c as u128;
+        }
+    }
+
+    pub fn decrypt(&mut self, data: &mut [u8]) {
+        for i in 0..data.len() {
+            let c = data[i];
+            data[i] = c ^ self.keystream();
+            self.reg = (self.reg << 8) | c as u128;
+        }
+    }
+}
+
+/// Le cote lecture d'une connexion, chiffre ou non.
+#[derive(Drop)]
+pub struct Input {
+    pub stream: TcpStream,
+    pub cipher: Option<Cipher>,
+}
+
+impl Input {
+    #[unconfined]
+    pub fn fill(&mut self, buf: &mut [u8]) -> std::io::Result<()> {
+        self.stream.read_exact(buf)?;
+        if let Some(c) = self.cipher.as_mut() { c.decrypt(buf); }
+        Ok(())
+    }
+}
+
+// ------------------------------------ Login --------------------------------
+
+/// Chiffre la connexion puis verifie le compte. Rend le pseudo et l'UUID
+/// officiels, ou la raison du refus.
+#[unconfined]
+pub fn verify(input: &mut Input, tx: &Arc<net::Link>, name: &str, modern: bool)
+              -> Result<(String, String), String> {
+    let refused = |why: &str| Err(why.to_string());
+    let setup = match SETUP.get() { Some(s) => s, None => return refused("Connexion impossible") };
+    let token = match crate::entropy_bytes(4) {
+        Some(t) => t,
+        None => return refused("Connexion impossible"),
+    };
+    let mut request = Vec::new();
+    crate::write_string(&mut request, "");
+    crate::write_varint(&mut request, setup.public.len() as u32);
+    request.extend_from_slice(&setup.public);
+    crate::write_varint(&mut request, token.len() as u32);
+    request.extend_from_slice(&token);
+    if modern { request.push(1); } // 1.20.5+ : "verifie ta session"
+    if !crate::send_frame(tx, false, 1, &request) { return refused("Connexion fermee"); }
+
+    let (status, body) = crate::read_packet(input, false);
+    if status != 0 { return refused("Pas de reponse au chiffrement"); }
+    let (secret_ct, token_ct) = match crate::parse_encryption_response(&body) {
+        Some(v) => v,
+        None => return refused("Reponse de chiffrement illisible"),
+    };
+    let secret = match crate::verify_encryption_response(&setup.key, &secret_ct, &token_ct, &token) {
+        Some(s) => s,
+        None => return refused("Chiffrement refuse"),
+    };
+    // Le client chiffre des maintenant : tout ce qui suit l'est aussi.
+    input.cipher = Cipher::new(&secret);
+    match Cipher::new(&secret) {
+        Some(c) => net::encrypt(tx, c),
+        None => return refused("Chiffrement refuse"),
+    }
+
+    let hash = crate::server_hash("", &secret, &setup.public);
+    let url = format!("{}/session/minecraft/hasJoined?username={}&serverId={}",
+        setup.session, crate::url_encode(name), crate::url_encode(&hash));
+    let out = Command::new("curl")
+        .args(["-sS", "--max-time", "8", "-w", "\n%{http_code}"])
+        .arg(&url)
+        .stdin(Stdio::null())
+        .output();
+    let text = match out {
+        Ok(o) => String::from_utf8_lossy(&o.stdout).to_string(),
+        Err(_) => return refused("Serveurs de Mojang injoignables, reessaie"),
+    };
+    let (answer, code) = match text.rsplit_once('\n') {
+        Some((a, c)) => (a, c.trim().parse::<i32>().unwrap_or(0)),
+        None => ("", 0),
+    };
+    if code == 0 || code >= 500 || code == 429 {
+        return refused("Serveurs de Mojang injoignables, reessaie");
+    }
+    let profile = crate::parse_profile(answer);
+    let matches = match &profile {
+        Some(p) => p.name.eq_ignore_ascii_case(name) && p.id.len() == 32
+            && p.id.bytes().all(|b| b.is_ascii_hexdigit()),
+        None => false,
+    };
+    if crate::v20_hasjoined_decision(code, answer.len(), matches) != 1 {
+        return refused("Session invalide : ce serveur demande un compte Minecraft premium (redemarre le jeu)");
+    }
+    let p = match profile { Some(p) => p, None => return refused("Session invalide") };
+    let mut uuid = String::new();
+    for (i, c) in p.id.chars().enumerate() {
+        if i == 8 || i == 12 || i == 16 || i == 20 { uuid.push('-'); }
+        uuid.push(c.to_ascii_lowercase());
+    }
+    let mut known = skins().lock();
+    if p.textures_value.is_empty() {
+        known.remove(&uuid);
+    } else {
+        known.insert(uuid.clone(), (p.textures_value.clone(), p.textures_signature.clone()));
+    }
+    Ok((p.name.clone(), uuid))
+}

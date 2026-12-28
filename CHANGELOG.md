@@ -42,6 +42,9 @@ called AURA-Rattle, are in [docs/history](docs/history/CHANGELOG-aura-v2-v26.md)
 
 ### Added
 
+- `premium=true` in `server.properties`: only bought Minecraft accounts get in. The connection is
+  encrypted, the session is checked with Mojang (through `curl`), and players keep their official name,
+  UUID and skin. 1.8.9 and 1.21.1.
 - **Function blocks of 1.14 to 1.21 work**: composter, campfire cooking (shovel and flint turn it off and on),
   grindstone, stonecutter (a 1.8.9 player gets it as a chest of cuts), sweet berry bushes and cave vines,
   respawn anchor, bell; an axe strips logs and scrapes copper, honeycomb waxes it.

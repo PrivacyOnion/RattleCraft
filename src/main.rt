@@ -27,6 +27,7 @@ mod mobs;
 mod items;
 mod raids;
 mod advancements;
+mod auth;
 mod combat;
 mod modern;
 mod net;
@@ -2770,13 +2771,13 @@ fn encode_frame(compressed: bool, id: u32, payload: &[u8]) -> Vec<u8> {
 
 // Statut: 0 = paquet, 1 = timeout (rien recu), 2 = ferme/invalide.
 #[unconfined]
-fn read_packet(stream: &mut TcpStream, compressed: bool) -> (i32, Vec<u8>) {
+fn read_packet(input: &mut auth::Input, compressed: bool) -> (i32, Vec<u8>) {
     let mut len: u32 = 0;
     let mut got_any = false;
     let mut got_end = false;
     for i in 0..5u32 {
         let mut one = [0u8; 1];
-        match stream.read_exact(&mut one) {
+        match input.fill(&mut one) {
             Ok(()) => {
                 got_any = true;
             }
@@ -2805,7 +2806,7 @@ fn read_packet(stream: &mut TcpStream, compressed: bool) -> (i32, Vec<u8>) {
         return (2, Vec::new());
     }
     let mut body = vec![0u8; len as usize];
-    match stream.read_exact(&mut body) {
+    match input.fill(&mut body) {
         Ok(()) => {}
         Err(_) => return (2, Vec::new()),
     }
@@ -2961,7 +2962,16 @@ fn player_list_add_payload(uuid: &str, name: &str) -> Vec<u8> {
     write_varint(&mut payload, 1); // count
     payload.extend_from_slice(&uuid_bytes(uuid));
     write_string(&mut payload, name);
-    write_varint(&mut payload, 0); // proprietes
+    match auth::skin(uuid) {
+        Some((value, signature)) => {
+            write_varint(&mut payload, 1);
+            write_string(&mut payload, "textures");
+            write_string(&mut payload, &value);
+            payload.push(if signature.is_empty() { 0 } else { 1 });
+            if !signature.is_empty() { write_string(&mut payload, &signature); }
+        }
+        None => write_varint(&mut payload, 0), // proprietes (hors ligne)
+    }
     write_varint(&mut payload, 1); // gamemode creatif
     write_varint(&mut payload, 0); // ping
     payload.push(0); // pas de display name
@@ -2986,6 +2996,7 @@ fn spawn_player_payload(eid: i32, uuid: &str, x: f64, y: f64, z: f64, yaw: f32, 
     payload.push(((yaw / 360.0) * 256.0) as i32 as u8);
     payload.push(((pitch / 360.0) * 256.0) as i32 as u8);
     payload.extend_from_slice(&(-1i16).to_be_bytes()); // item en main
+    meta_push_byte(&mut payload, 10, 0x7F); // chapeau, veste, cape visibles
     payload.push(127); // fin metadata
     payload
 }
@@ -23713,7 +23724,8 @@ fn is_probable_prime(n: &Big, rounds: usize) -> bool {
 }
 fn gen_prime(bits: usize, rng: &mut Rng) -> Big {
     loop {
-        let mut cand = big_from_bytes_be(&rng.bytes(bits / 8));
+        let raw = match entropy_bytes(bits / 8) { Some(v) => v, None => rng.bytes(bits / 8) };
+        let mut cand = big_from_bytes_be(&raw);
         // deux bits de tete a 1 : produit de deux 512 bits = 1024 bits
         big_set_bit(&mut cand, bits - 1);
         big_set_bit(&mut cand, bits - 2);
@@ -24253,17 +24265,17 @@ fn v23_return_items(world: &World,
     }
 }
 // Fin du login 1.21.1 puis phase de configuration (registres, etiquettes).
-fn modern_login(stream: &mut TcpStream, tx: &Arc<net::Link>, uuid: &str, name: &str) -> bool {
+fn modern_login(stream: &mut auth::Input, tx: &Arc<net::Link>, uuid: &str, name: &str) -> bool {
     let digits: Vec<u8> = uuid.bytes().filter(|c| *c != b'-').collect();
     let raw: Vec<u8> = digits.chunks(2)
         .map(|p| u8::from_str_radix(std::str::from_utf8(p).unwrap_or("0"), 16).unwrap_or(0))
         .collect();
-    if !send_frame(tx, true, 0x02, &modern::login_success(&raw, name)) {
+    if !send_frame(tx, true, 0x02, &modern::login_success(&raw, name, auth::skin(uuid))) {
         return false;
     }
     // Attendre l'accuse (login 0x03), puis la fin de configuration (0x03) ;
     // le reste (reglages, marque du client...) est ignore.
-    let wait = |stream: &mut TcpStream| -> bool {
+    let wait = |stream: &mut auth::Input| -> bool {
         for _ in 0..64 {
             let (status, body) = read_packet(stream, true);
             if status != 0 {
@@ -24299,7 +24311,7 @@ impl Drop for Closer {
     }
 }
 
-fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
+fn handle_client(stream: TcpStream, queue: LogQueue, world: World) {
     let peer = match stream.peer_addr() {
         Ok(a) => format!("{}", a),
         Err(_) => "inconnu".to_string(),
@@ -24318,7 +24330,8 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
     let _closer = Closer(Arc::clone(&tx));
 
     // Handshake
-    let (status, body) = read_packet(&mut stream, false);
+    let mut input = auth::Input { stream, cipher: None };
+    let (status, body) = read_packet(&mut input, false);
     if status != 0 {
         return;
     }
@@ -24346,7 +24359,7 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
 
     if next_state == 1 {
         for _ in 0..2 {
-            let (status, body) = read_packet(&mut stream, false);
+            let (status, body) = read_packet(&mut input, false);
             if status != 0 {
                 return;
             }
@@ -24403,7 +24416,7 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
     }
 
     // Login Start
-    let (status, body) = read_packet(&mut stream, false);
+    let (status, body) = read_packet(&mut input, false);
     if status != 0 {
         return;
     }
@@ -24426,6 +24439,23 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
         let _ = send_packet(&tx, false, 0, &payload);
         return;
     }
+    // Premium : le compte est verifie avant de toucher a quoi que ce soit,
+    // sinon n'importe qui expulserait un joueur en prenant son pseudo.
+    let (name, uuid) = if auth::premium() {
+        match auth::verify(&mut input, &tx, &name, modern_client) {
+            Ok(official) => official,
+            Err(reason) => {
+                log(&queue, format!("[{}] login premium refuse: {} ({})", peer, name, reason));
+                let mut payload = Vec::new();
+                write_string(&mut payload, &admin_disconnect_json(&reason));
+                let _ = send_packet(&tx, false, 0, &payload);
+                return;
+            }
+        }
+    } else {
+        let offline = v20_offline_uuid(&name);
+        (name, offline)
+    };
     // Doublon vanilla: l'ancienne session est kickee, la nouvelle
     // prend la place (snapshot complet de l'ancienne conserve).
     let duplicate_old = {
@@ -24446,8 +24476,7 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
             std::thread::sleep(Duration::from_millis(20));
         }
     }
-    let uuid = v20_offline_uuid(&name);
-    log(&queue, format!("[{}] login offline: {}", peer, name));
+    log(&queue, format!("[{}] login {}: {}", peer, if auth::premium() { "premium" } else { "offline" }, name));
 
     // Set Compression (login 0x03) puis tout est cadre compresse
     {
@@ -24459,7 +24488,7 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
     }
     // Login Success
     if modern_client {
-        if !modern_login(&mut stream, &tx, &uuid, &name) {
+        if !modern_login(&mut input, &tx, &uuid, &name) {
             return;
         }
     } else {
@@ -24756,7 +24785,7 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
     log(&queue, format!("[{}] {} chunks envoyes a {}", peer, sent, name));
 
     // Boucle de jeu
-    let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+    let _ = input.stream.set_read_timeout(Some(Duration::from_secs(5)));
     let mut inventory = join_inventory.clone();
     // La main secondaire (1.9), que seuls les clients 1.21.1 manient.
     let mut off: (i16, u8, i16, i32) = join_state.off;
@@ -24837,7 +24866,7 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
     let mut station_choice: i32 = -1;
     let mut station_input: (i16, i16) = (-1, 0);
     loop {
-        let (status, mut body) = read_packet(&mut stream, true);
+        let (status, mut body) = read_packet(&mut input, true);
         if net::closed(&tx) { break; }
         if modern_client && status == 0 {
             let (old, replies) = modern::incoming(&tx, &body);
@@ -29574,6 +29603,14 @@ fn config_bool(value: &str) -> bool {
 #[unconfined]
 fn load_server_properties(world: &World) -> Option<u16> {
     let mut port: Option<u16> = None;
+    let mut premium = false;
+    let mut session = String::new();
+    if !std::path::Path::new("server.properties").exists() {
+        let _ = std::fs::write("server.properties",
+            "# Reglages du serveur Rattlestone. Redemarrer apres un changement.\n\
+             # premium=true : seuls les comptes Minecraft achetes entrent, avec leur skin.\n\
+             premium=false\n");
+    }
     if let Ok(text) = std::fs::read_to_string("server.properties") {
         let mut g = world.lock();
         for line in text.lines() {
@@ -29615,11 +29652,11 @@ fn load_server_properties(world: &World) -> Option<u16> {
                         g.view_distance = rules::world::clamp_view_distance(vd);
                     }
                 }
-                "online-mode" => {
-                    if config_bool(value) {
-                        eprintln!("[config] online-mode=true demande mais auth Mojang absente : serveur offline, ne pas exposer sans whitelist");
-                    }
+                "premium" | "online-mode" => {
+                    if config_bool(value) { premium = true; }
                 }
+                // Pour les tests : un autre serveur de session que Mojang.
+                "session-server" => { session = value.to_string(); }
                 "auth-proxy" => {
                     let ap_cfg = bridge::entities::auth_proxy_parse_setting(value);
                     if ap_cfg.enabled {
@@ -29682,6 +29719,13 @@ fn load_server_properties(world: &World) -> Option<u16> {
         if bytes.len() <= 65536 && bytes.len() > 8 {
             let mut g = world.lock();
             g.favicon_b64 = base64_encode(&bytes);
+        }
+    }
+    if premium {
+        // Demarrer hors ligne a la place serait ouvrir le serveur a tous.
+        if let Err(why) = auth::enable(&session) {
+            eprintln!("[config] {}", why);
+            std::process::exit(1);
         }
     }
     port
@@ -29974,7 +30018,7 @@ fn main() {
             return;
         }
     };
-    println!("Rattlestone v26 ecoute sur 0.0.0.0:{} (protocole 47, offline, compression maison, seed {})", port, world_seed());
+    println!("Rattlestone v26 ecoute sur 0.0.0.0:{} (1.8.9 et 1.21.1, {}, seed {})", port, if auth::premium() { "premium" } else { "offline" }, world_seed());
     load_state(&world);
     if bench_tick_config().0 {
         let g = world.lock();

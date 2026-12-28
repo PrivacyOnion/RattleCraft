@@ -2410,6 +2410,14 @@ pub fn configuration() -> Vec<(u32, Vec<u8>)> {
     out
 }
 
-pub fn login_success(uuid: &[u8], name: &str) -> Vec<u8> {
-    W::new().raw(uuid).string(name).varint(0).flag(false).b
+pub fn login_success(uuid: &[u8], name: &str, skin: Option<(String, String)>) -> Vec<u8> {
+    let w = W::new().raw(uuid).string(name);
+    let w = match skin {
+        Some((value, signature)) => {
+            let w = w.varint(1).string("textures").string(&value).flag(!signature.is_empty());
+            if signature.is_empty() { w } else { w.string(&signature) }
+        }
+        None => w.varint(0),
+    };
+    w.flag(false).b
 }

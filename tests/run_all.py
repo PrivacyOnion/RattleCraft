@@ -452,6 +452,12 @@ SUITES: Tuple[SuiteSpec, ...] = (
         notes="the function blocks of 1.14 to 1.21 and the recipes (excluded by --fast)",
     ),
     SuiteSpec(
+        name="test_proof_premium.py",
+        file="test_proof_premium.py",
+        kind="self_managed",
+        notes="premium accounts: encryption, session check and skins (excluded by --fast)",
+    ),
+    SuiteSpec(
         name="test_proof_sight.py",
         file="test_proof_sight.py",
         kind="self_managed",
