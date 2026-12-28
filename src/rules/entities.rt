@@ -1792,7 +1792,7 @@ pub fn debug_profiler_report(ticks_elapsed: u64, avg_mspt: f64) -> String {
 
 /// Toutes les commandes du serveur, pour la completion et pour la liste que
 /// recoit un client 1.21.1.
-pub const COMMANDS: [&str; 81] = [
+pub const COMMANDS: [&str; 85] = [
     "/achievement","/aide","/ban","/ban-ip","/banlist","/blockdata","/clear","/clone",
     "/commandblock","/debug","/defaultgamemode","/deop","/difficulty","/donner","/effect",
     "/enchant","/end","/entitydata","/execute","/export-anvil","/feed","/fill","/gamemode",
@@ -1803,7 +1803,7 @@ pub const COMMANDS: [&str; 81] = [
     "/setworldspawn","/spawnpoint","/spreadplayers","/stats","/stop","/summon","/team",
     "/teleport","/tell","/tellraw","/testfor","/testforblock","/testforblocks","/time",
     "/title","/tp","/tps","/trade","/trigger","/unban","/vehicle","/w","/weather",
-    "/whitelist","/worldborder","/xp",
+    "/whitelist","/worldborder","/xp","/loopspawn","/profiler","/spark","/tpsbar",
 ];
 
 const GAMERULES: [&str; 16] = [

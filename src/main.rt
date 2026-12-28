@@ -19,6 +19,7 @@ mod rules;
 mod bridge;
 mod blocks;
 mod bulk;
+mod monitor;
 mod craft;
 mod machines;
 mod legacy;
@@ -2160,6 +2161,7 @@ fn base_chunk(world: &World, dim: i32, cx: i32, cz: i32) -> Arc<Vec<u16>> {
         let g = world.lock();
         if let Some(hit) = g.base_chunk_cache.get(&key) { return Arc::clone(hit); }
     }
+    let began = std::time::Instant::now();
     let map = if dim == 0 { gl_biome_map_halo(cx, cz, 8) } else { gl_biome_map(0, 0, 1, 1) };
     let mut blocks: Vec<u16> = vec![0; 32768];
     let pre = if dim == 0 { Some(chunk_gen(cx, cz, &map)) } else { None };
@@ -2205,6 +2207,7 @@ fn base_chunk(world: &World, dim: i32, cx: i32, cz: i32) -> Arc<Vec<u16>> {
         for k in old.iter() { g.base_chunk_cache.remove(k); }
     }
     g.base_chunk_cache.insert(key, Arc::clone(&made));
+    monitor::since("generation du terrain", began);
     made
 }
 
@@ -2294,6 +2297,14 @@ fn decorate_base(dim: i32, cx: i32, cz: i32, blocks: &mut Vec<u16>) {
 
 fn compute_light_halo(world: &World, dim: i32, cx: i32, cz: i32,
                       grid: &Vec<u16>) -> (Vec<u8>, Vec<u8>) {
+    let began = std::time::Instant::now();
+    let lit = light_halo(world, dim, cx, cz, grid);
+    monitor::since("lumiere des chunks", began);
+    lit
+}
+
+fn light_halo(world: &World, dim: i32, cx: i32, cz: i32,
+              grid: &Vec<u16>) -> (Vec<u8>, Vec<u8>) {
     let halo = LIGHT_HALO;
     let w = 16 + halo * 2; // 46 avec halo 15
     let vol = (w * 128 * w) as usize;
@@ -5944,21 +5955,17 @@ fn try_open_end_portal(world: &World, dim: i32, x: i32, y: i32, z: i32) {
 // vanilla, chaine TNT meche 10-30, drops 1/puissance, degats formule
 // + armure dans le pont). Puissance 4 = TNT/creeper/cristal/skull.
 fn explode_with_power(world: &World, dim: i32, cx: i32, cy: i32, cz: i32, power: f32, sets_fire: bool) {
-    let mut blocks: Vec<(i32, i32, i32, u16)> = Vec::new();
     let r: i32 = (power.ceil() as i32 + 3).clamp(4, 10);
+    let mut around: Vec<(i32, i32, i32)> = Vec::new();
     for dy in -r..=r {
         for dz in -r..=r {
             for dx in -r..=r {
-                let (bx, by, bz) = (cx + dx, cy + dy, cz + dz);
-                if by >= 0 && by < 256 {
-                    let st = block_at_dim(world, dim, bx, by, bz);
-                    if st != 0 {
-                        blocks.push((bx, by, bz, st));
-                    }
-                }
+                if cy + dy >= 0 && cy + dy < 256 { around.push((cx + dx, cy + dy, cz + dz)); }
             }
         }
     }
+    let blocks: Vec<(i32, i32, i32, u16)> = around.iter().zip(blocks_at_dim(world, dim, &around).iter())
+        .filter(|(_, st)| **st != 0).map(|(c, st)| (c.0, c.1, c.2, *st)).collect();
     let res = {
         let mut g = world.lock();
         bridge::world::explosion_live_apply(
@@ -5967,14 +5974,17 @@ fn explode_with_power(world: &World, dim: i32, cx: i32, cy: i32, cz: i32, power:
         )
     };
     let mut tnt_chain: Vec<(i32, i32, i32)> = Vec::new();
-    for (bx, by, bz) in res.destroyed.iter() {
-        let old = block_at_dim(world, dim, *bx, *by, *bz) >> 4;
+    let olds = blocks_at_dim(world, dim, &res.destroyed);
+    for ((bx, by, bz), was) in res.destroyed.iter().zip(olds.iter()) {
+        let old = *was >> 4;
         if old == 46 {
             tnt_chain.push((*bx, *by, *bz));
         }
         blocks::spill_tile(world, dim, *bx, *by, *bz, old << 4);
-        set_block_dim(world, dim, *bx, *by, *bz, 0);
     }
+    // D'un coup : bloc par bloc, chaque case videe relancait la redstone.
+    let gone: Vec<(i32, i32, i32, u16)> = res.destroyed.iter().map(|c| (c.0, c.1, c.2, 0)).collect();
+    bulk::set(world, dim, &gone);
     if sets_fire {
         for (fx, fy, fz) in res.fire_pos.iter() {
             if block_at_dim(world, dim, *fx, *fy, *fz) == 0 {
@@ -10297,6 +10307,101 @@ fn send_mob_moves(world: &World, moves: &[(i32, f64, f64, f64, i32)], guided: &[
     }
 }
 
+// Ce que le profileur et la barre de TPS font a chaque tick.
+fn monitor_tick(world: &World, queue: &LogQueue, counter: u64, took: u64) {
+    if monitor::end_tick(counter, took) { finish_profile(world, queue); }
+    let loops = loopspawn_step(world);
+    if counter % 20 == 0 {
+        let holders = monitor::bar_holders();
+        if holders.is_empty() { return; }
+        let (text, targets) = {
+            let g = world.lock();
+            let text = monitor::bar_text(rules::entities::tps_avg_tps(&g.tps), rules::entities::tps_avg_mspt(&g.tps));
+            let targets: Vec<(i32, Option<Arc<net::Link>>)> = holders.iter()
+                .map(|eid| (*eid, g.players.iter().find(|p| p.eid == *eid).map(|p| Arc::clone(&p.tx)))).collect();
+            (text, targets)
+        };
+        // Position 2 : au-dessus de la barre d'objets.
+        let mut payload = chat_payload(&text);
+        if let Some(last) = payload.last_mut() { *last = 2; }
+        for (eid, tx) in targets.iter() {
+            match tx {
+                Some(tx) => { let _ = send_packet(tx, true, 0x02, &payload); }
+                None => monitor::drop_bar(*eid),
+            }
+        }
+    }
+}
+
+// L'etat du monde en tete d'un rapport.
+fn profile_world_state(world: &World) -> String {
+    let g = world.lock();
+    let mut kinds: std::collections::BTreeMap<i32, usize> = std::collections::BTreeMap::new();
+    for m in g.mobs.iter() { *kinds.entry(m.kind).or_insert(0) += 1; }
+    let mut top: Vec<(usize, i32)> = kinds.iter().map(|(k, n)| (*n, *k)).collect();
+    top.sort_by(|a, b| b.0.cmp(&a.0));
+    let listed: Vec<String> = top.iter().take(10)
+        .map(|(n, k)| format!("{} {}", n, MOB_NAMES.iter().find(|name| ent_kind_from_lower_name(name).0 == *k).copied().unwrap_or("autre"))).collect();
+    format!("Joueurs : {}\nMobs : {} ({})\nObjets au sol : {}  |  orbes : {}  |  TNT amorcees : {}\nEvenements en attente : {} (redstone, fluides) + {} (physique)\nChunks de terrain en memoire : {}  |  blocs modifies : {}\n",
+        g.players.len(), g.mobs.len(), listed.join(", "), g.drops.len(), g.orbs.len(), g.primed_tnt.len(),
+        g.mech_pending.len(), g.pending.len(), g.base_chunk_cache.len(),
+        g.edits.len() + g.edits_nether.len() + g.edits_end.len())
+}
+
+const MOB_NAMES: [&str; 30] = ["creeper", "skeleton", "spider", "zombie", "slime", "ghast", "pigzombie", "enderman",
+    "cavespider", "silverfish", "blaze", "magmacube", "enderdragon", "wither", "bat", "witch", "endermite",
+    "guardian", "pig", "sheep", "cow", "chicken", "squid", "wolf", "mooshroom", "snowman", "ocelot", "irongolem",
+    "horse", "villager"];
+
+fn finish_profile(world: &World, queue: &LogQueue) {
+    let state = profile_world_state(world);
+    let (report, line) = match monitor::stop(&state) { Some(v) => v, None => return };
+    let name = format!("profils/profil-{}.txt", v20_now_ms() / 1000);
+    let saved = std::fs::create_dir_all("profils").is_ok() && std::fs::write(&name, report.as_bytes()).is_ok();
+    let told = if saved { format!("Profil termine ({}). Rapport : {}", line, name) }
+        else { format!("Profil termine ({}). Rapport non enregistre", line) };
+    log(queue, told.clone());
+    let ops: Vec<(Arc<net::Link>, String)> = world.lock().players.iter()
+        .map(|p| (Arc::clone(&p.tx), p.name.clone())).collect();
+    for (tx, who) in ops.iter() {
+        if admin_op_level(world, who) >= 2 { let _ = send_packet(tx, true, 0x02, &chat_payload(&told)); }
+    }
+}
+
+// /loopspawn : les mobs apparaissent par petits paquets, tick apres tick.
+#[derive(Clone, Copy)]
+struct LoopSpawn { kind: i32, variant: i32, x: f64, y: f64, z: f64, dim: i32, left: u32 }
+
+static LOOPSPAWNS: std::sync::OnceLock<Mutex<Vec<LoopSpawn>>> = std::sync::OnceLock::new();
+
+fn loopspawns() -> &'static Mutex<Vec<LoopSpawn>> { LOOPSPAWNS.get_or_init(|| Mutex::new(Vec::new())) }
+
+const LOOPSPAWN_PER_TICK: u32 = 10;
+const LOOPSPAWN_MAX: u32 = 2000;
+
+fn loopspawn_step(world: &World) -> bool {
+    let mut born: Vec<LoopSpawn> = Vec::new();
+    {
+        let mut jobs = loopspawns().lock();
+        let mut budget = LOOPSPAWN_PER_TICK;
+        for job in jobs.iter_mut() {
+            while budget > 0 && job.left > 0 {
+                born.push(*job);
+                job.left -= 1;
+                budget -= 1;
+            }
+        }
+        jobs.retain(|j| j.left > 0);
+    }
+    for (i, job) in born.iter().enumerate() {
+        // En carre autour du point, pour qu'ils ne soient pas tous l'un sur l'autre.
+        let spread = (job.left as i64 + i as i64) % 49;
+        let (dx, dz) = ((spread % 7) as f64 - 3.0, (spread / 7) as f64 - 3.0);
+        spawn_mob_variant(world, job.kind, job.variant, job.x + dx, job.y, job.z + dz, job.dim);
+    }
+    !born.is_empty()
+}
+
 fn world_tick(world: World, queue: LogQueue) {
     let (bench_ticks, bench_log_path) = bench_tick_config();
     let mut bench_buf: String = String::new();
@@ -10307,6 +10412,7 @@ fn world_tick(world: World, queue: LogQueue) {
     loop {
         let tick_start = std::time::Instant::now();
         counter = counter.wrapping_add(1);
+        let mut lap = monitor::Lap::new();
         // Physique planifiee
         let due: Vec<(i32, i32, i32, i32)> = {
             let mut g = world.lock();
@@ -10327,6 +10433,7 @@ fn world_tick(world: World, queue: LogQueue) {
         for (x, y, z, dim) in due.iter() {
             physics_step(&world, *dim, *x, *y, *z);
         }
+        lap.mark("physique planifiee");
         // v13: evenements MechSim types (delais repeteur/torche/
         // comparateur/bouton/lampe, fluides, feu, explosions differees)
         let mech_due: Vec<(u8, i32, i32, i32, i32)> = {
@@ -10344,12 +10451,13 @@ fn world_tick(world: World, queue: LogQueue) {
             due2
         };
         for (mkind, x, y, z, dim) in mech_due.iter() {
-            if *mkind == 2 { v19_try_start_falling(&world, *dim, *x, *y, *z); }
+            if *mkind == 2 { v19_try_start_falling(&world, *dim, *x, *y, *z); lap.mark("sable et gravier qui tombent"); }
             else if *mkind == 4 {
                 drop_primed_tnt(&world, *dim, *x, *y, *z);
                 explode(&world, *dim, *x, *y, *z);
+                lap.mark("explosions TNT");
             }
-            else { mech_bridge(&world, *dim, *x, *y, *z, 1, *mkind); }
+            else { mech_bridge(&world, *dim, *x, *y, *z, 1, *mkind); lap.mark("redstone, fluides, feu"); }
         }
         // v26: lampes redstone extinction 4t
         let lamp_offs: Vec<(i32, i32, i32)> = {
@@ -10363,35 +10471,48 @@ fn world_tick(world: World, queue: LogQueue) {
                 set_block_dim(&world, 0, *lx, *ly, *lz, 123 << 4);
             }
         }
+        lap.mark("lampes");
         machines::furnace_tick(&world);
         stations::tick(&world);
         if counter % 8 == 0 { machines::hopper_tick(&world); }
         machines::brewing_tick(&world);
+        lap.mark("fours, hoppers, alambics");
         crystal_projectile_check(&world);
         survival::projectile_tick(&world);
         survival::orb_tick(&world);
+        lap.mark("projectiles et XP");
         v19_physics_tick(&world, counter);
         v19_effects_world_tick(&world);
+        lap.mark("physique des objets et entites");
         boss_vehicle_tick(&world, counter);
+        lap.mark("boss et vehicules");
         v17_random_tick(&world, counter);
+        lap.mark("random tick (plantes)");
         v17_player_environment(&world, counter);
+        lap.mark("environnement des joueurs");
         v18_spawner_tick(&world, counter);
+        lap.mark("spawners");
         machines::beacon_tick(&world, counter);
         v19_village_tick(&world, counter);
         sensor_tick(&world, counter);
         survival::bobber_tick(&world, counter);
         survival::eye_tick(&world, counter);
         if counter % 20 == 0 { daylight_tick(&world); }
+        lap.mark("capteurs, village, divers");
         if counter % 400 == 200 { passive_spawn_tick(&world); }
         if counter % 4 == 0 { snow_golem_trail(&world); }
         if counter % 40 == 7 { fortress_spawn_tick(&world); }
+        lap.mark("apparitions");
         enderman_tick(&world);
         if counter % 2 == 0 { enderman_stare(&world); }
         v26_elder_guardian_tick(&world, counter);
+        lap.mark("endermen et gardiens");
         if counter % 2 == 0 { mobs::tick(&world, counter); }
+        lap.mark("IA des mobs");
         if counter % 4 == 0 { raids::march(&world); }
         if counter % 20 == 0 { raids::tick(&world); advancements::tick(&world); }
         mob_voice_tick(&world, counter);
+        lap.mark("raids, succes, voix");
         let arrivals: Vec<(i32, i32, f64, f64, f64)> = { let mut g = world.lock(); g.arrivals.drain(..).collect() };
         for (kind, variant, x, y, z) in arrivals {
             let eid = if variant < 0 { spawn_mob(&world, kind, x, y, z, 0) }
@@ -10843,7 +10964,9 @@ fn world_tick(world: World, queue: LogQueue) {
                 }
             }
         }
+        lap.mark("envoi des positions et fin de tick");
         let spent = tick_start.elapsed();
+        monitor_tick(&world, &queue, counter, spent.as_micros() as u64);
         if bench_ticks {
             let us = spent.as_micros();
             bench_buf.push_str(&format!("[bench_tick] tick={} us={}\n", counter, us));
@@ -25243,7 +25366,8 @@ fn handle_client(stream: TcpStream, queue: LogQueue, world: World) {
                             | "/overworld" | "/end" | "/vehicle" | "/difficulty"
                             | "/defaultgamemode" | "/replaceitem" | "/kill"
                             | "/heal" | "/feed" | "/tp" | "/gamemode" | "/time"
-                            | "/weather" | "/summon" | "/setblock" | "/fill" => 2,
+                            | "/weather" | "/summon" | "/setblock" | "/fill"
+                            | "/loopspawn" | "/profiler" | "/spark" => 2,
                             "/stats" if arg(1) == "set" => 2,
                             _ => 0,
                         };
@@ -25303,6 +25427,35 @@ fn handle_client(stream: TcpStream, queue: LogQueue, world: World) {
                         } else {
                             let _ = send_packet(&tx, true, 0x02, &chat_payload("Item inconnu"));
                         }
+                    } else if cmd == "/tpsbar" {
+                        let shown = monitor::toggle_bar(eid);
+                        let _ = send_packet(&tx, true, 0x02, &chat_payload(if shown { "Barre de TPS affichee" } else { "Barre de TPS masquee" }));
+                    } else if cmd == "/profiler" || cmd == "/spark" {
+                        let answer = match arg(1) {
+                            "stop" => { if monitor::on() { finish_profile(&world, &queue); String::new() } else { "Aucun profil en cours".to_string() } }
+                            "start" | "" => {
+                                let seconds = arg(2).parse::<u64>().unwrap_or(60).clamp(5, 600);
+                                if monitor::start(seconds) { format!("Profil demarre pour {} s : joue ce qui lague (/profiler stop pour finir avant)", seconds) }
+                                else { "Un profil est deja en cours (/profiler stop)".to_string() }
+                            }
+                            _ => "Usage: /profiler [start [secondes]|stop]".to_string(),
+                        };
+                        if !answer.is_empty() { let _ = send_packet(&tx, true, 0x02, &chat_payload(&answer)); }
+                    } else if cmd == "/loopspawn" {
+                        let (named, named_variant) = ent_kind_from_lower_name(admin_lower(arg(1)).as_str());
+                        let count = arg(2).parse::<u32>().unwrap_or(0);
+                        let answer = if arg(1) == "stop" {
+                            loopspawns().lock().clear();
+                            "Loopspawn arrete".to_string()
+                        } else if named == 0 || count == 0 {
+                            format!("Usage: /loopspawn <mob> <nombre> (max {}) | /loopspawn stop", LOOPSPAWN_MAX)
+                        } else {
+                            let count = count.min(LOOPSPAWN_MAX);
+                            loopspawns().lock().push(LoopSpawn { kind: named, variant: named_variant,
+                                x: px + 4.0, y: py, z: pz + 4.0, dim: pdim, left: count });
+                            format!("{} {} en route ({} par tick)", count, admin_lower(arg(1)), LOOPSPAWN_PER_TICK)
+                        };
+                        let _ = send_packet(&tx, true, 0x02, &chat_payload(&answer));
                     } else if cmd == "/tps" {
                         let rep = { let g = world.lock(); rules::entities::tps_report(&g.tps) };
                         let _ = send_packet(&tx, true, 0x02, &chat_payload(&rep));
@@ -26098,7 +26251,7 @@ fn handle_client(stream: TcpStream, queue: LogQueue, world: World) {
                             let _ = send_packet(&tx, true, 0x02, &chat_payload("Usage: /donner <id|nom> [n]"));
                         }
                     } else if cmd == "/help" || cmd == "/aide" {
-                        let _ = send_packet(&tx, true, 0x02, &chat_payload("Commandes: /aide /help /tp /give /donner /gamemode /time /weather /xp /heal /feed /kill /nether /overworld /end /summon /vehicle /setblock /fill /clear /seed /list /me /say /tell /ignore /enchant /trade /save-all /op /whitelist /ban /kick /scoreboard /team /stats /replaceitem /particle /playsound /debug /blockdata /entitydata /tps"));
+                        let _ = send_packet(&tx, true, 0x02, &chat_payload("Commandes: /aide /help /tp /give /donner /gamemode /time /weather /xp /heal /feed /kill /nether /overworld /end /summon /vehicle /setblock /fill /clear /seed /list /me /say /tell /ignore /enchant /trade /save-all /op /whitelist /ban /kick /scoreboard /team /stats /replaceitem /particle /playsound /debug /blockdata /entitydata /tps /tpsbar /profiler /loopspawn"));
                     } else if !msg.is_empty() && msg.len() <= 256 {
                         let mut e = plugin_snapshot(&world, "chat", &name, px as i64, py as i64, pz as i64, pdim as i64);
                         e.msg = msg.clone();

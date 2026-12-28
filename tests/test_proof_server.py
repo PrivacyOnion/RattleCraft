@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Live proofs of weather, skins, movement checks, ambient sounds and load."""
 import math
+import os
 import socket
 import struct
 import threading
@@ -154,6 +155,30 @@ def grouped_fill():
         filled(f"/fill 9 {Y} 10 9 {Y} 10 0")
         check(a.wait_block((12, Y, 11), 123, 8), f"the lamp stays on: {a.block(12, Y, 11)}")
     return f"30,720 blocks cleared in {air:.2f} s, in grouped packets; sand, torches and redstone still react"
+
+
+@proof("/loopspawn, /tpsbar et /profiler")
+def monitoring():
+    with Arena(size=12) as w:
+        a = w.a
+        since = time.monotonic()
+        a.chat("/loopspawn pig 60")
+        pigs = lambda c: len(c.mobs(90, since=since))
+        check(a.wait_until(lambda c: pigs(c) == 60, 10), f"{pigs(a)} pigs of 60")
+        a.cmd("/loopspawn dodo 3", 0.3)
+        check(any("Usage: /loopspawn" in m for m in a.chats[-3:]), a.chats[-3:])
+        a.cmd("/tpsbar", 0.2)
+        check(a.wait_until(lambda c: any("MSPT" in m for m in c.chats[-5:]), 5), "no TPS bar")
+        a.cmd("/profiler start 5", 0.3)
+        a.cmd("/fill 2 %d 2 4 %d 4 46" % (Y + 8, Y + 10), 0.2)
+        a.cmd("/fill 1 %d 2 1 %d 2 152" % (Y + 8, Y + 8), 0.2)
+        time.sleep(1); a.tp(900.5, Y + 40, 900.5)  # new terrain to generate
+        check(a.wait_until(lambda c: any("Profil termine" in m for m in c.chats[-60:]), 15), "no report")
+        folder = os.path.join(w.srv.tmpdir, "profils")
+        report = open(os.path.join(folder, os.listdir(folder)[0])).read()
+        for part in ("TPS", "explosions TNT", "IA des mobs", "generation du terrain", "Les pires ticks"):
+            check(part in report, f"'{part}' missing from the report")
+    return "60 pigs spawned over several ticks, the TPS bar shows, and the profile names where the time went"
 
 
 @proof("Skins des joueurs")

@@ -42,6 +42,10 @@ called AURA-Rattle, are in [docs/history](docs/history/CHANGELOG-aura-v2-v26.md)
 
 ### Added
 
+- **TNT no longer stalls the server**: each ray step of an explosion searched the whole list of nearby
+  blocks. With 1,000 TNT the worst tick goes from 168 ms to 23 ms, and server CPU from 4.2 s to 0.6 s.
+- **`/profiler`** (or `/spark`) records where tick time goes and writes a report to `profils/`, **`/tpsbar`**
+  shows TPS and tick time above the hotbar, and **`/loopspawn <mob> <count>`** spawns mobs a few each tick.
 - **`/fill` and `/clone` are fast**: blocks are written together and sent one packet a chunk, and redstone,
   water, sand and supports are only woken where something can react (clearing 32,768 blocks: 19.6 s before,
   0.02 s after).

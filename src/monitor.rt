@@ -1,0 +1,167 @@
+// Voir ou passe le temps : /profiler (un rapport facon spark, enregistre dans
+// profils/ a cote du serveur) et /tpsbar (TPS et duree du tick en direct).
+// Eteint, le profileur ne coute qu'une lecture d'un booleen.
+
+use std::collections::{BTreeMap, HashSet};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, OnceLock};
+use std::time::Instant;
+
+static ON: AtomicBool = AtomicBool::new(false);
+static RUN: OnceLock<Mutex<Run>> = OnceLock::new();
+static BARS: OnceLock<Mutex<HashSet<i32>>> = OnceLock::new();
+
+#[derive(Clone, Copy)]
+struct Cost { total: u64, calls: u64, worst: u64 }
+
+#[derive(Drop)]
+struct Tick { number: u64, took: u64, parts: Vec<(&'static str, u64)> }
+
+#[derive(Drop)]
+struct Run {
+    since: Option<Instant>,
+    seconds: u64,
+    // Les etapes du tick, et ce que font les fils des joueurs a cote.
+    tick: BTreeMap<&'static str, Cost>,
+    other: BTreeMap<&'static str, Cost>,
+    current: Vec<(&'static str, u64)>,
+    durations: Vec<u64>,
+    worst: Vec<Tick>,
+}
+
+fn empty() -> Run {
+    Run { since: None, seconds: 0, tick: BTreeMap::new(), other: BTreeMap::new(),
+          current: Vec::new(), durations: Vec::new(), worst: Vec::new() }
+}
+
+fn run() -> &'static Mutex<Run> { RUN.get_or_init(|| Mutex::new(empty())) }
+
+fn add(map: &mut BTreeMap<&'static str, Cost>, name: &'static str, took: u64) {
+    let c = map.entry(name).or_insert(Cost { total: 0, calls: 0, worst: 0 });
+    c.total += took;
+    c.calls += 1;
+    if took > c.worst { c.worst = took; }
+}
+
+pub fn on() -> bool { ON.load(Ordering::Relaxed) }
+
+/// Les etapes successives d'un tick : chaque `mark` compte le temps depuis la
+/// precedente.
+#[derive(Clone, Copy)]
+pub struct Lap { at: Instant }
+
+impl Lap {
+    pub fn new() -> Lap { Lap { at: Instant::now() } }
+    pub fn mark(&mut self, name: &'static str) {
+        if !on() { return; }
+        let now = Instant::now();
+        let took = now.duration_since(self.at).as_micros() as u64;
+        self.at = now;
+        let mut r = run().lock();
+        add(&mut r.tick, name, took);
+        r.current.push((name, took));
+    }
+}
+
+/// Un travail fait hors des etapes du tick (chunks, lumiere).
+pub fn since(name: &'static str, start: Instant) {
+    if !on() { return; }
+    let took = start.elapsed().as_micros() as u64;
+    add(&mut run().lock().other, name, took);
+}
+
+pub fn start(seconds: u64) -> bool {
+    let mut r = run().lock();
+    if r.since.is_some() { return false; }
+    *r = empty();
+    r.since = Some(Instant::now());
+    r.seconds = seconds;
+    ON.store(true, Ordering::Relaxed);
+    true
+}
+
+/// Fin d'un tick ; rend vrai quand la duree demandee est passee.
+pub fn end_tick(number: u64, took: u64) -> bool {
+    if !on() { return false; }
+    let mut r = run().lock();
+    r.durations.push(took);
+    let parts = std::mem::take(&mut r.current);
+    if r.worst.len() < 8 || r.worst.last().map_or(true, |w| took > w.took) {
+        r.worst.push(Tick { number, took, parts });
+        r.worst.sort_by(|a, b| b.took.cmp(&a.took));
+        r.worst.truncate(8);
+    }
+    r.since.map_or(false, |s| s.elapsed().as_secs() >= r.seconds)
+}
+
+fn ms(us: u64) -> f64 { us as f64 / 1000.0 }
+
+fn table(out: &mut String, map: &BTreeMap<&'static str, Cost>, of: u64) {
+    let mut rows: Vec<(&'static str, Cost)> = map.iter().map(|(n, c)| (*n, *c)).collect();
+    rows.sort_by(|a, b| b.1.total.cmp(&a.1.total));
+    for (name, c) in rows.iter() {
+        let share = if of == 0 { String::new() }
+            else { format!("{:6.1} %", c.total as f64 * 100.0 / of as f64) };
+        out.push_str(&format!("  {:<28} {:>10.1} ms {} {:>8} fois, pire {:>8.1} ms\n",
+            name, ms(c.total), share, c.calls, ms(c.worst)));
+    }
+}
+
+/// Arrete la mesure et rend le rapport, avec un resume d'une ligne.
+pub fn stop(world_state: &str) -> Option<(String, String)> {
+    let mut r = run().lock();
+    let since = r.since?;
+    ON.store(false, Ordering::Relaxed);
+    let lasted = since.elapsed().as_secs_f64();
+    let mut sorted = r.durations.clone();
+    sorted.sort();
+    let count = sorted.len();
+    let total: u64 = sorted.iter().sum();
+    let at = |share: usize| -> f64 { ms(sorted.get((count * share / 100).min(count.saturating_sub(1))).copied().unwrap_or(0)) };
+    let mean = if count == 0 { 0.0 } else { ms(total) / count as f64 };
+    let tps = if lasted > 0.0 { (count as f64 / lasted).min(20.0) } else { 0.0 };
+    let mut out = String::new();
+    out.push_str(&format!("Profil Rattlestone : {:.1} s, {} ticks\n", lasted, count));
+    out.push_str(&format!("TPS {:.2}  |  duree d'un tick : moyenne {:.1} ms, mediane {:.1}, p95 {:.1}, p99 {:.1}, max {:.1} (limite : 50 ms)\n\n",
+        tps, mean, at(50), at(95), at(99), at(100)));
+    out.push_str(world_state);
+    out.push_str("\nEtapes du tick (part du temps de tick)\n");
+    table(&mut out, &r.tick, total);
+    out.push_str("\nFils des joueurs (hors tick)\n");
+    table(&mut out, &r.other, 0);
+    out.push_str("\nLes pires ticks\n");
+    for w in r.worst.iter() {
+        let mut parts = w.parts.clone();
+        parts.sort_by(|a, b| b.1.cmp(&a.1));
+        let main: Vec<String> = parts.iter().take(3).map(|p| format!("{} {:.1} ms", p.0, ms(p.1))).collect();
+        out.push_str(&format!("  tick {:>9} : {:>7.1} ms  ({})\n", w.number, ms(w.took), main.join(", ")));
+    }
+    let first = r.tick.iter().max_by_key(|(_, c)| c.total)
+        .map(|(n, c)| format!("{} {:.0} %", n, c.total as f64 * 100.0 / total.max(1) as f64))
+        .unwrap_or_default();
+    let line = format!("TPS {:.1}, tick moyen {:.1} ms, max {:.1} ms, surtout : {}", tps, mean, at(100), first);
+    r.since = None;
+    Some((out, line))
+}
+
+fn bars() -> &'static Mutex<HashSet<i32>> { BARS.get_or_init(|| Mutex::new(HashSet::new())) }
+
+/// Allume ou eteint la barre d'un joueur ; rend son nouvel etat.
+pub fn toggle_bar(eid: i32) -> bool {
+    let mut b = bars().lock();
+    if b.remove(&eid) { return false; }
+    b.insert(eid);
+    true
+}
+
+pub fn bar_holders() -> Vec<i32> { bars().lock().iter().copied().collect() }
+
+pub fn drop_bar(eid: i32) { bars().lock().remove(&eid); }
+
+/// Le texte de la barre, avec les couleurs 1.8 (vert, jaune, rouge).
+pub fn bar_text(tps: f64, mspt: f64) -> String {
+    let color = if mspt < 30.0 { 'a' } else if mspt < 50.0 { 'e' } else { 'c' };
+    let full = ((mspt / 50.0 * 20.0).ceil() as usize).min(20);
+    format!("§7TPS §{}{:.1}  §7MSPT §{}{:.1} ms  §{}{}§8{}",
+        color, tps, color, mspt, color, "|".repeat(full), "|".repeat(20 - full))
+}

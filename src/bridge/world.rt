@@ -1923,6 +1923,44 @@ fn v25_contains_pos(list: &[(i32, i32, i32)], x: i32, y: i32, z: i32) -> bool {
     false
 }
 
+// Les blocs autour d'une explosion ranges en grille : les rayons la consultent
+// des milliers de fois, une liste parcourue a chaque pas coutait tres cher.
+#[derive(Drop)]
+struct BlastGrid {
+    lo: (i32, i32, i32),
+    size: (i32, i32, i32),
+    state: Vec<u16>,
+    hit: Vec<bool>,
+}
+
+impl BlastGrid {
+    fn new(blocks: &[(i32, i32, i32, u16)]) -> BlastGrid {
+        let (mut lo, mut hi) = ((0, 0, 0), (-1, -1, -1));
+        for (i, b) in blocks.iter().enumerate() {
+            if i == 0 { lo = (b.0, b.1, b.2); hi = lo; }
+            lo = (lo.0.min(b.0), lo.1.min(b.1), lo.2.min(b.2));
+            hi = (hi.0.max(b.0), hi.1.max(b.1), hi.2.max(b.2));
+        }
+        let size = (hi.0 - lo.0 + 1, hi.1 - lo.1 + 1, hi.2 - lo.2 + 1);
+        let volume = (size.0.max(0) as usize) * (size.1.max(0) as usize) * (size.2.max(0) as usize);
+        let mut grid = BlastGrid { lo, size, state: vec![0; volume], hit: vec![false; volume] };
+        for b in blocks.iter() {
+            if let Some(i) = grid.index(b.0, b.1, b.2) {
+                if let Some(s) = grid.state.get_mut(i) { if *s == 0 { *s = b.3; } }
+            }
+        }
+        grid
+    }
+
+    fn index(&self, x: i32, y: i32, z: i32) -> Option<usize> {
+        let (lx, ly, lz) = (x - self.lo.0, y - self.lo.1, z - self.lo.2);
+        if lx < 0 || ly < 0 || lz < 0 || lx >= self.size.0 || ly >= self.size.1 || lz >= self.size.2 {
+            return None;
+        }
+        Some(((ly * self.size.2 + lz) * self.size.0 + lx) as usize)
+    }
+}
+
 pub fn explosion_live_apply(
     ox: f64, oy: f64, oz: f64,
     power: f32,
@@ -1932,6 +1970,7 @@ pub fn explosion_live_apply(
 ) -> ExplosionLiveResult {
     let mut destroyed: Vec<(i32, i32, i32)> = Vec::new();
     let mut fire_pos: Vec<(i32, i32, i32)> = Vec::new();
+    let mut grid = BlastGrid::new(blocks);
 
     let mut ix = 0i32;
     while ix < 16 {
@@ -1955,15 +1994,15 @@ pub fn explosion_live_apply(
                             let bx = rx.floor() as i32;
                             let by = ry.floor() as i32;
                             let bz = rz.floor() as i32;
-                            let st = v25_lookup_block(blocks, bx, by, bz);
-                            let id = st >> 4;
+                            let at = grid.index(bx, by, bz);
+                            let id = at.and_then(|i| grid.state.get(i).copied()).unwrap_or(0) >> 4;
                             if id != 0 {
                                 let res = special_block_blast_resistance(id);
                                 ray_pwr -= (res / 5.0 + 0.3) * 0.3;
                             }
                             if ray_pwr > 0.0 && id != 0 && by >= 0 && by < 256 {
-                                if !v25_contains_pos(&destroyed, bx, by, bz) {
-                                    destroyed.push((bx, by, bz));
+                                if let Some(seen) = at.and_then(|i| grid.hit.get_mut(i)) {
+                                    if !*seen { *seen = true; destroyed.push((bx, by, bz)); }
                                 }
                             }
                             rx += dx * 0.3;
