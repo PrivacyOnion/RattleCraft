@@ -8,7 +8,7 @@
 set -euo pipefail
 
 BRANCH="${BRANCH:-main}"
-REPO="${REPO:-https://github.com/PrivacyOnion/RattleCraft.git}"
+REPO="${REPO:-https://github.com/PrivacyOnion/Rattlestone.git}"
 HOME_DIR="${RATTLESTONE_DIR:-$HOME/rattlestone}"
 PANEL_PORT="${PANEL_PORT:-8080}"
 RATTLE_VERSION="v0.1.0-preview.2"

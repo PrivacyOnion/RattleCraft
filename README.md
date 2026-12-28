@@ -160,7 +160,7 @@ You need a **64-bit Intel or AMD processor with AVX2** (most PCs since 2013).
 
 ### Download
 
-1. Get the archive for your system from the [releases page](https://github.com/PrivacyOnion/RattleCraft/releases): Windows (`.zip`) or Linux (`.tar.gz`). A `.sha256` file beside it lets you check the download.
+1. Get the archive for your system from the [releases page](https://github.com/PrivacyOnion/Rattlestone/releases): Windows (`.zip`) or Linux (`.tar.gz`). A `.sha256` file beside it lets you check the download.
 2. Unpack it and run `start.bat` (Windows) or `./start.sh` (Linux). There is nothing to install.
 3. In Minecraft **1.8.9** to **1.12.2**, or **1.20.5** to **1.21.1**, choose *Multiplayer*, then *Direct Connect*, and enter `localhost`.
 
@@ -174,8 +174,8 @@ Needs Python 3.11 or newer and Rattle **`v0.1.0-preview.2`** (`commit af85f4ed90
 curl -fsSL https://rattle-foundation.github.io/install.sh | sh -s -- --version v0.1.0-preview.2
 . ~/.rattle/env
 
-git clone https://github.com/PrivacyOnion/RattleCraft.git
-cd RattleCraft
+git clone https://github.com/PrivacyOnion/Rattlestone.git
+cd Rattlestone
 cargo-rattle build --release
 ./target/release/rattlestone
 ```
@@ -337,7 +337,7 @@ python3 tests/run_all.py -j 4 --json results.json
 The most useful things you can do right now:
 
 - **Play it with a real 1.8.9 or 1.21.1 client** and report anything that feels wrong.
-- **Pick an issue** from the [current milestone](https://github.com/PrivacyOnion/RattleCraft/milestones). Each one says what "done" means.
+- **Pick an issue** from the [current milestone](https://github.com/PrivacyOnion/Rattlestone/milestones). Each one says what "done" means.
 - **Compare a mechanic with vanilla** and write a test that shows the difference.
 
 One rule matters more than the others: a feature turns green only when a live test proves it behaves like vanilla. Read [CONTRIBUTING.md](CONTRIBUTING.md) first.

@@ -13,7 +13,7 @@
 
 ## Your job
 
-Create every issue listed in the [catalogue](#catalogue) on `PrivacyOnion/RattleCraft`, attach each one to its milestone, and link it to its parent issue. Then stop. Do not fix anything in this pass.
+Create every issue listed in the [catalogue](#catalogue) on `PrivacyOnion/Rattlestone`, attach each one to its milestone, and link it to its parent issue. Then stop. Do not fix anything in this pass.
 
 ## Rules
 
@@ -30,7 +30,7 @@ Create every issue listed in the [catalogue](#catalogue) on `PrivacyOnion/Rattle
 
 ```sh
 gh auth status
-gh repo view PrivacyOnion/RattleCraft --json viewerPermission
+gh repo view PrivacyOnion/Rattlestone --json viewerPermission
 ```
 
 **2. Save the script.** Copy the block in [The script](#the-script) to `/tmp/create_issues.py`.
@@ -56,7 +56,7 @@ python3 /tmp/create_issues.py agents/CREATE-ISSUES.md --apply
 ```python
 import json, re, subprocess, sys, time
 
-REPO = "PrivacyOnion/RattleCraft"
+REPO = "PrivacyOnion/Rattlestone"
 MARK = "<!-- rattlestone-children -->"
 LABELS = {
     "P0": ("FF4F64", "Blocks the milestone"),

@@ -26,7 +26,7 @@ To stop, type stop in the server window.
 Needs a 64-bit Intel or AMD processor with AVX2.
 The plugins in plugins-examples are off. Copy one into a folder named plugins to use it.
 
-Help and bug reports: https://github.com/PrivacyOnion/RattleCraft/issues
+Help and bug reports: https://github.com/PrivacyOnion/Rattlestone/issues
 Not affiliated with Mojang or Microsoft.
 """
 

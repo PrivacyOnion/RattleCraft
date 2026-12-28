@@ -9,7 +9,7 @@ On Debian or Ubuntu, as your normal user. Read the script first: it installs bui
 compiles the server, and uses `sudo` to add two services that start at boot.
 
 ```sh
-curl -fsSLO https://raw.githubusercontent.com/PrivacyOnion/RattleCraft/main/panel/install.sh
+curl -fsSLO https://raw.githubusercontent.com/PrivacyOnion/Rattlestone/main/panel/install.sh
 less install.sh
 bash install.sh
 ```

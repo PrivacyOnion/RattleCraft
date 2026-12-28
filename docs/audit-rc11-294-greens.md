@@ -1,6 +1,6 @@
 # RC-11 Audit — Evidence Check of All 294 Green Lines in `FEATURES.md`
 
-- **Issue**: PrivacyOnion/RattleCraft#18 (`[RC-11] Check that all 294 green lines are really proven`)
+- **Issue**: PrivacyOnion/Rattlestone#18 (`[RC-11] Check that all 294 green lines are really proven`)
 - **Baseline commit**: `a68d12f` (`origin/main`)
 - **Scope**: All **294** vanilla `✅` rows across sections 1–26 of `FEATURES.md` (329 vanilla rows total). Section 27's 5 non-vanilla plugin rows are audited separately in the appendix and do **not** enter the 329 denominator.
 - **Test execution caveat**: Static evidence audit of existing test suites (`tests/test_v26_live_*.py`, `tests/test_1to1_*.py`, `tests/test_v2.py`–`test_v23.py`, `tests/test_rc30_ops_closed.py`) and `src/*.rt`. No live tests were re-run in this audit PR.
