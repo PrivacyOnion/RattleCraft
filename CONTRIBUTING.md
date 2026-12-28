@@ -1,7 +1,8 @@
 # Contributing
 
-Rattlestone is a Minecraft 1.8.9 (protocol 47, offline-mode) server written
-only in [Rattle](https://github.com/rattle-foundation/rattle).
+Rattlestone is a Minecraft server written only in
+[Rattle](https://github.com/rattle-foundation/rattle). Its game rules run in 1.8.9 terms (protocol 47);
+1.9 to 1.12.2 and 1.20.5 to 1.21.1 clients are served by translation layers.
 
 ## Rules
 

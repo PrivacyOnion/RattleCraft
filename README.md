@@ -4,79 +4,75 @@
 
 <br><br>
 
-**A Minecraft 1.8.9 server written from scratch in [Rattle](https://github.com/rattle-foundation/rattle).**<br>
-Clients from 1.9 to 1.12.2 and from 1.20.5 to 1.21.1 can join too. No Java. No dependencies. One 6 MB binary.
+**A Minecraft server written from scratch in [Rattle](https://github.com/rattle-foundation/rattle).**<br>
+Players on 1.8 and on 1.21.1 share the same world. No Java, no plugins to stack, one 6 MB program.
 
 <br>
 
-[![Minecraft 1.8.9](https://img.shields.io/badge/Minecraft-1.8.9-0E3B43?style=flat-square&labelColor=FFB81C)](#what-works)
-[![Minecraft 1.21.1](https://img.shields.io/badge/Minecraft-1.21.1-0E3B43?style=flat-square&labelColor=FFB81C)](#minecraft-1211)
-[![Protocols 47 and 767](https://img.shields.io/badge/protocols-47%20%7C%20767-0E3B43?style=flat-square&labelColor=FFB81C)](#what-works)
-[![Scoreboard](https://img.shields.io/badge/scoreboard-321%20%2F%20329-0E3B43?style=flat-square&labelColor=FFB81C)](FEATURES.md)
-[![Lines](https://img.shields.io/badge/lines-101k-0E3B43?style=flat-square&labelColor=FFB81C)](#size)
-[![Dependencies](https://img.shields.io/badge/dependencies-0-0E3B43?style=flat-square&labelColor=FFB81C)](#how-it-is-built)
+[![Minecraft 1.8 to 1.12.2](https://img.shields.io/badge/Minecraft-1.8_to_1.12.2-0E3B43?style=flat-square&labelColor=FFB81C)](#supported-versions)
+[![Minecraft 1.20.5 to 1.21.1](https://img.shields.io/badge/Minecraft-1.20.5_to_1.21.1-0E3B43?style=flat-square&labelColor=FFB81C)](#supported-versions)
+[![Windows and Linux](https://img.shields.io/badge/Windows%20%7C%20Linux-x86__64-0E3B43?style=flat-square&labelColor=FFB81C)](#quick-start)
+[![Tests](https://github.com/PrivacyOnion/Rattlestone/actions/workflows/tests.yml/badge.svg?branch=main)](https://github.com/PrivacyOnion/Rattlestone/actions/workflows/tests.yml)
 [![License](https://img.shields.io/badge/license-Apache--2.0-0E3B43?style=flat-square&labelColor=FFB81C)](LICENSE)
 [![Status](https://img.shields.io/badge/status-experimental-FF4F64?style=flat-square&labelColor=0E3B43)](#before-you-host-it)
 
-[**What works**](#what-works) &nbsp;&nbsp; [**Run it**](#run-it) &nbsp;&nbsp; [**Plugins**](docs/PLUGINS.md) &nbsp;&nbsp; [**Roadmap**](ROADMAP.md) &nbsp;&nbsp; [**Contribute**](CONTRIBUTING.md)
+[**Quick start**](#quick-start) &nbsp;&nbsp; [**Versions**](#supported-versions) &nbsp;&nbsp; [**Features**](#features) &nbsp;&nbsp; [**Run a server**](#run-a-server) &nbsp;&nbsp; [**Performance**](#performance) &nbsp;&nbsp; [**Build**](#build-from-source)
 
 </div>
 
 <br>
 
-## Why it exists
+## Why Rattlestone
 
-Rattle is a young, Rust-like language that can prove properties of the code you write. Rattlestone is what happens when you point it at something large and unforgiving: a complete game server, with its own network protocol, physics, world generation and players who know exactly how a piston should behave.
+- **One program.** Download it, start it, join. There is no runtime to install and no dependency to update.
+- **Several generations of Minecraft together.** Each client gets the game in its own protocol: nothing to install on either side.
+- **Light.** About 14 MB of memory with one player, 33 MB with 25 standing still.
+- **Written to be checked.** Every change runs the whole test suite: programs that join over TCP and play.
 
-The target is simple to state and hard to reach: **behave exactly like vanilla 1.8.9.**
-
-<br>
-
-## At a glance
-
-| Measure | Value |
-|:--|:--|
-| **Vanilla 1.8.9 scoreboard** | 321 of 329 features proven by a live test, 2 partial, 6 outside the target |
-| **Client versions** | 1.8.9 natively; 1.9 to 1.12.2 and 1.20.5 to 1.21.1 through translation layers |
-| **CPU, 3 players and 200 mobs** | 6 % of one core |
-| **Memory at boot** | about 10 MB |
-| **Status ping, median** | 0.024 ms on loopback |
-| **Login with 25 chunks** | 9.4 ms warm, 1.6 s cold |
-| **Release binary** | 6 MB |
-
-<sub>Measured on a shared VM over loopback, ping and login on v26. Your numbers will differ. Repeat them with <code>python3 bench/run_benchmark.py</code>.</sub>
+Rattlestone is **experimental**: good for a private server with friends, not yet for a public one. [Read why](#before-you-host-it).
 
 <br>
 
-## Size
+## Quick start
 
-**99,889 lines** of code and documentation.
+You need a **64-bit Intel or AMD processor with AVX2** (most PCs since 2013).
 
-| Part | Files | Lines |
-|:--|--:|--:|
-| The server, in Rattle | 33 | 64,157 |
-| Tests, tools and benchmark, in Python | 84 | 32,416 |
-| Documentation | 14 | 3,316 |
-| **Total** | **131** | **99,889** |
+1. Download the archive for your system from the [releases page](https://github.com/PrivacyOnion/Rattlestone/releases): Windows (`.zip`) or Linux (`.tar.gz`). The `.sha256` file beside it lets you check the download.
+2. Unpack it and run `start.bat` (Windows) or `./start.sh` (Linux).
+3. In Minecraft, open *Multiplayer*, then *Direct Connect*, and enter `localhost`.
+4. To become operator, type `op YourName` in the server window.
 
-<sub>Every line of the tracked <code>.rt</code>, <code>.py</code> and <code>.md</code> files, blank lines and comments included. Generated tables, images and saves are not counted.</sub>
+The Windows program is not code-signed, so SmartScreen may warn on the first start. There is no macOS build: Rattle does not target it yet.
 
 <br>
 
-## What works
+## Supported versions
+
+| Minecraft client | Joins | What it gets |
+|:--|:--:|:--|
+| **1.8 – 1.8.9** | ✅ | The native protocol, 1.8 combat |
+| **1.9 – 1.12.2** | ✅ | The same game, rewritten for the client. Newer blocks look like their nearest old one, no off hand, 1.8 combat |
+| **1.13 – 1.20.4** | ❌ | Not yet |
+| **1.20.5 – 1.21.1** | ✅ | Modern blocks, items and mobs, 1.9 combat, off hand, elytra |
+
+Everyone is in one world. A newer block is shown to an older player as its closest match, and still does its real job.
+
+<br>
+
+## Features
 
 <table>
 <tr>
 <td width="50%" valign="top">
 
 ### World
-Overworld, Nether and End. Biomes, caves, ores, weather, day and night, moon phases. Chunks are 256 blocks high, with propagated light.
+Overworld, Nether and End. Biomes, caves, ravines, ores, weather, day and night, propagated light. Deepslate, copper and cherry groves in new worlds. Anvil import and export.
 
 </td>
 <td width="50%" valign="top">
 
 ### Creatures
-32 kinds of entity with pathfinding. Villagers who trade, animals that breed, plus the Ender Dragon, the Wither and the Elder Guardian.
+The 1.8 mobs with pathfinding, and 43 added since, from the husk to the warden. Villagers who trade, animals that breed, the Ender Dragon, the Wither and the Elder Guardian.
 
 </td>
 </tr>
@@ -90,7 +86,7 @@ Hunger, experience, enchanting, brewing, anvils, beacons, fishing, maps, books, 
 <td valign="top">
 
 ### Redstone
-Pistons that push 12 blocks, hoppers, comparators, repeaters, daylight sensors, note blocks and dispensers.
+Pistons that push 12 blocks, hoppers, comparators, repeaters, observers, daylight sensors, note blocks and dispensers.
 
 </td>
 </tr>
@@ -98,151 +94,50 @@ Pistons that push 12 blocks, hoppers, comparators, repeaters, daylight sensors, 
 <td valign="top">
 
 ### Commands
-The vanilla command set with selectors and tab completion, scoreboards, teams and world border.
+The vanilla command set with selectors and tab completion, scoreboards, teams, titles, boss bars and world border.
 
 </td>
 <td valign="top">
 
-### Plugins
-Small sandboxed text scripts that reload when you save the file. They have no file or network access. [Five examples](plugins/) are included.
+### Modern content
+The blocks and items of 1.9 to 1.21, netherite, trident, crossbow, mace, shields, totems and shulker boxes.
 
 </td>
 </tr>
 </table>
 
-Worlds can be exported to and imported from the vanilla Anvil format.
+Against vanilla 1.8.9, **321 of 329 features are proven by a live test**: the line-by-line list is in [FEATURES.md](FEATURES.md).
 
-### Building and performance tools
+### Not there yet
 
-Building tools, for operators:
-
-| Command | What it does |
-|---|---|
-| `//wand`, `//pos1`, `//pos2` | Select two corners (the wooden axe: left click, right click) |
-| `//set`, `//replace`, `//walls`, `//outline` | Fill the selection, up to 500,000 blocks |
-| `//copy`, `//cut`, `//paste [-a]`, `//rotate`, `//stack` | Move builds around |
-| `//sphere`, `//hsphere`, `//cyl`, `//hcyl` | Shapes around you |
-| `//undo`, `//redo` | The last 15 edits |
-| `/profiler` (or `/spark`) `[start seconds / stop]` | Where tick time goes, saved in `profils/` |
-| `/tpsbar` | TPS and tick time above the hotbar |
-| `/loopspawn <mob> <count>` | Spawn many mobs, ten a tick |
-
-Blocks placed by `//` commands stay as they are: sand does not fall and water does not flow until touched.
-
-### Minecraft 1.9 to 1.12.2
-
-These clients get what a 1.8.9 client gets, rewritten for their version (`src/modern/v112.rt`): same world,
-same blocks and items, 1.8 combat. Blocks and items newer than 1.8 appear as their nearest old neighbour,
-there is no off hand, and riding boats or mounts has not been checked.
-
-### Minecraft 1.21.1
-
-A 1.21.1 client plays in the same world as 1.8.9 players (1.21, 1.20.6 and 1.20.5 too). The server translates at the edge, and newer content is being added version by version. A 1.21.1 player fights the 1.9 way, a 1.8.9 player the 1.8 way. The blocks of 1.9 to 1.12 are in: a 1.8.9 player sees each of them as the nearest old block, and using it still does the real thing.
-
-| Works | Missing |
-|:--|:--|
-| World, blocks, chat, players and mobs | Vanilla's exact terrain: the generator is our own |
-| Inventory, crafting, chests, furnaces | The −64 to 319 world height |
-| Enchanting, anvil, beacon, brewing potions, command suggestions, recipe book | Versions 1.13 to 1.20.4 |
-| Blocks of 1.9 to 1.12: purpur, end stone bricks, concrete, terracotta, magma, beetroot, paths, shulker box storage, observers… | Dyeing shulker boxes |
-| Every block and item of 1.13 to 1.21 (592 blocks, 210 items), and deepslate, copper, cherry groves, netherite in new worlds | Armour trims, waterlogging |
-| The mobs added after 1.8, trident, crossbow, mace, and the newer function blocks | Some mob details |
-| 1.9 combat for 1.21.1 players: cooldown, sweep, shields, totems, off hand, elytra | |
-| Villager trading, books, maps | |
-| Signs, scoreboards, titles, boss bars | |
-| Particles, sounds, explosions, riding | |
+- Vanilla's exact terrain: the generator is our own.
+- The −64 to 319 world height: chunks are 256 blocks high.
+- Armour trims, waterlogging, dyeing shulker boxes, some mob details.
+- Riding boats and mounts from 1.9 to 1.12.2 has not been checked.
 
 <br>
 
-## Run it
+## Run a server
 
-You need a **64-bit Intel or AMD processor with AVX2** (most PCs since 2013).
+### Operators
 
-### Download
-
-1. Get the archive for your system from the [releases page](https://github.com/PrivacyOnion/Rattlestone/releases): Windows (`.zip`) or Linux (`.tar.gz`). A `.sha256` file beside it lets you check the download.
-2. Unpack it and run `start.bat` (Windows) or `./start.sh` (Linux). There is nothing to install.
-3. In Minecraft **1.8.9** to **1.12.2**, or **1.20.5** to **1.21.1**, choose *Multiplayer*, then *Direct Connect*, and enter `localhost`.
-
-The Windows program is not code-signed, so SmartScreen may warn on the first start. There is no macOS build: Rattle does not target it yet.
-
-### Build from source
-
-Needs Python 3.11 or newer and Rattle **`v0.1.0-preview.2`** (`commit af85f4ed9041`).
+A new server has **no operators**. Use any of these:
 
 ```sh
-curl -fsSL https://rattle-foundation.github.io/install.sh | sh -s -- --version v0.1.0-preview.2
-. ~/.rattle/env
-
-git clone https://github.com/PrivacyOnion/Rattlestone.git
-cd Rattlestone
-cargo-rattle build --release
-./target/release/rattlestone
+./rattlestone --op YourName           # repeatable; --op=Alice:4 sets a level
 ```
 
-On Windows, install Rattle with `install.ps1` from the same site.
+- an `ops.txt` file next to the server, one `name` or `name:level` per line (levels `0` to `4`);
+- the server window: `op YourName`, `op Helper 2`, `deop Helper`, `list`, `save-all`, `stop`, `help`.
 
-### Web panel (optional)
+### Settings
 
-The server does not need it. To run a dedicated Linux machine from a browser, see [docs/PANEL.md](docs/PANEL.md).
-
-### Grant operator rights
-
-
-A fresh server starts with **no operators** — players have level `0` until you explicitly promote someone. Use any of these three ways:
-
-- **Command line** (repeatable, overrides saved level):
-  ```sh
-  ./rattlestone --op YourName
-  ./rattlestone --op=Alice:4 --op Bob:2
-  ```
-- **`ops.txt`** next to where you start the server (one player per line, optional `:level` from `0` to `4`, default `4`, `#` comments; merged without duplicates and keeps existing operators from `rattlestone-state.txt`):
-  ```
-  YourName
-  Helper:2
-  ```
-- **Server console** (stdin while the server is running):
-  ```
-  op YourName
-  op Helper 2
-  deop Helper
-  list
-  save-all
-  stop
-  help
-  ```
-
-### The world on disk
-
-The world is in the `save` folder, next to where you start the server:
-
-```text
-save/
-  level.txt          time, weather, spawn point
-  overworld/         blocks changed, one file per 512 x 512 region
-  nether/  end/
-  containers.txt     chests, furnaces, signs
-  players/           one file per player, inventory and ender chest
-  entities.txt       mobs, villagers, dropped items
-  progress.txt       advancements
-  server.txt         operators, whitelist, bans, scoreboard, teams
-```
-
-To back it up, copy the folder; `save.bak` is the save before the last one. To edit it by hand, stop the
-server, make the change, then delete `save/manifest.txt`. A world saved by an earlier version, in a single
-file, is converted at the first save and the old file is kept in `old-save/`.
-
-> [!NOTE]
-> With `premium=false` (the default), anyone can join under any username: set `premium=true`, or pair operator rights with the whitelist.
+The first start writes `server.properties`, with every key explained. Restart after a change.
 
 <details>
-<summary><b>Settings (<code>server.properties</code>)</b></summary>
+<summary><b>All settings</b></summary>
 
 <br>
-
-The server writes this file on its first start, with every key and its explanation, and adds the keys
-missing from an older one without changing how it behaves. An empty value leaves the default, or what an
-in-game command set. Restart after a change.
 
 | Key | Default | Notes |
 |:--|:--|:--|
@@ -272,15 +167,102 @@ For a server icon, put a 64 × 64 `server-icon.png` in the same folder. There is
 
 </details>
 
+### Saves and backups
+
+The world is in the `save` folder, next to where you start the server:
+
+```text
+save/
+  level.txt          time, weather, spawn point
+  overworld/         blocks changed, one file per 512 x 512 region
+  nether/  end/
+  containers.txt     chests, furnaces, signs
+  players/           one file per player, inventory and ender chest
+  entities.txt       mobs, villagers, dropped items
+  progress.txt       advancements
+  server.txt         operators, whitelist, bans, scoreboard, teams
+```
+
+To back it up, copy the folder. `save.bak` is the save before the last one. To edit a file by hand, stop the
+server, make the change, then delete `save/manifest.txt`. A world saved by an earlier version, in a single
+file, is converted at the first save and the old file is kept in `old-save/`.
+
+### Plugins
+
+Small sandboxed text scripts, with no file or network access, reloaded when you save them.
+[Five examples](plugins/) are included, and [docs/PLUGINS.md](docs/PLUGINS.md) explains how to write one (in French).
+
+### Building and performance tools
+
+| Command (operators) | What it does |
+|:--|:--|
+| `//wand`, `//pos1`, `//pos2` | Select two corners (the wooden axe: left click, right click) |
+| `//set`, `//replace`, `//walls`, `//outline` | Fill the selection, up to 500,000 blocks |
+| `//copy`, `//cut`, `//paste [-a]`, `//rotate`, `//stack` | Move builds around |
+| `//sphere`, `//hsphere`, `//cyl`, `//hcyl` | Shapes around you |
+| `//undo`, `//redo` | The last 15 edits |
+| `/profiler` (or `/spark`) `[start seconds / stop]` | Where tick time goes, saved in `profils/` |
+| `/tpsbar` | TPS and tick time above the hotbar |
+| `/loopspawn <mob> <count>` | Spawn many mobs, ten a tick |
+
+Blocks placed by `//` commands stay as they are: sand does not fall and water does not flow until touched.
+
+### Web panel (optional)
+
+The server does not need it. To run a dedicated Linux machine from a browser, see [docs/PANEL.md](docs/PANEL.md).
+
 <br>
 
 ## Before you host it
 
-Rattlestone is an experiment. It is fun to run with friends on a private network, and not ready for the open internet.
+Rattlestone is an experiment. Run it for friends on a private network, not on the open internet.
 
-- **Names are not verified unless `premium=true`.** In offline mode anyone can join under any name: use the whitelist, and put the server behind a VPN or a trusted tunnel. The premium login uses the server's own RSA and AES code, which nobody has audited, and has not been tried with a real account.
+- **Names are not verified unless `premium=true`.** By default anyone can join under any name: use the whitelist, and put the server behind a VPN or a trusted tunnel.
+- **Premium login is unaudited.** It uses the server's own RSA and AES code, and has not been tried with a real account.
+- **New players are in creative** unless you set `gamemode=survival`.
 - **Most of it is tested by programs that speak the protocol,** not by hours of play. Report what feels wrong with the real client.
 - **Rattle itself is a research preview.** Its authors say it is unaudited and not meant for production.
+
+Security reports: see [SECURITY.md](SECURITY.md).
+
+<br>
+
+## Performance
+
+| Simulated 1.8.9 players, standing still | 1 | 25 |
+|:--|--:|--:|
+| Tick time, median | 0.4 ms | 0.6 ms |
+| Tick time, 99th percentile (the budget is 50 ms) | 5.4 ms | 5.3 ms |
+| Memory | 14 MB | 33 MB |
+| Login, median | 5 ms | 14 ms |
+
+<sub>Measured on 28 December 2026 on a shared 4-core Xeon VM over loopback, view distance 2. Players who explore cost much more than players who stand still. Repeat it with <code>python3 bench/run_benchmark.py --quick</code>.</sub>
+
+<br>
+
+## Build from source
+
+Needs Python 3.11 or newer and Rattle **`v0.1.0-preview.2`** (`commit af85f4ed9041`).
+
+```sh
+curl -fsSL https://rattle-foundation.github.io/install.sh | sh -s -- --version v0.1.0-preview.2
+. ~/.rattle/env
+
+git clone https://github.com/PrivacyOnion/Rattlestone.git
+cd Rattlestone
+cargo-rattle build --release
+./target/release/rattlestone
+```
+
+On Windows, install Rattle with `install.ps1` from the same site.
+
+**Run the tests** after a build. Each suite gets its own server and its own empty world.
+
+```sh
+python3 tests/run_all.py -j 4 --json results.json
+```
+
+**What is proven.** Four small functions carry machine-checkable contracts, among them the one that gives the length of a protocol VarInt. Everything else is tested, not proven.
 
 <br>
 
@@ -288,83 +270,79 @@ Rattlestone is an experiment. It is fun to run with friends on a private network
 
 ```mermaid
 flowchart LR
-    client(["Minecraft 1.8.9 client"]) <-->|"protocol 47"| main
-    modern(["Minecraft 1.21.1 client"]) <-->|"protocol 767"| translate
+    old(["1.8 client"]) <-->|"protocol 47"| main
+    middle(["1.9 – 1.12.2 client"]) <--> v112
+    modern(["1.20.5 – 1.21.1 client"]) <--> translate
 
     subgraph server ["Rattlestone"]
+        v112["<b>modern/v112.rt</b><br>1.9 – 1.12.2 translation"]
+        translate["<b>modern.rt</b><br>modern translation"]
         main["<b>main.rt</b><br>network, tick loop, state"]
         bridges["<b>bridge/</b><br>connect rules to the live server"]
         rules["<b>rules/</b><br>world, gameplay, entities"]
         plugins["<b>plugin host</b><br>sandboxed scripts"]
-        translate["<b>modern.rt</b><br>1.21.1 translation"]
+        v112 <--> main
         translate <--> main
         main <--> bridges <--> rules
         main <--> plugins
     end
 
-    main <--> disk[("World save<br>Anvil import and export")]
+    main <--> disk[("save/ folder")]
 
     classDef gold fill:#FFB81C,stroke:#0E3B43,color:#0E3B43
     classDef teal fill:#0E3B43,stroke:#0E3B43,color:#FFF6DC
-    class client,modern,disk gold
+    class old,middle,modern,disk gold
     style server fill:#FFF6DC,stroke:#0E3B43,color:#0E3B43
-    class main,bridges,rules,plugins,translate teal
+    class main,bridges,rules,plugins,translate,v112 teal
 ```
 
 | Path | What it holds |
 |:--|:--|
-| `src/main.rt` | Network, tick loop, saving, commands and the plugin host |
+| `src/main.rt` | Network, tick loop, commands and the plugin host |
 | `src/rules/` | Vanilla rules as plain functions: world, gameplay, entities and protocol |
 | `src/bridge/` | Code that connects those rules to the running server |
+| `src/savedir.rt` | The `save` folder |
 | `src/modern.rt` | The 1.20.5 to 1.21.1 translation, with tables built by `tools/gen_modern.py` |
 | `src/modern/v112.rt` | The 1.9 to 1.12.2 translation, with packet numbers built by `tools/gen_middle.py` |
 | `src/legacy.rt` | What a 1.8.9 player sees for blocks and items newer than its game |
-| `tests/` | Fake 1.8.9 and 1.21.1 clients, in Python, that test the server over TCP |
-| `plugins/` | Five small example plugins |
+| `tests/` | Fake clients, in Python, that test the server over TCP |
 | `bench/` | The benchmark, with 1 to 100 simulated players |
-| `FEATURES.md` | The full scoreboard, line by line |
 
-**Run the tests** with one command, after a build. Each suite gets its own server and its own empty world.
+### Size
 
-```sh
-python3 tests/run_all.py -j 4 --json results.json
-```
+**99,868 lines** of code and documentation.
 
-**What is proven today.** Four small functions in this repository carry machine-checkable contracts, among them the one that gives the length of a protocol VarInt. Everything else is tested, not proven. Extending the proofs to redstone power, inventory moves and lighting is on the roadmap.
+| Part | Files | Lines |
+|:--|--:|--:|
+| The server, in Rattle | 33 | 64,157 |
+| Tests, tools and benchmark, in Python | 84 | 32,416 |
+| Documentation | 14 | 3,295 |
+| **Total** | **131** | **99,868** |
+
+<sub>Every line of the tracked <code>.rt</code>, <code>.py</code> and <code>.md</code> files, blank lines and comments included. GitHub does not know Rattle yet, so its language bar counts the <code>.rt</code> files as Rust.</sub>
 
 <br>
 
 ## Where it is going
 
-| Milestone | In one sentence |
-|:--|:--|
-| [**v27** Foundations](ROADMAP.md#v27-foundations) | Anyone can clone it, build it and run every test |
-| [**v28** True to vanilla](ROADMAP.md#v28-true-to-vanilla) | Every green line is backed by a test vanilla itself would pass |
-| [**v29** Hardened](ROADMAP.md#v29-hardened) | A hostile client cannot crash it, cheat it or corrupt a world |
-| [**v30** Speed](ROADMAP.md#v30-speed) | 100 players at 20 ticks per second |
-| [**v31** Yours to run](ROADMAP.md#v31-yours-to-run) | Full configuration and a stable plugin API |
-| [**v32** Release candidate](ROADMAP.md#v32-release-candidate) | Played start to finish with the real client |
-| [**v33** One server, several protocols](ROADMAP.md#v33-one-server-several-protocols) | The game rules no longer depend on one protocol |
-| [**v34** Minecraft 1.12.2](ROADMAP.md#v34-minecraft-1122) | 1.8.9 and 1.12.2 players share a world |
-| [**v35** Minecraft 1.21.1](ROADMAP.md#v35-minecraft-1211) | The modern client can join |
+1. **Versions 1.13 to 1.20.4**, the gap in the middle.
+2. **The modern world:** −64 to 319 height, trims, waterlogging.
+3. **Hardening:** a hostile client should not be able to crash it, cheat it or corrupt a world.
+4. **Speed:** 100 players who explore at 20 ticks per second.
 
-<br>
+The detailed milestones are in [ROADMAP.md](ROADMAP.md).
 
 ## Contribute
 
-The most useful things you can do right now:
-
-- **Play it with a real 1.8.9 or 1.21.1 client** and report anything that feels wrong.
-- **Pick an issue** from the [current milestone](https://github.com/PrivacyOnion/Rattlestone/milestones). Each one says what "done" means.
+- **Play it** with a real client and [report](https://github.com/PrivacyOnion/Rattlestone/issues) anything that feels wrong.
 - **Compare a mechanic with vanilla** and write a test that shows the difference.
+- **Pick an issue** from the [current milestones](https://github.com/PrivacyOnion/Rattlestone/milestones).
 
-One rule matters more than the others: a feature turns green only when a live test proves it behaves like vanilla. Read [CONTRIBUTING.md](CONTRIBUTING.md) first.
-
-<br>
+A feature turns green only when a live test proves it behaves like vanilla. Read [CONTRIBUTING.md](CONTRIBUTING.md) first.
 
 ## License
 
-Rattlestone is under the [Apache License 2.0](LICENSE), the same license as Rattle.
+[Apache License 2.0](LICENSE), the same license as Rattle.
 
 <br>
 

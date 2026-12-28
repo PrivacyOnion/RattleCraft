@@ -12,7 +12,7 @@
 
 ## Where things stand
 
-Rattlestone runs Minecraft 1.8.9. An audit of the scoreboard (RC-11) checked each green line against the test behind it: 177 of the 294 claimed features held up. Today 321 of 329 are proven, 2 wait for a real proof and 7 are out of reach for now. The server did not lose anything, the claim got honest.
+Rattlestone runs Minecraft 1.8.9, and 1.9 to 1.12.2 and 1.20.5 to 1.21.1 clients join the same world. An audit of the scoreboard (RC-11) checked each green line against the test behind it: 177 of the 294 claimed features held up. Today 321 of 329 are proven, 2 wait for a real proof and 7 are out of reach for now. The server did not lose anything, the claim got honest.
 
 The next step is still **not more features**. It is making sure that what exists can be built by others, behaves as claimed, and holds up when something goes wrong.
 
@@ -27,7 +27,7 @@ The next step is still **not more features**. It is making sure that what exists
 | [**v31**](#v31-yours-to-run) | Yours to run | 1.8.9 | Started |
 | [**v32**](#v32-release-candidate) | Release candidate | 1.8.9 | Not started |
 | [**v33**](#v33-one-server-several-protocols) | One server, several protocols | 1.8.9 | Proposed |
-| [**v34**](#v34-minecraft-1122) | Second version | 1.8.9 and 1.12.2 | Proposed |
+| [**v34**](#v34-minecraft-1122) | Second version | 1.8.9 and 1.12.2 | In place |
 | [**v35**](#v35-minecraft-1211) | Modern version | 1.8.9, 1.12.2 and 1.21.1 | Started |
 
 ```mermaid
