@@ -17,6 +17,8 @@ called AURA-Rattle, are in [docs/history](docs/history/CHANGELOG-aura-v2-v26.md)
   rocket data, which a real client refuses.
 - `/give <player> <item>` gave to whoever typed it, `/clear <player>` emptied the inventory of whoever
   typed it, and `/xp <amount> <player>` ignored the player.
+- An emptied slot kept its item's enchantments: after `/clear` the bare hand still hit with them, and
+  the next item to arrive there could take them. `/clear <player> <item>` now removes that item only.
 - **Positions sent before a portal or a teleport are no longer taken.** On a lagging server they could move
   the player back to where they came from, in the new world after a portal, until the client answered.
   As in vanilla, the server now ignores them, and sends the destination again if the answer does not come.

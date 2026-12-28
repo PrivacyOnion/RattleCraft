@@ -1864,6 +1864,8 @@ pub fn tab_complete_1to1(input: &str, players: &[String]) -> Vec<String> {
         for spec in crate::mobs::ALL.iter() { offer(&mut matches, spec.name, &low); }
     } else if first == "/particle" && parts.len() == 2 {
         for n in 0..42i32 { offer(&mut matches, particle_name_1to1(n), &low); }
+    } else if first == "/clear" && parts.len() == 3 {
+        offer_items(&mut matches, &low);
     } else if first == "/donner" && parts.len() == 2 {
         offer_items(&mut matches, &low);
     } else if first == "/give" && parts.len() == 3 && item_id_from_name_1to1(second).is_none() {

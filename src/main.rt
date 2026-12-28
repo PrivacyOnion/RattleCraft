@@ -1742,7 +1742,7 @@ struct PlayerInfo {
     // Mode de jeu donne par quelqu'un d'autre, a reprendre par le fil du joueur.
     new_gamemode: Option<i32>,
     // "/clear" et "/xp <n>L" lances par un autre joueur.
-    cleared: bool,
+    cleared: Option<(i16, i16)>,
     level_gain: i32,
 }
 
@@ -13500,6 +13500,17 @@ fn command_targets(world: &World, eid: i32, name: &str, x: f64, y: f64, z: f64, 
     (mine, others)
 }
 
+// Retire de l'inventaire et de la main secondaire les piles de cet objet
+// (-1 : toutes), de cette valeur d'usure (-1 : toutes).
+fn clear_items(inventory: &mut [(i16, u8, i16, i32)], data: &mut [Vec<u8>],
+               off: &mut (i16, u8, i16, i32), off_data: &mut Vec<u8>, item: i16, meta: i16) {
+    let matches = |s: &(i16, u8, i16, i32)| (item < 0 || s.0 == item) && (meta < 0 || s.2 == meta);
+    for (slot, extra) in inventory.iter_mut().zip(data.iter_mut()) {
+        if matches(slot) { *slot = (-1, 0, 0, 0); extra.clear(); }
+    }
+    if matches(off) { *off = (-1, 0, 0, 0); off_data.clear(); }
+}
+
 fn admin_exec(world: &World, ctx: &CmdCtx,
     line: &str) -> (bool, i32, String) {
     let trimmed = line.trim();
@@ -24568,7 +24579,7 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
             armor_wear: 0, xp_gain: 0, warped: None,
             sent_health: -1.0, sent_food: -1, sent_starving: false, sent_flags: 0, gliding: false,
             modern: modern_client, shield_since: 0, shield_off_until: 0, hit_from: None,
-            totem_used: false, shield_note: 0, new_gamemode: None, cleared: false, level_gain: 0,
+            totem_used: false, shield_note: 0, new_gamemode: None, cleared: None, level_gain: 0,
             off: join_state.off, off_nbt: join_state.off_nbt.clone(),
         });
         // v15 proprietaire persistant par nom -> rebind nouvel eid.
@@ -24946,6 +24957,12 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                     for id in gone.iter() { broadcast_dim(&world, pdim, -1, 0x13, &destroy_payload(*id)); }
                 }
             }
+            // Une case videe (consomme, casse, mort) perd ses donnees : sinon
+            // l'objet qui y arrive ensuite en herite.
+            for (slot, data) in inventory.iter().zip(inv_nbt.iter_mut()) {
+                if slot.0 <= 0 && !data.is_empty() { data.clear(); }
+            }
+            if off.0 <= 0 && !off_nbt.is_empty() { off_nbt.clear(); }
             if hands_swapped {
                 hands_swapped = false;
                 swap_hands(&mut inventory, &mut inv_nbt, 36 + held, &mut off, &mut off_nbt);
@@ -24961,12 +24978,9 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                 px = wx; py = wy; pz = wz;
                 last_y = wy; fall_dist = 0.0;
             }
-            if inbox.cleared {
-                inventory = vec![(-1, 0, 0, 0); 45];
-                inv_nbt = vec![Vec::new(); 45];
-                off = (-1, 0, 0, 0);
-                off_nbt = Vec::new();
-                let _ = send_packet(&tx, true, 0x30, &window_items_payload(&inventory));
+            if let Some((item, data)) = inbox.cleared {
+                clear_items(&mut inventory, &mut inv_nbt, &mut off, &mut off_nbt, item, data);
+                let _ = send_packet(&tx, true, 0x30, &window_items_payload_nbt(&inventory, &inv_nbt));
                 if modern_client { send_offhand(&world, &tx, eid, pdim, off, &off_nbt); }
             }
             if inbox.levels != 0 {
@@ -25417,25 +25431,30 @@ fn handle_client(mut stream: TcpStream, queue: LogQueue, world: World) {
                             }
                         }
                     } else if cmd == "/clear" {
-                        // /clear [joueur] : un nom ne doit jamais vider
-                        // l'inventaire de qui tape.
+                        // /clear [joueur] [objet] [donnee] : un nom ne vide
+                        // jamais l'inventaire de qui tape, et un objet inconnu
+                        // ne vide rien.
+                        let item = if arg(2).is_empty() { -1 }
+                            else { rules::entities::item_id_from_name_1to1(arg(2)).unwrap_or(0) };
+                        let data = arg(3).parse::<i16>().unwrap_or(-1);
                         let (mine, others) = command_targets(&world, eid, &name, px, py, pz, pdim, arg(1));
-                        if mine {
-                            inventory = vec![(-1, 0, 0, 0); 45];
-                            inv_nbt = vec![Vec::new(); 45];
-                            let _ = send_packet(&tx, true, 0x30, &window_items_payload(&inventory));
-                            off = (-1, 0, 0, 0);
-                            off_nbt = Vec::new();
-                            if modern_client { send_offhand(&world, &tx, eid, pdim, off, &off_nbt); }
-                        }
-                        {
-                            let mut g = world.lock();
-                            for pl in g.players.iter_mut() {
-                                if others.contains(&pl.eid) { pl.cleared = true; }
+                        if item == 0 {
+                            let _ = send_packet(&tx, true, 0x02, &chat_payload("Item inconnu"));
+                        } else {
+                            if mine {
+                                clear_items(&mut inventory, &mut inv_nbt, &mut off, &mut off_nbt, item, data);
+                                let _ = send_packet(&tx, true, 0x30, &window_items_payload_nbt(&inventory, &inv_nbt));
+                                if modern_client { send_offhand(&world, &tx, eid, pdim, off, &off_nbt); }
                             }
-                        }
-                        if !mine && others.is_empty() {
-                            let _ = send_packet(&tx, true, 0x02, &chat_payload("Joueur introuvable"));
+                            {
+                                let mut g = world.lock();
+                                for pl in g.players.iter_mut() {
+                                    if others.contains(&pl.eid) { pl.cleared = Some((item, data)); }
+                                }
+                            }
+                            if !mine && others.is_empty() {
+                                let _ = send_packet(&tx, true, 0x02, &chat_payload("Joueur introuvable"));
+                            }
                         }
                     } else if cmd == "/seed" {
                         let _ = send_packet(&tx, true, 0x02, &chat_payload(&format!("Seed: {} (Rattlestone)", world_seed())));
@@ -31360,6 +31379,8 @@ fn ench_table_roll(item: i16, req: i32, seed: u64,
 // Lecture multi-enchant d'un slot legacy + NBT parallele.
 fn ench_list_of(slot: (i16, u8, i16, i32),
                 nbt: &[u8]) -> Vec<(i16, i16)> {
+    // Une case vide n'a rien, quoi qu'il reste dans ses donnees.
+    if slot.0 <= 0 { return Vec::new(); }
     if nbt.is_empty() && slot.3 < 0 {
         return ench_list_of((slot.0, slot.1, slot.2, 0), &tags::blob(slot.3));
     }
