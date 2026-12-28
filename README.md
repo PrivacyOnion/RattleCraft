@@ -5,7 +5,7 @@
 <br><br>
 
 **A Minecraft 1.8.9 server written from scratch in [Rattle](https://github.com/rattle-foundation/rattle).**<br>
-Clients from 1.9 to 1.12.2 and from 1.20.5 to 1.21.1 can join too. No Java. No dependencies. One 4.6 MB binary.
+Clients from 1.9 to 1.12.2 and from 1.20.5 to 1.21.1 can join too. No Java. No dependencies. One 6 MB binary.
 
 <br>
 
@@ -13,7 +13,7 @@ Clients from 1.9 to 1.12.2 and from 1.20.5 to 1.21.1 can join too. No Java. No d
 [![Minecraft 1.21.1](https://img.shields.io/badge/Minecraft-1.21.1-0E3B43?style=flat-square&labelColor=FFB81C)](#minecraft-1211)
 [![Protocols 47 and 767](https://img.shields.io/badge/protocols-47%20%7C%20767-0E3B43?style=flat-square&labelColor=FFB81C)](#what-works)
 [![Scoreboard](https://img.shields.io/badge/scoreboard-321%20%2F%20329-0E3B43?style=flat-square&labelColor=FFB81C)](FEATURES.md)
-[![Lines](https://img.shields.io/badge/lines-87k-0E3B43?style=flat-square&labelColor=FFB81C)](#size)
+[![Lines](https://img.shields.io/badge/lines-101k-0E3B43?style=flat-square&labelColor=FFB81C)](#size)
 [![Dependencies](https://img.shields.io/badge/dependencies-0-0E3B43?style=flat-square&labelColor=FFB81C)](#how-it-is-built)
 [![License](https://img.shields.io/badge/license-Apache--2.0-0E3B43?style=flat-square&labelColor=FFB81C)](LICENSE)
 [![Status](https://img.shields.io/badge/status-experimental-FF4F64?style=flat-square&labelColor=0E3B43)](#before-you-host-it)
@@ -42,7 +42,7 @@ The target is simple to state and hard to reach: **behave exactly like vanilla 1
 | **Memory at boot** | about 10 MB |
 | **Status ping, median** | 0.024 ms on loopback |
 | **Login with 25 chunks** | 9.4 ms warm, 1.6 s cold |
-| **Release binary** | 4.6 MB |
+| **Release binary** | 6 MB |
 
 <sub>Measured on a shared VM over loopback, ping and login on v26. Your numbers will differ. Repeat them with <code>python3 bench/run_benchmark.py</code>.</sub>
 
@@ -141,14 +141,15 @@ A 1.21.1 client plays in the same world as 1.8.9 players (1.21, 1.20.6 and 1.20.
 
 | Works | Missing |
 |:--|:--|
-| World, blocks, chat, players and mobs | New items, mobs and world generation of 1.13 and later |
+| World, blocks, chat, players and mobs | Vanilla's exact terrain: the generator is our own |
 | Inventory, crafting, chests, furnaces | The −64 to 319 world height |
 | Enchanting, anvil, beacon, brewing potions, command suggestions, recipe book | Versions 1.13 to 1.20.4 |
 | Blocks of 1.9 to 1.12: purpur, end stone bricks, concrete, terracotta, magma, beetroot, paths, shulker box storage, observers… | Dyeing shulker boxes |
-| Every block and item of 1.13 to 1.21 (592 blocks, 210 items), and deepslate, copper, cherry groves, netherite in new worlds | Armour trims, waterlogging, what many new items and function blocks do |
-| 1.9 combat for 1.21.1 players: cooldown, sweep, shields, totems, off hand, elytra | Eating from the off hand |
-| Villager trading, books, maps | Some mob details |
-| Signs, scoreboards, titles, boss bars | A play-through with the official client |
+| Every block and item of 1.13 to 1.21 (592 blocks, 210 items), and deepslate, copper, cherry groves, netherite in new worlds | Armour trims, waterlogging |
+| The mobs added after 1.8, trident, crossbow, mace, and the newer function blocks | Some mob details |
+| 1.9 combat for 1.21.1 players: cooldown, sweep, shields, totems, off hand, elytra | A play-through with the official client |
+| Villager trading, books, maps | |
+| Signs, scoreboards, titles, boss bars | |
 | Particles, sounds, explosions, riding | |
 
 <br>
@@ -178,7 +179,8 @@ cargo-rattle build --release
 
 > [!TIP]
 > On a Linux box (mini PC, VPS) one command installs the server, a web panel (start/stop, console,
-> players, file explorer, every setting, backups, update) and starts both at boot. Run it as your normal user:
+> players, file explorer with an editor, drag and drop and zip downloads, every setting, backups, update)
+> and starts both at boot. Run it as your normal user:
 >
 > ```sh
 > bash <(curl -fsSL https://raw.githubusercontent.com/PrivacyOnion/RattleCraft/claude/awesome-archimedes-uxq2cz/panel/install.sh)
