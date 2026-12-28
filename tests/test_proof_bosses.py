@@ -152,6 +152,7 @@ def wither():
             skulls = [o for o in a.ents.values() if o.get("type") == "object" and o.get("kind") == 66 and o.get("t", 0) >= since]
         a.cmd("/gamemode 1", 0.3)
         check(skulls, "no skull is fired"); check(struck < 20, "the skulls never hurt")
+        if a.dead: a.respawn()                       # a dead player cannot strike
         check(kill(a, eid, 20), f"the wither survives: {health_of(a, eid)}")
         a.wait_until(lambda c: c.items(399) or any(s and s[0] == 399 for s in c.inv), 5)
         check(a.items(399) or any(s and s[0] == 399 for s in a.inv), "no nether star")

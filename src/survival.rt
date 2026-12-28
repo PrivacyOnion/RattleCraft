@@ -742,7 +742,13 @@ pub fn splash(world: &World, at: (f64, f64, f64), dim: i32, damage: i16) {
             .filter(|m| m.2 < 4.0).collect())
     };
     let instant = pm.effect_id == 6 || pm.effect_id == 7;
-    for (eid, dist) in players.iter() {
+    // Les potions nocives respectent le pvp et epargnent le creatif.
+    let harmful = matches!(pm.effect_id, 2 | 4 | 7 | 9 | 15 | 17 | 18 | 19 | 20);
+    let spared: Vec<i32> = if harmful {
+        let g = world.lock();
+        g.players.iter().filter(|p| !g.pvp_on || p.gamemode == 1).map(|p| p.eid).collect()
+    } else { Vec::new() };
+    for (eid, dist) in players.iter().filter(|p| !spared.contains(&p.0)) {
         let f = 1.0 - dist / 4.0;
         if instant { instant_player(world, *eid, pm.effect_id, pm.amplifier, f as f32); }
         else {

@@ -21,6 +21,13 @@ def refresh(c):
             pos = t.decode_position(struct.unpack(">q", pl[:8])[0])
             st, _ = t.decode_varint(pl, 8)
             state[pos] = st
+        elif pid == 0x22 and len(pl) >= 9:      # several blocks of one chunk at once
+            cx, cz = struct.unpack(">ii", pl[:8])
+            count, at = t.decode_varint(pl, 8)
+            for _ in range(count):
+                xz, y = pl[at], pl[at + 1]
+                st, at = t.decode_varint(pl, at + 2)
+                state[(cx * 16 + (xz >> 4), y, cz * 16 + (xz & 15))] = st
     return state
 
 def wait_state(c, pos, want_id=None, want_state=None, timeout=3.0):

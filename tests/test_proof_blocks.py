@@ -347,6 +347,7 @@ def utility_items():
             t = text.encode()
             disp = b"\x08\x00\x04Name" + struct.pack(">H", len(t)) + t + b"\x00"
             return b"\x0a\x00\x00" + b"\x0a\x00\x07display" + disp + b"\x00"
+        p = a.ents[pig["eid"]]; a.tp(p["x"] + 1.5, Y, p["z"]); time.sleep(.3)
         hand(a, 421, count=1, nbt=named("Bouboule")); a.survive(); a.interact(pig["eid"]); time.sleep(.3)
         meta = a.ents[pig["eid"]].get("meta", {})
         check(meta.get(2) == "Bouboule" and a.inv[36][0] < 0, f"name tag: {meta}")

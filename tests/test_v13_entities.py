@@ -97,7 +97,7 @@ def summon(client, name, kind, timeout=4.0):
 def attack(client, eid, times=1):
     for _ in range(times):
         client.conn.send_packet(0x02, t.encode_varint(eid) + t.encode_varint(1))
-        time.sleep(0.18)
+        time.sleep(0.55)  # a mob just hit cannot be hit again for half a second
 
 
 def destroyed(client, mark, eid, timeout=4.0):

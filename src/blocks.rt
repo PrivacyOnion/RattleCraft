@@ -694,7 +694,7 @@ pub(super) fn forget_in(g: &mut Shared, key: (i32, i32, i32, i32), id: u16) {
     if !matches!(id, 144 | 176 | 177) { g.decor.remove(&key); }
 }
 
-fn replaceable(state: u16) -> bool {
+pub(super) fn replaceable(state: u16) -> bool {
     let id = state >> 4;
     matches!(id, 0 | 8..=11 | 31 | 32 | 51 | 106) || (id == 78 && state & 7 == 0) || (id == 175 && matches!(state & 7, 2 | 3))
 }

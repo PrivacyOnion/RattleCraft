@@ -57,6 +57,8 @@ def raid():
                     if not left:
                         break
                     for e in left:
+                        at = a.ents[e["eid"]]        # stand next to it: the server checks reach
+                        a.tp(round(at["x"] + 1.2, 2), round(at["y"], 2), round(at["z"], 2), 0.05)
                         a.attack(e["eid"])
                     time.sleep(0.7)
             time.sleep(0.5)

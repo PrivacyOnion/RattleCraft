@@ -433,7 +433,7 @@ def hits_to_kill(a, ent, most=40):
     for n in range(1, most + 1):
         e = a.ents.get(eid)
         if e is None or "gone" in e: return n - 1
-        a.tp(round(e["x"] + 1.2, 2), FLOOR + 1, round(e["z"], 2), 0.05)
+        a.tp(round(e["x"] + 1.2, 2), round(e["y"], 2), round(e["z"], 2), 0.05)
         a.look_at(e["x"], e["y"] + 0.6, e["z"]); a.attack(eid); time.sleep(0.6)
     return most
 

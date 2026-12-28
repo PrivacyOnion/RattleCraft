@@ -2296,15 +2296,15 @@ fn decorate_base(dim: i32, cx: i32, cz: i32, blocks: &mut Vec<u16>) {
     }
 }
 
-fn compute_light_halo(world: &World, dim: i32, cx: i32, cz: i32,
-                      grid: &Vec<u16>) -> (Vec<u8>, Vec<u8>) {
+fn timed_light(world: &World, dim: i32, cx: i32, cz: i32,
+               grid: &Vec<u16>) -> (Vec<u8>, Vec<u8>) {
     let began = std::time::Instant::now();
-    let lit = light_halo(world, dim, cx, cz, grid);
+    let lit = compute_light_halo(world, dim, cx, cz, grid);
     monitor::since("lumiere des chunks", began);
     lit
 }
 
-fn light_halo(world: &World, dim: i32, cx: i32, cz: i32,
+fn compute_light_halo(world: &World, dim: i32, cx: i32, cz: i32,
               grid: &Vec<u16>) -> (Vec<u8>, Vec<u8>) {
     let halo = LIGHT_HALO;
     let w = 16 + halo * 2; // 46 avec halo 15
@@ -2651,9 +2651,9 @@ fn chunk_payload_dim_uncached(world: &World, cx: i32, cz: i32, dim: i32) -> Vec<
         }
     }
     let (sky, blk) = if sections <= 8 {
-        compute_light_halo(world, dim, cx, cz, &grid)
+        timed_light(world, dim, cx, cz, &grid)
     } else {
-        let (sky_lo, blk_lo) = compute_light_halo(world, dim, cx, cz, &grid);
+        let (sky_lo, blk_lo) = timed_light(world, dim, cx, cz, &grid);
         let (mut sky_hi, mut blk_hi) = bridge::world::chunk_256_light_compute(&grid, dim == 0);
         for i in 0..32768usize {
             if let (Some(dst), Some(src)) = (sky_hi.get_mut(i), sky_lo.get(i)) { *dst = *src; }
@@ -3325,6 +3325,21 @@ fn forget_empty_tags(inventory: &[(i16, u8, i16, i32)], nbts: &mut Vec<Vec<u8>>)
     for (i, slot) in inventory.iter().enumerate() {
         if slot.0 > 0 && slot.1 > 0 { continue; }
         if let Some(n) = nbts.get_mut(i) { n.clear(); }
+    }
+}
+
+// L'entite visee est-elle dans la meme dimension et a portee ? Celles qu'on
+// ne suit pas ici (cadres, supports...) sont acceptees.
+fn in_reach(world: &World, eid: i32, dim: i32, from: (f64, f64, f64)) -> bool {
+    let g = world.lock();
+    let spot = g.players.iter().find(|p| p.eid == eid).map(|p| (p.x, p.y, p.z, p.dim, 6.0))
+        .or_else(|| g.mobs.iter().find(|m| m.eid == eid)
+            .map(|m| (m.x, m.y, m.z, m.dim, if m.kind == 63 { 24.0 } else if matches!(m.kind, 56 | 64) { 12.0 } else { 7.0 })))
+        .or_else(|| g.vehicles.iter().find(|v| v.0 == eid).map(|v| (v.2, v.3, v.4, v.5, 7.0)))
+        .or_else(|| g.crystals.iter().find(|c| c.eid == eid).map(|c| (c.x, c.y, c.z, c.dim, 8.0)));
+    match spot {
+        Some((x, y, z, d, far)) => d == dim && (x - from.0).powi(2) + (y - from.1).powi(2) + (z - from.2).powi(2) <= far * far,
+        None => true,
     }
 }
 
@@ -4617,11 +4632,16 @@ fn ent_mirror_sync_locked(g: &mut Shared, dim: i32, counter: u64)
             else if dim == 0 && estate != 4 && ent_can_fly(kind as u8) {
                 let ground = (overworld_height(block_coord(ex), block_coord(ez)) + 1) as f64;
                 if y < ground + 2.0 { y = ground + 2.0; }
+                // Il vise une altitude fixe : sans ca il traversait les planchers.
+                if let Some((_, at, _)) = current {
+                    let floor = mob_ground(edits_ref(g, dim), dim, ex, at, ez);
+                    if y < floor { y = floor; }
+                }
             }
         }
         for m in g.mobs.iter_mut() {
             if m.eid == eid && m.dim == dim {
-                if walks { y_fix.push((eid, y as f32)); }
+                if walks || ent_can_fly(kind as u8) { y_fix.push((eid, y as f32)); }
                 m.kind = kind;
                 m.x = ex;
                 m.y = y;
@@ -4922,7 +4942,7 @@ fn ent_interact_locked(g: &mut Shared, player_eid: i32, player_name: &str,
                     m.kind = skind;
                 }
             }
-            if flags & 1 != 0 && (kind == 95 || kind == 98) {
+            if flags & 1 != 0 && (kind == 95 || kind == 98) && !g.ent_owner_names.contains_key(&target_eid) {
                 g.ent_owner_names.insert(target_eid, player_name.to_string());
             }
         }
@@ -10795,6 +10815,8 @@ fn world_tick(world: World, queue: LogQueue) {
                     };
                     if mob.kind == 56 || mob.kind == 61 {
                         mob.y += ((counter as f64 * 0.05 + mob.eid as f64).sin()) * 0.02;
+                        // Le balancement ne doit pas l'enfoncer dans le sol.
+                        if mob.dim == 0 { mob.y = mob.y.max(mob_ground(edits_ow, 0, mob.x, mob.y, mob.z)); }
                     } else if mob.dim == 0 {
                         mob.y = mob_ground(edits_ow, 0, mob.x, mob.y, mob.z);
                     } else {
@@ -13794,13 +13816,22 @@ fn admin_exec(world: &World, ctx: &CmdCtx,
             (1, text)
         }
         "tell" | "msg" | "w" => {
+            // Avec un selecteur, n'importe qui sondait la place des autres.
+            if arg(1).starts_with('@') && ctx.op_level < 2 && !ctx.is_block {
+                admin_chat_to(world, ctx.eid, "Les selecteurs sont reserves aux operateurs");
+                return (true, 0, String::new());
+            }
             let targets = admin_targets(world, ctx, &arg(1));
             let text = rest(2);
             let mut n = 0;
             for t in targets.iter() {
                 if t.is_player {
-                    admin_chat_to(world, t.eid,
-                        &format!("{} vous murmure : {}", ctx.name, text));
+                    let ignored = {
+                        let g = world.lock();
+                        g.players.iter().any(|p| p.eid == t.eid && bridge::entities::ignore_live_blocks(&g.ignore_live, &p.name, &ctx.name))
+                    };
+                    if !ignored { admin_chat_to(world, t.eid,
+                        &format!("{} vous murmure : {}", ctx.name, text)); }
                     n += 1;
                 }
             }
@@ -20222,7 +20253,8 @@ fn mech_falls(id: u16) -> bool { id == MECH_SAND || id == MECH_GRAVEL || id == M
 fn mech_immovable(id: u16) -> bool { // piston cannot move (1.8.9)
     match id {
         7 | 49 | 90 | 137 | 166 | 54 | 146 | 130 | 61 | 62 | 23 | 158 | 154
-        | 116 | 117 | 138 | 84 | 25 | 33 | 29 | 34 | 26 | 64 | 71 | 144 => true,
+        | 116 | 117 | 138 | 84 | 25 | 33 | 29 | 34 | 26 | 64 | 71 | 144
+        | 52 | 63 | 68 | 119 | 120 | 122 | 176 | 177 | 219..=234 => true,
         _ => mech_is_fluid(id),
     }
 }
@@ -20579,8 +20611,11 @@ impl MechSim {
             self.effects.push((MECH_FX_PISTON, x, y, z, 1));
             self.mech_notify(x + dx, y + dy, z + dz);
         } else if !on && extended {
-            self.mech_set_raw(x + dx, y + dy, z + dz, 0);
-            if id == MECH_PISTON_STICKY {
+            // La tete cassee a la main et remplacee par un bloc : on n'y touche pas.
+            let front = self.mech_id(x + dx, y + dy, z + dz);
+            let clear = front == MECH_PISTON_HEAD || front == MECH_AIR;
+            if front == MECH_PISTON_HEAD { self.mech_set_raw(x + dx, y + dy, z + dz, 0); }
+            if id == MECH_PISTON_STICKY && clear {
                 let (bx, by, bz) = (x + dx * 2, y + dy * 2, z + dz * 2);
                 let bid = self.mech_id(bx, by, bz);
                 if bid != MECH_AIR && !mech_immovable(bid) && !mech_piston_breaks(bid) {
@@ -24613,6 +24648,9 @@ fn handle_client(stream: TcpStream, queue: LogQueue, world: World) {
             }
         }
     } else {
+        // Meme joueur quelle que soit la casse : sinon revenir en ALICE
+        // remettait a zero les delais des kits et perdait ses droits.
+        let name = world.lock().saved_players.keys().find(|k| admin_eq_ci(k, &name)).cloned().unwrap_or(name);
         let offline = v20_offline_uuid(&name);
         (name, offline)
     };
@@ -24994,6 +25032,7 @@ fn handle_client(stream: TcpStream, queue: LogQueue, world: World) {
     let mut anvil_nbt: Vec<Vec<u8>> = vec![Vec::new(); 3];
     let mut drag_slots: Vec<i16> = Vec::new();
     let mut drag_button: i32 = -1;
+    let mut last_hit: (i32, u64) = (0, 0);
     let mut ench_seed: u64 = hash2i(eid, 99, 777);
     let mut trade_offer: usize = 0;
     let mut trade_eid: i32 = -1;
@@ -26691,6 +26730,8 @@ fn handle_client(stream: TcpStream, queue: LogQueue, world: World) {
                     } else if dig_status == 5 {
                         // Relacher : garde d'epee, repas interrompu, arc tire
                         survival::set_using(&world, eid, false, false);
+                        // L'epee n'est plus levee : la garde restait active.
+                        for pl in world.lock().players.iter_mut() { if pl.eid == eid { pl.blocking = false; } }
                         if let Some((261, _, uheld, since)) = using {
                             let now = { let g = world.lock(); g.tick };
                             let bow = match inventory.get(36 + uheld) { Some(v) => *v, None => (-1, 0, 0, 0) };
@@ -26733,9 +26774,14 @@ fn handle_client(stream: TcpStream, queue: LogQueue, world: World) {
                         dig_start = None;
                         broadcast_dim(&world, pdim, eid, 0x25, &rules::world::block_break_anim_0x25(eid, x, y, z, -1));
                     } else if (dig_status == 0 || dig_status == 2) && inventory.get(36 + held).map_or(false, |s| s.0 == edit::WAND)
-                        && admin_op_level(&world, &name) >= 2 {
+                        && admin_op_level(&world, &name) >= 2 && (gamemode == 1 || edit::armed(&name)) {
                         // La hache de selection ne casse pas : le client remet le bloc.
                         if dig_status == 0 { edit::select(&tx, &name, 1, (x, y, z), pdim); }
+                        let _ = send_packet(&tx, true, 0x23, &block_change_payload(x, y, z, block_at_dim(&world, pdim, x, y, z)));
+                    } else if (dig_status == 0 || dig_status == 2)
+                        && (px - x as f64 - 0.5).powi(2) + (py + 1.62 - y as f64 - 0.5).powi(2) + (pz - z as f64 - 0.5).powi(2) > 64.0 {
+                        // Trop loin : le bloc reste, et le client le revoit.
+                        dig_start = None;
                         let _ = send_packet(&tx, true, 0x23, &block_change_payload(x, y, z, block_at_dim(&world, pdim, x, y, z)));
                     } else if (dig_status == 0 || dig_status == 2) && y >= 1 && y < 256 {
                         let broken = block_at_dim(&world, pdim, x, y, z);
@@ -26853,7 +26899,7 @@ fn handle_client(stream: TcpStream, queue: LogQueue, world: World) {
                     let target_id = target_state >> 4;
                     // Accroupi avec un objet en main : le bloc vise n'agit pas.
                     let sneaking = { let g = world.lock(); g.players.iter().any(|p| p.eid == eid && p.sneaking) };
-                    let wand = face != 255 && item == edit::WAND && admin_op_level(&world, &name) >= 2;
+                    let wand = face != 255 && item == edit::WAND && admin_op_level(&world, &name) >= 2 && (gamemode == 1 || edit::armed(&name));
                     if wand { edit::select(&tx, &name, 2, (x, y, z), pdim); }
                     let use_id = if wand || (sneaking && item > 0) { 0 } else { target_id };
                     // Portee vanilla: distance oeil->bloc <= 8 (64 carre).
@@ -26863,7 +26909,7 @@ fn handle_client(stream: TcpStream, queue: LogQueue, world: World) {
                         let dz = pz - (z as f64 + 0.5);
                         dx * dx + dy * dy + dz * dz <= 64.0
                     };
-                    let face_ok = face <= 5 || face == 255;
+                    let face_ok = gamemode != 3 && (face <= 5 || face == 255);
                     let use_name: &str = newer::get(block_at_dim(&world, pdim, x, y, z) >> 4).map(|b| b.name).unwrap_or("");
                     if !face_ok || !reach_ok {
                         // Refus + resync bloc clique et inventaire.
@@ -27457,7 +27503,7 @@ fn handle_client(stream: TcpStream, queue: LogQueue, world: World) {
                             if target_id != 46
                                 && !try_light_portal(&world, pdim, x, y, z)
                                 && !try_light_portal(&world, pdim, bx, by, bz) {
-                                set_block_dim(&world, pdim, bx, by, bz, 51 << 4);
+                                if block_at_dim(&world, pdim, bx, by, bz) == 0 { set_block_dim(&world, pdim, bx, by, bz, 51 << 4); }
                             }
                             broadcast_dim(&world, pdim, -1, 0x2A, &particle_payload(11, bx as f64, by as f64, bz as f64, 20));
                             if target_id == 46 {
@@ -27507,6 +27553,9 @@ fn handle_client(stream: TcpStream, queue: LogQueue, world: World) {
                                     let _ = send_packet(&tx, true, 0x30, &window_items_payload_nbt(&inventory, &inv_nbt));
                                 }
                             }
+                        } else if (item == 326 || item == 327) && !blocks::replaceable(block_at_dim(&world, pdim, bx, by, bz)) {
+                            let _ = send_packet(&tx, true, 0x23, &block_change_payload(bx, by, bz, block_at_dim(&world, pdim, bx, by, bz)));
+                            let _ = send_packet(&tx, true, 0x30, &window_items_payload_nbt(&inventory, &inv_nbt));
                         } else if item == 326 || item == 327 {
                             if item == 326 && pdim == -1 {
                                 // v10 vanilla: eau s'evapore dans le Nether.
@@ -28777,6 +28826,13 @@ fn handle_client(stream: TcpStream, queue: LogQueue, world: World) {
                 if let Some(target) = read_varint(&body, &mut pos) {
                     let action_type = read_varint(&body, &mut pos).unwrap_or(0);
                     let target_eid = target as i32;
+                    if gamemode == 3 || !in_reach(&world, target_eid, pdim, (px, py, pz)) { continue; }
+                    // Un mob touche reste invulnerable dix ticks, comme en vanilla.
+                    if action_type == 1 {
+                        let (now, is_mob) = { let g = world.lock(); (g.tick, g.mobs.iter().any(|m| m.eid == target_eid)) };
+                        if is_mob && last_hit.0 == target_eid && now.wrapping_sub(last_hit.1) < 10 { continue; }
+                        last_hit = (target_eid, now);
+                    }
                     let held_slot_bv = match inventory.get(36 + held) { Some(v) => *v, None => (-1, 0, 0, 0) };
                     // Un coup 1.9 vaut selon le temps ecoule depuis le precedent.
                     let charge = if modern_client && action_type == 1 {
@@ -29171,6 +29227,10 @@ fn handle_client(stream: TcpStream, queue: LogQueue, world: World) {
                         } else if mob_kind > 0 {
                             if mob_kind == 63 || mob_kind == 64 { boss_broadcast_metadata(&world, target_eid); }
                             broadcast_dim(&world, pdim, -1, 0x29, &sound_payload("random.hurt", mx, my, mz, 0.7, 100));
+                            // Le mob touche clignote en rouge.
+                            if action_type == 1 {
+                                broadcast_dim(&world, pdim, -1, 0x0B, &rules::entities::animation_payload_0x0b(target_eid, 1));
+                            }
                             broadcast_dim(&world, pdim, -1, 0x2A, &particle_payload(11, mx, my + 1.0, mz, 10));
                             if mob_hp <= 0 {
                                 {
@@ -29717,7 +29777,7 @@ fn handle_client(stream: TcpStream, queue: LogQueue, world: World) {
                         let rem: Vec<u8> = body.iter().skip(pos).cloned().collect();
                         let mut bpos: usize = 0;
                         if let Some(slot) = rules::gameplay::read_wire_slot(&rem, &mut bpos) {
-                            if slot.id == 386 {
+                            if slot.id == 386 && inventory.get(36 + held).map_or(false, |s| s.0 == 386) {
                                 if let Some(parsed) = rules::gameplay::item_nbt_decode(&slot.nbt) {
                                     if channel == "MC|BSign" {
                                         let signed_nbt = rules::gameplay::book_sign_nbt(&parsed.book_title, &name, &parsed.book_pages);

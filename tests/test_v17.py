@@ -101,6 +101,7 @@ def main():
     a.send_chat("/gamemode 0 BobV17"); time.sleep(0.4)
     t.creative_set(a, 36, 276, 1)
     a.conn.send_packet(0x09, struct.pack(">h", 0)); time.sleep(0.2)
+    a.send_chat("/tp BobV17 AliceV17"); time.sleep(0.5)  # within sword reach
     mark = b.snapshot()
     a.conn.send_packet(0x02, t.encode_varint(b.eid) + t.encode_varint(1))
     time.sleep(0.8)

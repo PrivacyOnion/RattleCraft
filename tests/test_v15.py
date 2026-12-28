@@ -17,7 +17,15 @@ import test_v4 as t
 from test_v13_entities import parse_spawn, parse_meta, find, summon
 
 
+def bring(client):
+    # Mobs wander and the server checks reach: fetch them before using one.
+    for kind in ("Sheep", "Cow", "Wolf", "Villager"):
+        client.send_chat(f"/tp @e[type={kind}] AliceV15")
+    time.sleep(0.3)
+
+
 def use_entity(client, eid):
+    bring(client)
     client.conn.send_packet(0x02, t.encode_varint(eid) + t.encode_varint(0))
     time.sleep(0.25)
 

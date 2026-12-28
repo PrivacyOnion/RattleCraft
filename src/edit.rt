@@ -28,10 +28,11 @@ struct Session {
     clip: Vec<Cell>, // relatif a la place du joueur au moment de la copie
     undo: Vec<Step>,
     redo: Vec<Step>,
+    armed: bool, // la hache ne selectionne qu'apres //wand
 }
 
 impl Session {
-    fn new() -> Session { Session { pos1: None, pos2: None, clip: Vec::new(), undo: Vec::new(), redo: Vec::new() } }
+    fn new() -> Session { Session { pos1: None, pos2: None, clip: Vec::new(), undo: Vec::new(), redo: Vec::new(), armed: false } }
 }
 
 static SESSIONS: OnceLock<Mutex<HashMap<String, Session>>> = OnceLock::new();
@@ -44,6 +45,10 @@ fn with<R>(name: &str, work: impl FnOnce(&mut Session) -> R) -> R {
 fn say(tx: &Arc<net::Link>, text: &str) {
     let _ = send_packet(tx, true, 0x02, &chat_payload(text));
 }
+
+/// En survie, la hache en bois n'est une baguette qu'apres //wand : sinon un
+/// operateur ne pouvait plus couper de bois avec.
+pub fn armed(name: &str) -> bool { with(name, |s| s.armed) }
 
 /// Un coin de la selection, par la commande ou la hache.
 pub fn select(tx: &Arc<net::Link>, name: &str, which: u8, at: Pos, dim: i32) {
@@ -186,6 +191,7 @@ pub fn command(world: &World, tx: &Arc<net::Link>, name: &str, parts: &[&str],
     match cmd.as_str() {
         "//help" => say(tx, HELP),
         "//wand" => {
+            with(name, |s| s.armed = true);
             spawn_drop_stack(world, WAND, 0, 1, 0, at.0, at.1 + 0.5, at.2, dim, 0, 0.0, 0.1, 0.0);
             say(tx, "Hache en bois : clic gauche = coin 1, clic droit = coin 2");
         }

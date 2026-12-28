@@ -629,7 +629,8 @@ def goods():
         check(m.wait(near), "the villager never appeared")
         a.tp(2.5, Y, 2.5)
         villager = near()[0]
-        m.command(f"tp Bob 10.5 {Y} 10.5")
+        at = m.ents[villager][1]                      # it walks: stand next to it
+        m.command(f"tp Bob {at[0] + 1.5:.2f} {Y} {at[2]:.2f}")
         time.sleep(0.5)
         m.send(0x16, varint(villager) + varint(0) + varint(0) + b"\0")
         check(m.wait(lambda: m.got(0x2D)), "no trade list")

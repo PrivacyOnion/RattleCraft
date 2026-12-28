@@ -831,6 +831,9 @@ def main():
         alice.chat(f"/playsound random.orb AliceV26 {bx} {by} {bz} 1.0 1.0", 0.35)
         alice.chat(f"/setblock {bx+3} {by} {bz+3} 4", 0.3)
         # Attack a summoned zombie to verify damage sound/status/animation
+        # The bosses above may have killed Alice, and a dead player cannot strike.
+        alice.send_pkt(0x16, write_varint(0))
+        alice.drain(0.6)
         m_hit = alice.mark()
         alice.chat(f"/summon Zombie {int(alice.x)+1} {int(alice.y)} {int(alice.z)}", 0.3)
         z_eids = []

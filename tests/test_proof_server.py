@@ -246,6 +246,24 @@ def hostile_commands():
     return "a huge /me is cut short and MIN / -1 does not stop the server"
 
 
+@proof("Portée : ni minage ni coup à l'autre bout du monde, bedrock intacte")
+def reach():
+    with Arena(size=30) as w:
+        a = w.a
+        a.tp(2.5, Y, 2.5); a.setblock(25, Y, 25, 1); time.sleep(0.3)
+        a.dig(0, 25, Y, 25); time.sleep(0.5)
+        check(a.block(25, Y, 25)[0] == 1, "a block 32 away was broken")
+        a.cmd("/summon Pig 25 %d 25" % Y, 0.6)
+        a.wait_until(lambda c: c.mobs(90), 5.0); pig = a.mobs(90)[0]
+        for _ in range(6):
+            a.attack(pig["eid"]); time.sleep(0.6)
+        check("gone" not in a.ents[pig["eid"]], "a pig 32 away was killed")
+        a.setblock(4, Y, 2, 7); a.put(36, (327, 1, 0, b"")); a.hold(0)     # a lava bucket
+        a.use_on((4, Y - 1, 2)); time.sleep(0.5)
+        check(a.block(4, Y, 2)[0] == 7, f"lava replaced bedrock: {a.block(4, Y, 2)}")
+    return "a block, a pig and bedrock are all still there"
+
+
 @proof("Skins des joueurs")
 def skins():
     with Arena(size=8) as w:

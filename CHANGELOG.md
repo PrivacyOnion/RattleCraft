@@ -7,6 +7,20 @@ called AURA-Rattle, are in [docs/history](docs/history/CHANGELOG-aura-v2-v26.md)
 
 ### Fixed
 
+- **Reach is now checked.** A block more than 8 away cannot be mined, and a mob, player or vehicle out
+  of reach cannot be hit or used. Spectators cannot hit or place. A mob that was just hit cannot be hit
+  again for half a second, as in vanilla.
+- **Buckets and flint and steel replaced any block,** bedrock included.
+- Pistons move neither mob spawners, End portal blocks and frames, the dragon egg, signs, banners nor
+  shulker boxes, and retracting no longer deletes a block that took the head's place.
+- Harmful splash potions respect `pvp=false` and spare creative players; a raised sword stops blocking
+  once lowered; a tamed animal cannot be taken over; books are only written while holding one.
+- `/tell` honours `/ignore`, and selectors in it need an operator. In offline mode, a name is the same
+  player whatever its case.
+- Blazes and ghasts sank into the ground and then fell through it.
+- A mob that was hit did not flash red.
+- The WorldEdit axe no longer stops an operator in survival from mining: there it selects only after `//wand`.
+
 - **A 1.21.1 client was thrown out on joining** ("Failed to decode ... UPDATE_RECIPES" through ViaVersion):
   the stonecutter and smithing recipes used the wrong type numbers.
 - **Mobs walked without turning.** Body and head now face where they go.
