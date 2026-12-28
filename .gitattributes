@@ -1,0 +1,5 @@
+# Le serveur est ecrit en Rattle (.rt), que GitHub ne connait pas encore :
+# on le compte comme du Rust, dont la syntaxe est proche.
+*.rt linguist-language=Rust
+# Les tests ne comptent pas dans la barre des langages.
+tests/** linguist-vendored
