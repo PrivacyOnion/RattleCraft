@@ -3321,6 +3321,13 @@ fn generated_block_dim_map(dim: i32, x: i32, y: i32, z: i32,
     generated_block_col(dim, x, y, z, map, terrain_column(dim, x, z), None)
 }
 
+fn forget_empty_tags(inventory: &[(i16, u8, i16, i32)], nbts: &mut Vec<Vec<u8>>) {
+    for (i, slot) in inventory.iter().enumerate() {
+        if slot.0 > 0 && slot.1 > 0 { continue; }
+        if let Some(n) = nbts.get_mut(i) { n.clear(); }
+    }
+}
+
 // Retire un objet d'une case (celui qu'on vient de poser).
 fn use_up(inventory: &mut Vec<(i16, u8, i16, i32)>, at: usize) {
     if let Some(slot) = inventory.get_mut(at) {
@@ -20979,10 +20986,6 @@ impl MechSim {
                     self.effects.push((MECH_FX_SPAWN, tx, ty, tz, item as i32));
                 }
                 359 => { self.effects.push((MECH_FX_SHEAR, tx, ty, tz, 359)); replacement = 359; }
-                298 | 299 | 300 | 301 | 302 | 303 | 304 | 305 | 306 | 307 | 308
-                | 309 | 310 | 311 | 312 | 313 | 314 | 315 | 316 | 317 | 86 => {
-                    self.effects.push((MECH_FX_EQUIP, tx, ty, tz, item as i32));
-                }
                 _ => {
                     self.effects.push((MECH_FX_EJECT, x, y, z, pick as i32 * 8 + f as i32));
                     return;
@@ -25301,6 +25304,11 @@ fn handle_client(stream: TcpStream, queue: LogQueue, world: World) {
             seen = (px, py, pz, pyaw, ppitch);
             last_action = std::time::Instant::now();
         }
+        // Une case videe ne garde rien : sinon l'objet suivant qui s'y pose
+        // heritait des enchantements du precedent.
+        forget_empty_tags(&inventory, &mut inv_nbt);
+        if off.0 <= 0 || off.1 == 0 { off_nbt.clear(); }
+        if cursor.0 <= 0 || cursor.1 == 0 { cursor_nbt.clear(); }
         if matches!(id, 0x07 | 0x08) && config::spawn_protection() > 0 {
             let held_item = inventory.get(36 + held).map(|v| v.0).unwrap_or(-1);
             if let Some(blocks) = refused_at_spawn(&world, &name, pdim, id, &body[pos..], held_item, px, pz) {
@@ -27100,7 +27108,7 @@ fn handle_client(stream: TcpStream, queue: LogQueue, world: World) {
                                                z as f64, 4.0, 63));
                             broadcast_dim(&world, pdim, -1, 0x28,
                                 &bridge::gameplay::jukebox_disc_0x28_effect(x, y, z, item));
-                            if gamemode == 0 {
+                            if gamemode != 1 {
                                 if let Some(slot) = inventory.get_mut(36 + held) {
                                     slot.1 = slot.1.wrapping_sub(1);
                                     if slot.1 == 0 { *slot = (-1, 0, 0, 0); }
@@ -27566,10 +27574,10 @@ fn handle_client(stream: TcpStream, queue: LogQueue, world: World) {
                                 }
                                 let _ = send_packet(&tx, true, 0x30, &window_items_payload(&inventory));
                             }
-                        } else if !plugin_cancelled && item != 338 && item != 6 && v19_plant_state(item, target_id, target_state & 15, face) >= 0 {
+                        } else if !plugin_cancelled && item != 338 && item != 6 && v19_plant_state(item, target_id, target_state & 15, face) >= 0
+                            && (item != 351 || held_slot.2 == 3) && block_at_dim(&world, pdim, bx, by, bz) == 0 {
                             let st = v19_plant_state(item, target_id, target_state & 15, face) as u16;
-                            let (px2,py2,pz2) = if st >> 4 == 127 { (x,y,z) } else { (bx,by,bz) };
-                            set_block_dim(&world, pdim, px2, py2, pz2, st);
+                            set_block_dim(&world, pdim, bx, by, bz, st);
                             if matches!(item, 295 | 391 | 392 | 361 | 362) { advancements::did(&world, eid, "plant"); }
                             if gamemode == 0 {
                                 if let Some(slot) = inventory.get_mut(36 + held) { slot.1 = slot.1.wrapping_sub(1); if slot.1 == 0 { *slot = (-1,0,0,0); } }
@@ -27697,17 +27705,27 @@ fn handle_client(stream: TcpStream, queue: LogQueue, world: World) {
                     if brewed { advancements::did(&world, eid, "brew"); }
                 }
                 // Le coffre doit toujours exister et rester a portee.
-                let gone = accepted && matches!(open_kind, 1 | 2 | 5 | 11 | 12 | 13 | 14) && {
+                let gone = accepted && matches!(open_kind, 1 | 2 | 5 | 8 | 11 | 12 | 13 | 14) && {
                     let spot = if open_pos.1 == -999 || open_kind == 14 {
                         let g = world.lock();
                         g.vehicles.iter().find(|v| v.0 == open_pos.0 && v.5 == pdim).map(|v| (v.2, v.3, v.4))
                             .or_else(|| g.mobs.iter().find(|m| m.eid == open_pos.0 && m.dim == pdim).map(|m| (m.x, m.y, m.z)))
-                    } else if holds_container(block_at_dim(&world, pdim, open_pos.0, open_pos.1, open_pos.2) >> 4) {
+                    } else if match block_at_dim(&world, pdim, open_pos.0, open_pos.1, open_pos.2) >> 4 {
+                        145 => open_kind == 8,
+                        id => open_kind != 8 && holds_container(id),
+                    } {
                         Some((open_pos.0 as f64 + 0.5, open_pos.1 as f64 + 0.5, open_pos.2 as f64 + 0.5))
                     } else { None };
                     !matches!(spot, Some((x, y, z)) if (x - px).powi(2) + (y - py - 1.62).powi(2) + (z - pz).powi(2) <= 100.0)
                 };
                 if gone || gamemode == 3 {
+                    if open_kind == 8 {
+                        let items: Vec<(i16, u8, i16, i32)> = anvil_slots.iter().take(2).cloned().collect();
+                        let item_nbts: Vec<Vec<u8>> = anvil_nbt.iter().take(2).cloned().collect();
+                        v23_return_items(&world, &mut inventory, &mut inv_nbt, &items, &item_nbts, px, py, pz, pdim);
+                        anvil_slots = vec![(-1, 0, 0, 0); 3];
+                        anvil_nbt = vec![Vec::new(); 3];
+                    }
                     if cursor.0 > 0 && cursor.1 > 0 {
                         v23_return_items(&world, &mut inventory, &mut inv_nbt, &[cursor], &[cursor_nbt.clone()], px, py, pz, pdim);
                         cursor = (-1, 0, 0, 0);
@@ -28309,11 +28327,12 @@ fn handle_client(stream: TcpStream, queue: LogQueue, world: World) {
                                     let roll = hash2i(open_pos.0,
                                         open_pos.2,
                                         (open_pos.1 as u64)
-                                            ^ (cost as u64 * 7919));
-                                    if roll % 100 < 12 {
-                                        let state = block_at_dim(&world,
-                                            pdim, open_pos.0, open_pos.1,
-                                            open_pos.2);
+                                            ^ (cost as u64 * 7919)
+                                            ^ world.lock().tick.wrapping_mul(0x9E3779B97F4A7C15));
+                                    let state = block_at_dim(&world,
+                                        pdim, open_pos.0, open_pos.1,
+                                        open_pos.2);
+                                    if roll % 100 < 12 && state >> 4 == 145 {
                                         let meta = state & 15;
                                         if meta >= 8 {
                                             set_block_dim(&world, pdim,
@@ -29213,7 +29232,9 @@ fn handle_client(stream: TcpStream, queue: LogQueue, world: World) {
             0x16 => {
                 // Client Status: 0 respawn, 1 stats, 2 achievements.
                 let action = read_varint(&body, &mut pos).unwrap_or(99);
-                if action == 0 {
+                // En vie, il n'y a pas de retour au lit a demander.
+                let alive = world.lock().players.iter().any(|p| p.eid == eid && p.health > 0.0);
+                if action == 0 && (credits_pending || !alive) {
                     if credits_pending {
                         credits_pending = false;
                         let mut g = world.lock();
@@ -29451,7 +29472,7 @@ fn handle_client(stream: TcpStream, queue: LogQueue, world: World) {
                             && lapis.1 as i32 >= cost;
                         if offer.0 > 0 && !roll.is_empty() && !already
                             && (gamemode == 1
-                                || (xp_level >= offer.0 && lapis_ok)) {
+                                || (xp_level >= offer.0.max(cost) && lapis_ok)) {
                             if gamemode != 1 {
                                 xp_level -= cost;
                                 xp_total = xp_total_for_level(xp_level)
@@ -29465,6 +29486,13 @@ fn handle_client(stream: TcpStream, queue: LogQueue, world: World) {
                             }
                             ench_seed = hash2i(ench_seed as i32,
                                 button as i32, 999);
+                            // Un seul objet est enchante : le reste de la pile revient.
+                            if item0.1 > 1 {
+                                let rest = (item0.0, item0.1 - 1, item0.2, item0.3);
+                                v23_return_items(&world, &mut inventory, &mut inv_nbt, &[rest], &[item0_nbt.clone()], px, py, pz, pdim);
+                                if let Some(sl) = ench_slots.get_mut(0) { sl.1 = 1; }
+                                let _ = send_packet(&tx, true, 0x30, &window_items_payload_nbt(&inventory, &inv_nbt));
+                            }
                             if let Some(sl) = ench_slots.get_mut(0) {
                                 if sl.0 == 340 { sl.0 = 403; }
                                 let mut nbt = item0_nbt.clone();
@@ -31828,7 +31856,7 @@ fn anvil_compute(a: (i16, u8, i16, i32), a_nbt: &[u8],
                  b: (i16, u8, i16, i32), b_nbt: &[u8],
                  name: &str)
     -> Option<((i16, u8, i16, i32), Vec<u8>, i32, i32)> {
-    if a.0 <= 0 { return None; }
+    if a.0 <= 0 || (a.1 > 1 && b.0 > 0) { return None; }
     let rc_a = ench_repair_cost(a_nbt);
     let rc_b = if b.0 > 0 { ench_repair_cost(b_nbt) } else { 0 };
     let current_name = ench_item_name(a_nbt);

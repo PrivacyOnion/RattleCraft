@@ -254,6 +254,41 @@ def death_cursor():
     return "the stack on the cursor falls with the rest"
 
 
+@proof("Dupe : les enchantements ne passent pas à l'objet suivant")
+def stale_tags():
+    with Arena() as w:
+        a = w.a
+        a.cmd("/clear", 0.3); a.tp(8.5, Y, 8.5); a.hold(0)
+        a.give(36, SWORD, 1, ench=[(16, 5)])
+        a.look(0, 0); a.dig(4, 0, 0, 0, 0); time.sleep(0.4)       # Q throws the sword
+        a.cmd("/give Anna 280 1", 0.6); resync(a)
+        check(a.inv[36][0] == 280 and not a.inv[36][3], f"the stick in that slot is {a.inv[36]}")
+    return "a stick landing where an enchanted sword was has no enchantment"
+
+
+@proof("Dupe : planter n'écrase aucun bloc")
+def plant_over_block():
+    with Arena(mode=0) as w:
+        a = w.a
+        a.cmd("/clear", 0.3); a.tp(8.5, Y, 8.5)
+        a.setblock(10, Y, 8, 60); a.setblock(10, Y + 1, 8, 7); time.sleep(0.3)   # bedrock above farmland
+        a.hold(0); give(a, 295, 4)
+        a.use_on((10, Y, 8)); time.sleep(0.5)
+        check(a.block(10, Y + 1, 8)[0] == 7, f"seeds replaced bedrock with {a.block(10, Y + 1, 8)}")
+    return "seeds under bedrock change nothing"
+
+
+@proof("Dupe : pas de retour au lit sans être mort")
+def respawn_alive():
+    with Arena(mode=0) as w:
+        a = w.a
+        a.tp(30.5, Y, 30.5); time.sleep(0.5)
+        a.pos_corrections.clear(); a.respawn()
+        far = a.wait_until(lambda c: c.pos_corrections, 2.0)
+        check(not far, f"a living player was sent back: {a.pos_corrections[-1:]}")
+    return "asking to respawn while alive does nothing"
+
+
 @proof("Dupe : deux joueurs martèlent la même case d'un coffre")
 def two_on_one_chest():
     with Arena() as w:

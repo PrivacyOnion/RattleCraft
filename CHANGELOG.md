@@ -47,6 +47,9 @@ called AURA-Rattle, are in [docs/history](docs/history/CHANGELOG-aura-v2-v26.md)
   does not move; a hopper drawing an item already picked up; chest minecarts reading the wrong
   inventory; windows staying usable after their chest is gone; two players picking up one arrow;
   the stack on the cursor kept through death; dead players picking up their own drops.
+- More of the same: enchantments no longer pass to the next item in an emptied slot; a stack of
+  books gets one enchantment, not sixty-four; a broken anvil stays broken; dispensers throw armour
+  as it is; respawn is only for the dead; planting never replaces a block.
 - `/tp`, `/nether` and the like no longer count as a fall.
 - **WorldEdit-like commands** for operators: `//wand`, `//set`, `//replace`, `//walls`, `//copy`,
   `//paste`, `//rotate`, `//stack`, `//sphere`, `//cyl`, `//undo`, `//redo`.
