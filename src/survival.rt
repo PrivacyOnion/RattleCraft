@@ -545,7 +545,7 @@ fn stuck_tick(world: &World) {
 
 pub fn pickup_arrows(world: &World, dim: i32, px: f64, py: f64, pz: f64, eid: i32,
                      gamemode: i32, inventory: &mut Vec<(i16, u8, i16, i32)>, nbts: &mut Vec<Vec<u8>>) -> bool {
-    if gamemode == 3 { return false; }
+    if gamemode == 3 || world.lock().players.iter().any(|p| p.eid == eid && p.health <= 0.0) { return false; }
     let near: Vec<Stuck> = {
         let g = world.lock();
         g.stuck_arrows.iter().filter(|s| s.dim == dim && s.pickup && s.age > 7
@@ -554,19 +554,30 @@ pub fn pickup_arrows(world: &World, dim: i32, px: f64, py: f64, pz: f64, eid: i3
     };
     let mut changed = false;
     for s in near.iter() {
+        // La fleche est prise d'abord : deux joueurs ne ramassent pas la meme.
+        {
+            let mut g = world.lock();
+            let before = g.stuck_arrows.len();
+            g.stuck_arrows.retain(|o| o.eid != s.eid);
+            if g.stuck_arrows.len() == before { continue; }
+        }
+        let mut kept = false;
         match items::recovered(s.eid) {
             // Le trident revient entier, avec son usure et son nom.
             Some((item, meta, nbt)) => {
                 if gamemode != 1 {
-                    let Some(at) = (36..45usize).chain(9..36usize).find(|i| inventory.get(*i).map(|v| v.0 <= 0).unwrap_or(false)) else { continue };
+                    let Some(at) = (36..45usize).chain(9..36usize).find(|i| inventory.get(*i).map(|v| v.0 <= 0).unwrap_or(false)) else {
+                        world.lock().stuck_arrows.push(*s);
+                        continue;
+                    };
                     if let Some(slot) = inventory.get_mut(at) { *slot = (item, 1, meta, 0); }
                     if let Some(tag) = nbts.get_mut(at) { *tag = nbt; }
                 }
                 items::forget(s.eid);
             }
-            None => if gamemode != 1 && !store_item(inventory, (262, 1, 0, 0)) { continue; },
+            None => if gamemode != 1 && !store_item(inventory, (262, 1, 0, 0)) { kept = true; },
         }
-        { let mut g = world.lock(); g.stuck_arrows.retain(|o| o.eid != s.eid); }
+        if kept { world.lock().stuck_arrows.push(*s); continue; }
         let mut p = Vec::new();
         write_varint(&mut p, s.eid as u32);
         write_varint(&mut p, eid as u32);

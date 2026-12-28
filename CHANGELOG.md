@@ -42,6 +42,12 @@ called AURA-Rattle, are in [docs/history](docs/history/CHANGELOG-aura-v2-v26.md)
 
 ### Added
 
+- **Item duplication fixes**: shift-clicking a trade while holding its product; loot from chests
+  placed in the Nether; minecarts and boats not used up; fragile blocks dropped by a piston that
+  does not move; a hopper drawing an item already picked up; chest minecarts reading the wrong
+  inventory; windows staying usable after their chest is gone; two players picking up one arrow;
+  the stack on the cursor kept through death; dead players picking up their own drops.
+- `/tp`, `/nether` and the like no longer count as a fall.
 - **WorldEdit-like commands** for operators: `//wand`, `//set`, `//replace`, `//walls`, `//copy`,
   `//paste`, `//rotate`, `//stack`, `//sphere`, `//cyl`, `//undo`, `//redo`.
 - **TNT no longer stalls the server**: each ray step of an explosion searched the whole list of nearby

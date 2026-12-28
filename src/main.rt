@@ -3321,6 +3321,20 @@ fn generated_block_dim_map(dim: i32, x: i32, y: i32, z: i32,
     generated_block_col(dim, x, y, z, map, terrain_column(dim, x, z), None)
 }
 
+// Retire un objet d'une case (celui qu'on vient de poser).
+fn use_up(inventory: &mut Vec<(i16, u8, i16, i32)>, at: usize) {
+    if let Some(slot) = inventory.get_mut(at) {
+        slot.1 = slot.1.saturating_sub(1);
+        if slot.1 == 0 { *slot = (-1, 0, 0, 0); }
+    }
+}
+
+// Les blocs dont le contenu est garde dans `g.chests`, `g.furnaces` ou `g.brewing`.
+fn holds_container(id: u16) -> bool {
+    matches!(id, 54 | 146 | 23 | 158 | 154 | 117 | 219..=234) || matches!(newer::like(id), 61 | 62)
+        || newer::is_barrel(id) || stations::holds_items(id)
+}
+
 fn edits_ref<'a>(g: &'a Shared, dim: i32) -> &'a ChunkEdits {
     if dim == -1 { &g.edits_nether } else if dim == 1 { &g.edits_end } else { &g.edits }
 }
@@ -3793,17 +3807,18 @@ fn chest_loot_v5(table: i32, seed: u64) -> Vec<(i16, u8, i16, i32)> {
 // UNIQUEMENT a la premiere ouverture (entree absente de Shared.chests),
 // sinon on ecrase le contenu depose par les joueurs.
 fn chest_loot_table_at(world: &World, dim: i32, x: i32, y: i32, z: i32) -> i32 {
+    // Un coffre pose par un joueur n'a jamais de butin, dans aucune dimension.
+    let edited = {
+        let g = world.lock();
+        edits_ref(&g, dim).contains_key(&(x, y, z))
+    };
+    if edited { return -1; }
     if dim == -1 {
         return 5; // tout coffre Nether = forteresse (simplifie)
     }
     if dim != 0 {
         return -1;
     }
-    let edited = {
-        let g = world.lock();
-        g.edits.contains_key(&(x, y, z))
-    };
-    if edited { return -1; }
     if structure_block(x, y, z) != (54 << 4) {
         // Structures placees par chunk : donjon sous terre, temple ou village.
         if block_at_dim(world, dim, x, y, z) >> 4 != 54 { return -1; }
@@ -20501,11 +20516,12 @@ impl MechSim {
             let mut line: Vec<(i32, i32, i32, u16)> = Vec::new();
             let mut cx = x + dx; let mut cy = y + dy; let mut cz = z + dz;
             let mut blocked = false;
+            let mut crushed: Option<(i32, i32, i32, u16)> = None;
             loop {
                 let bid = self.mech_id(cx, cy, cz);
                 if bid == MECH_AIR || mech_is_fluid(bid) || bid == MECH_FIRE { break; }
                 if mech_piston_breaks(bid) {
-                    self.effects.push((MECH_FX_DROP, cx, cy, cz, bid as i32));
+                    crushed = Some((cx, cy, cz, bid));
                     break;
                 }
                 if mech_immovable(bid) { blocked = true; break; }
@@ -20537,6 +20553,10 @@ impl MechSim {
                 }
             }
             if line.len() + extra.len() > 12 { return; }
+            if let Some((qx, qy, qz, bid)) = crushed {
+                self.effects.push((MECH_FX_DROP, qx, qy, qz, bid as i32));
+                self.mech_set_raw(qx, qy, qz, 0);
+            }
             for p in extra.iter() { self.mech_set_raw(p.0, p.1, p.2, 0); }
             let mut i = line.len();
             while i > 0 {
@@ -25067,9 +25087,29 @@ fn handle_client(stream: TcpStream, queue: LogQueue, world: World) {
         // v17 mort: drop inventaire (sauf keepInventory), stats, message.
         {
             let hp_now = { let g = world.lock(); let mut h = 20.0f32; for pl in g.players.iter() { if pl.eid == eid { h = pl.health; } } h };
-            if hp_now <= 0.0 && !dead_handled && gamemode == 0 {
+            if hp_now <= 0.0 && !dead_handled && (gamemode == 0 || gamemode == 2) {
                 dead_handled = true;
                 if !gamerule_bool(&world, "keepInventory", false) {
+                    let mut held_apart: Vec<((i16, u8, i16, i32), Vec<u8>)> = vec![(cursor, cursor_nbt.clone())];
+                    cursor = (-1, 0, 0, 0);
+                    cursor_nbt = Vec::new();
+                    let inputs = if stations::is_station(open_kind) { stations::inputs(open_kind) }
+                                 else if open_kind == 15 { 3 } else if open_kind == 8 { 2 } else { 0 };
+                    for i in 0..inputs {
+                        held_apart.push((anvil_slots.get(i).copied().unwrap_or((-1, 0, 0, 0)), anvil_nbt.get(i).cloned().unwrap_or_default()));
+                    }
+                    for (i, v) in ench_slots.iter().enumerate() { held_apart.push((*v, ench_nbt.get(i).cloned().unwrap_or_default())); }
+                    for v in trade_slots.iter().take(2).chain(beacon_slots.iter()).chain(craft_grid.iter()) { held_apart.push((*v, Vec::new())); }
+                    for (stack, nbt) in held_apart.iter() {
+                        if stack.0 <= 0 || stack.1 == 0 { continue; }
+                        let tag = tags::pack(*stack, nbt).3;
+                        spawn_drop_stack(&world, stack.0, stack.2, stack.1 as i32, tag, px, py + 0.5, pz, pdim, 10, 0.0, 0.2, 0.0);
+                    }
+                    anvil_slots = vec![(-1, 0, 0, 0); 3]; anvil_nbt = vec![Vec::new(); 3];
+                    ench_slots = vec![(-1, 0, 0, 0); 2]; ench_nbt = vec![Vec::new(); 2];
+                    trade_slots = vec![(-1, 0, 0, 0); 3]; beacon_slots = vec![(-1, 0, 0, 0); 1];
+                    craft_grid = vec![(-1, 0, 0, 0); 9];
+                    open_kind = 0;
                     for (si, slot) in inventory.iter_mut().enumerate() {
                         if slot.0 > 0 {
                             let tag = match inv_nbt.get(si) { Some(n) => tags::pack(*slot, n).3, None => slot.3 };
@@ -26369,6 +26409,7 @@ fn handle_client(stream: TcpStream, queue: LogQueue, world: World) {
                         ac_state.last_y = py;
                         ac_state.last_z = pz;
                         ac_state.air_ticks = 0;
+                        last_y = py; fall_dist = 0.0;
                     }
                     let in_liq = {
                         let bid = block_at_dim(&world, pdim, block_coord(req_x), block_coord(req_y), block_coord(req_z)) >> 4;
@@ -26609,6 +26650,8 @@ fn handle_client(stream: TcpStream, queue: LogQueue, world: World) {
                     }
                 }
             }
+            // Un mort ne creuse, ne pose, ne frappe et ne range plus rien.
+            0x02 | 0x07 | 0x08 | 0x0E if dead_handled => {}
             0x07 => {
                 // Player Digging: durete vanilla, outil, durabilite, drops
                 let dig_status = read_u8(&body, &mut pos).unwrap_or(255);
@@ -26965,8 +27008,8 @@ fn handle_client(stream: TcpStream, queue: LogQueue, world: World) {
                                     let lift = if id == 8 || id == 9 { 0.9 } else { 1.0 };
                                     spawn_vehicle(&world, 1, block_coord(hx) as f64 + 0.5, hy.floor() + lift,
                                                   block_coord(hz) as f64 + 0.5, pdim);
-                                    if gamemode == 0 {
-                                        if let Some(slot) = inventory.get_mut(36 + held) { *slot = (-1, 0, 0, 0); }
+                                    if gamemode != 1 {
+                                        use_up(&mut inventory, 36 + held);
                                         let _ = send_packet(&tx, true, 0x30, &window_items_payload_nbt(&inventory, &inv_nbt));
                                     }
                                     break;
@@ -26974,6 +27017,10 @@ fn handle_client(stream: TcpStream, queue: LogQueue, world: World) {
                             }
                         } else if item == 328 {
                             spawn_vehicle(&world, 10, px + 1.0, py, pz + 1.0, pdim);
+                            if gamemode != 1 {
+                                use_up(&mut inventory, 36 + held);
+                                let _ = send_packet(&tx, true, 0x30, &window_items_payload_nbt(&inventory, &inv_nbt));
+                            }
                         } else if item == 368 {
                             // Perle de l'Ender: teleportation devant
                             px += (pyaw as f64).to_radians().sin() * -8.0;
@@ -27477,10 +27524,13 @@ fn handle_client(stream: TcpStream, queue: LogQueue, world: World) {
                                 }
                                 let _ = send_packet(&tx, true, 0x30, &window_items_payload_nbt(&inventory, &inv_nbt));
                             }
-                        } else if item == 333 || matches!(item, 444..=448) {
-                            spawn_vehicle(&world, 1, bx as f64 + 0.5, by as f64, bz as f64 + 0.5, pdim);
-                        } else if item == 328 {
-                            spawn_vehicle(&world, 10, bx as f64 + 0.5, by as f64 + 0.0625, bz as f64 + 0.5, pdim);
+                        } else if !plugin_cancelled && (item == 333 || item == 328 || matches!(item, 444..=448)) {
+                            let (kind, lift) = if item == 328 { (10, 0.0625) } else { (1, 0.0) };
+                            spawn_vehicle(&world, kind, bx as f64 + 0.5, by as f64 + lift, bz as f64 + 0.5, pdim);
+                            if gamemode != 1 {
+                                use_up(&mut inventory, 36 + held);
+                                let _ = send_packet(&tx, true, 0x30, &window_items_payload_nbt(&inventory, &inv_nbt));
+                            }
                         } else if !plugin_cancelled && matches!(newer::like_item(item), 290..=294)
                             && (target_id == 2 || target_id == 3 || target_id == 110) && face == 1 {
                             // v18 houe: labourage terre/herbe/mycellium.
@@ -27646,6 +27696,28 @@ fn handle_client(stream: TcpStream, queue: LogQueue, world: World) {
                         .and_then(|v| v.get(slot_idx as usize)).map(|s| s.0 == 373 && s.2 & 63 != 0).unwrap_or(false);
                     if brewed { advancements::did(&world, eid, "brew"); }
                 }
+                // Le coffre doit toujours exister et rester a portee.
+                let gone = accepted && matches!(open_kind, 1 | 2 | 5 | 11 | 12 | 13 | 14) && {
+                    let spot = if open_pos.1 == -999 || open_kind == 14 {
+                        let g = world.lock();
+                        g.vehicles.iter().find(|v| v.0 == open_pos.0 && v.5 == pdim).map(|v| (v.2, v.3, v.4))
+                            .or_else(|| g.mobs.iter().find(|m| m.eid == open_pos.0 && m.dim == pdim).map(|m| (m.x, m.y, m.z)))
+                    } else if holds_container(block_at_dim(&world, pdim, open_pos.0, open_pos.1, open_pos.2) >> 4) {
+                        Some((open_pos.0 as f64 + 0.5, open_pos.1 as f64 + 0.5, open_pos.2 as f64 + 0.5))
+                    } else { None };
+                    !matches!(spot, Some((x, y, z)) if (x - px).powi(2) + (y - py - 1.62).powi(2) + (z - pz).powi(2) <= 100.0)
+                };
+                if gone || gamemode == 3 {
+                    if cursor.0 > 0 && cursor.1 > 0 {
+                        v23_return_items(&world, &mut inventory, &mut inv_nbt, &[cursor], &[cursor_nbt.clone()], px, py, pz, pdim);
+                        cursor = (-1, 0, 0, 0);
+                        cursor_nbt = Vec::new();
+                    }
+                    open_kind = 0;
+                    let _ = send_packet(&tx, true, 0x2E, &[window]);
+                    let _ = send_packet(&tx, true, 0x30, &window_items_payload_nbt(&inventory, &inv_nbt));
+                    continue;
+                }
                 // Construire la vue unifiee de la fenetre.
                 let container_len: usize = match open_kind {
                     1 => 27, 2 => 3, 3 => 10, 4 => 2, 5 => 4,
@@ -27670,9 +27742,13 @@ fn handle_client(stream: TcpStream, queue: LogQueue, world: World) {
                                 let key = (open_pos.0, open_pos.1,
                                            open_pos.2, pdim);
                                 let mut g = world.lock();
-                                g.chests.entry(key)
-                                    .or_insert_with(|| vec![(-1, 0, 0, 0); 27])
-                                    .clone()
+                                if open_pos.1 == -999 {
+                                    g.cart_inv.get(&open_pos.0).cloned().unwrap_or_default()
+                                } else {
+                                    g.chests.entry(key)
+                                        .or_insert_with(|| vec![(-1, 0, 0, 0); 27])
+                                        .clone()
+                                }
                             }
                             2 => {
                                 let key = (open_pos.0, open_pos.1,
@@ -27731,7 +27807,9 @@ fn handle_client(stream: TcpStream, queue: LogQueue, world: World) {
                             13 => {
                                 let key = (open_pos.0, open_pos.1, open_pos.2, pdim);
                                 let mut g = world.lock();
-                                let entry = g.chests.entry(key).or_insert_with(|| vec![(-1, 0, 0, 0); 5]);
+                                let entry = if open_pos.1 == -999 {
+                                    g.cart_inv.entry(open_pos.0).or_insert_with(|| vec![(-1, 0, 0, 0); 5])
+                                } else { g.chests.entry(key).or_insert_with(|| vec![(-1, 0, 0, 0); 5]) };
                                 if entry.len() < 5 { entry.resize(5, (-1, 0, 0, 0)); }
                                 entry.iter().take(5).cloned().collect()
                             }
@@ -28052,8 +28130,10 @@ fn handle_client(stream: TcpStream, queue: LogQueue, world: World) {
                             // Commerce: execution atomique existante.
                             if let Some((ns, nc)) =
                                 ent_execute_trade_slots(&world,
-                                    trade_eid, trade_offer,
-                                    &trade_slots, cursor) {
+                                    trade_eid, trade_offer, &trade_slots,
+                                    // Au shift-clic la pile tenue ne compte pas :
+                                    // elle partait dans l'inventaire ET restait en main.
+                                    if mode == 1 { (-1, 0, 0, 0) } else { cursor }) {
                                 advancements::did(&world, eid, "trade");
                                 trade_slots = ns;
                                 if mode == 1 {
@@ -28062,8 +28142,8 @@ fn handle_client(stream: TcpStream, queue: LogQueue, world: World) {
                                         &[main_range, hotbar_range],
                                         nc, &[]);
                                     if left > 0 {
-                                        cursor = (nc.0, left as u8,
-                                                  nc.2, nc.3);
+                                        spawn_drop_stack(&world, nc.0, nc.2, left, nc.3,
+                                            px, py + 0.5, pz, pdim, 10, 0.0, 0.2, 0.0);
                                     }
                                 } else {
                                     cursor = nc;
@@ -32528,6 +32608,8 @@ fn v19_pickup_near(world: &World, dim: i32, px: f64, py: f64, pz: f64,
                    player_eid: i32, gamemode: i32,
                    inventory: &mut Vec<(i16, u8, i16, i32)>) -> bool {
     if gamemode == 3 { return false; } // spectateur
+    // Un mort ne ramasse rien, et surtout pas ce qu'il vient de laisser tomber.
+    if world.lock().players.iter().any(|p| p.eid == player_eid && p.health <= 0.0) { return false; }
     // Candidats proches, delay ecoule (boite joueur elargie approx).
     let cands: Vec<ItemEnt> = {
         let g = world.lock();
@@ -32639,10 +32721,13 @@ fn v19_hopper_suck(world: &World, hx: i32, hy: i32, hz: i32, dim: i32) -> bool {
     };
     let cand = match cand { Some(c) => c, None => return false };
     // Place dans le hopper ? (slots natifs chests, 5 slots)
+    // L'appelant (machines::hoppers) tient deja le verrou des conteneurs.
     let placed = {
         let mut g = world.lock();
         let key = (hx, hy, hz, dim);
         let limit = stack_limit(cand.item);
+        // Ramasse entre-temps par un joueur : rien a aspirer.
+        if !g.drops.iter().any(|d| d.eid == cand.eid && d.count > 0) { return false; }
         let mut ok = false;
         {
             let slots = g.chests.entry(key)
