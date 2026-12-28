@@ -106,8 +106,9 @@ def stalled_reader():
         try:
             time.sleep(2)
             a.cmd("/tp Bob 8 %d 8" % (Y + 40), 0.5)
-            # Far more block changes than the sockets can hold for him.
-            for i in range(30):
+            # Far more block changes than the sockets can hold for him
+            # (about 10 MB: a /fill sends one packet of 4 bytes a block).
+            for i in range(120):
                 a.chat("/fill 0 %d 0 31 %d 31 %d" % (Y + 10, Y + 29, 1 if i % 2 == 0 else 20))
                 time.sleep(0.1)
             mark = "fin du flot"
@@ -119,7 +120,40 @@ def stalled_reader():
             check(a.wait_until(lambda c: times(c) >= 2, 6), "the tick stops while Bob does not read")
         finally:
             stop.set(); bob.close()
-    return "600,000 block changes queued for a client that reads nothing: the others are still served"
+    return "2.4 million block changes queued for a client that reads nothing: the others are still served"
+
+
+@proof("/fill : rapide, groupé, et le monde réagit toujours")
+def grouped_fill():
+    with Arena(size=20) as w:
+        a = w.a
+        def filled(command, most=5.0):
+            n = len(a.chats); start = time.monotonic()
+            a.chat(command)
+            check(a.wait_until(lambda c: any("Fill" in m for m in c.chats[n:]), 60), "no answer to " + command)
+            took = time.monotonic() - start
+            check(took < most, f"{command} took {took:.1f} s")
+            return took
+        since = len(a.events); log = len(a.block_log)
+        filled(f"/fill 0 {Y + 20} 0 31 {Y + 49} 31 1")
+        air = filled(f"/fill 0 {Y + 20} 0 31 {Y + 49} 31 0")
+        check(a.wait_until(lambda c: len(c.block_log) - log >= 2 * 32 * 30 * 32, 10),
+              f"{len(a.block_log) - log} blocks announced")
+        singles = sum(1 for e in a.events[since:] if e[0] == 0x23)
+        check(singles < 3000, f"{singles} single block packets for two fills")
+        # Sand above nothing falls, a torch whose floor goes drops, redstone follows.
+        filled(f"/fill 2 {Y + 3} 2 3 {Y + 3} 3 12")
+        check(a.wait_block((2, Y, 2), 12, 8), f"the sand did not fall: {a.block(2, Y, 2)}")
+        a.cmd(f"/fill 6 {Y} 6 8 {Y} 6 1"); a.cmd(f"/fill 6 {Y + 1} 6 8 {Y + 1} 6 50 5")
+        check(a.wait_block((7, Y + 1, 6), 50, 5), "no torch")
+        filled(f"/fill 6 {Y} 6 8 {Y} 6 0")
+        check(a.wait_block((7, Y + 1, 6), 0, 5), "the torch stays in the air")
+        a.cmd(f"/fill 10 {Y} 10 14 {Y} 10 55"); a.cmd(f"/fill 10 {Y} 11 14 {Y} 11 123")
+        filled(f"/fill 9 {Y} 10 9 {Y} 10 152")
+        check(a.wait_block((12, Y, 11), 124, 5), f"the lamp stays off: {a.block(12, Y, 11)}")
+        filled(f"/fill 9 {Y} 10 9 {Y} 10 0")
+        check(a.wait_block((12, Y, 11), 123, 8), f"the lamp stays on: {a.block(12, Y, 11)}")
+    return f"30,720 blocks cleared in {air:.2f} s, in grouped packets; sand, torches and redstone still react"
 
 
 @proof("Skins des joueurs")

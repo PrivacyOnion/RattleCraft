@@ -18,6 +18,7 @@ use std::time::Duration;
 mod rules;
 mod bridge;
 mod blocks;
+mod bulk;
 mod craft;
 mod machines;
 mod legacy;
@@ -3383,7 +3384,11 @@ fn log_near_leaf(world: &World, dim: i32, x: i32, y: i32, z: i32) -> bool {
 // Un bloc change : seuls les joueurs qui ont le chunk le recoivent, les autres
 // l'auront avec le chunk. Un chunk de marge couvre un joueur qui vient d'avancer.
 fn broadcast_block(world: &World, dim: i32, x: i32, z: i32, payload: &[u8]) {
-    let (cx, cz) = (x.div_euclid(16), z.div_euclid(16));
+    broadcast_chunk(world, dim, x.div_euclid(16), z.div_euclid(16), 0x23, payload);
+}
+
+// Aux joueurs qui ont ce chunk.
+fn broadcast_chunk(world: &World, dim: i32, cx: i32, cz: i32, id: u32, payload: &[u8]) {
     let targets: Vec<Arc<net::Link>> = {
         let g = world.lock();
         let reach = g.view_distance.clamp(2, 7) + 1;
@@ -3392,7 +3397,7 @@ fn broadcast_block(world: &World, dim: i32, x: i32, z: i32, payload: &[u8]) {
                 && (chunk_coord(p.z) - cz).abs() <= reach)
             .map(|p| Arc::clone(&p.tx)).collect()
     };
-    for tx in targets.iter() { let _ = send_packet(tx, true, 0x23, payload); }
+    for tx in targets.iter() { let _ = send_packet(tx, true, id, payload); }
 }
 
 fn broadcast_dim(world: &World, dim: i32, except_eid: i32, id: u32, payload: &[u8]) {
@@ -5375,6 +5380,17 @@ fn mech_schedule_if_absent(world: &World, delay: i32, kind: u8, x: i32, y: i32, 
             && (e.1 == kind || (kind == 5 && e.1 == 20)) { return; }
     }
     g.mech_pending.push((delay, kind, x, y, z, dim));
+}
+// Beaucoup d'evenements d'un coup : une seule passe sur la file.
+fn mech_schedule_many(world: &World, dim: i32, events: &[(i32, u8, i32, i32, i32)]) {
+    if events.is_empty() { return; }
+    let mut g = world.lock();
+    let mut waiting: std::collections::BTreeSet<(u8, i32, i32, i32)> = g.mech_pending.iter()
+        .filter(|e| e.5 == dim).map(|e| (e.1, e.2, e.3, e.4)).collect();
+    for e in events.iter() {
+        if g.mech_pending.len() >= 20000 { return; }
+        if waiting.insert((e.1, e.2, e.3, e.4)) { g.mech_pending.push((e.0, e.1, e.2, e.3, e.4, dim)); }
+    }
 }
 // Orientation a la pose depuis le yaw joueur (0=sud +z, 90=ouest -x,
 // 180=nord -z, 270=est +x). Repeteur/comparateur : sortie dans le
@@ -14064,53 +14080,40 @@ fn admin_exec(world: &World, ctx: &CmdCtx,
                         (0, format!(
                             "Fill: volume {} > 32768", volume))
                     } else {
-                        let mut n = 0;
+                        let mut cells: Vec<(i32, i32, i32)> = Vec::new();
                         for bx in minx..=maxx {
                             for by in miny..=maxy {
                                 for bz in minz..=maxz {
                                     let edge = bx == minx || bx == maxx
                                         || by == miny || by == maxy
                                         || bz == minz || bz == maxz;
-                                    if mode == "outline" && !edge {
-                                        continue;
-                                    }
-                                    let old = block_at_dim(world,
-                                        ctx.dim, bx, by, bz);
-                                    if mode == "keep"
-                                        && old >> 4 != 0 {
-                                        continue;
-                                    }
-                                    if mode == "replace"
-                                        && !arg(10).is_empty() {
-                                        let matches = match replace_id {
-                                            Some(rid) => {
-                                                (old >> 4) == rid
-                                                && (replace_data < 0
-                                                    || (old & 15) as i32
-                                                        == replace_data)
-                                            }
-                                            None => false,
-                                        };
-                                        if !matches { continue; }
-                                    }
-                                    if mode == "destroy"
-                                        && old >> 4 != 0 {
-                                        spawn_drop(world,
-                                            (old >> 4) as i16,
-                                            bx, by, bz, ctx.dim);
-                                    }
-                                    let state = if mode == "hollow"
-                                        && !edge {
-                                        0
-                                    } else {
-                                        (id << 4) | meta
-                                    };
-                                    set_block_dim(world, ctx.dim,
-                                        bx, by, bz, state);
-                                    n += 1;
+                                    if mode != "outline" || edge { cells.push((bx, by, bz)); }
                                 }
                             }
                         }
+                        let before = blocks_at_dim(world, ctx.dim, &cells);
+                        let mut writes: Vec<(i32, i32, i32, u16)> = Vec::new();
+                        for (cell, was) in cells.iter().zip(before.iter()) {
+                            let (bx, by, bz, old) = (cell.0, cell.1, cell.2, *was);
+                            if mode == "keep" && old >> 4 != 0 { continue; }
+                            if mode == "replace" && !arg(10).is_empty() {
+                                let matches = match replace_id {
+                                    Some(rid) => (old >> 4) == rid
+                                        && (replace_data < 0 || (old & 15) as i32 == replace_data),
+                                    None => false,
+                                };
+                                if !matches { continue; }
+                            }
+                            if mode == "destroy" && old >> 4 != 0 {
+                                spawn_drop(world, (old >> 4) as i16, bx, by, bz, ctx.dim);
+                            }
+                            let inside = bx != minx && bx != maxx && by != miny && by != maxy
+                                && bz != minz && bz != maxz;
+                            let state = if mode == "hollow" && inside { 0 } else { (id << 4) | meta };
+                            writes.push((bx, by, bz, state));
+                        }
+                        let n = writes.len() as i32;
+                        bulk::set(world, ctx.dim, &writes);
                         (n, format!("Fill {} bloc(s) id {} mode {}",
                             n, id, mode))
                     }
@@ -14176,19 +14179,19 @@ fn admin_exec(world: &World, ctx: &CmdCtx,
                             }
                         }
                     }
-                    let mut n = 0;
+                    let mut writes: Vec<(i32, i32, i32, u16)> = Vec::new();
                     for (bx, by, bz, state) in blocks.iter() {
                         let skip = (mask_mode == "masked"
                             && state >> 4 == 0)
                             || (mask_mode == "filtered"
                                 && filter_id != Some(state >> 4));
                         if skip { continue; }
-                        set_block_dim(world, ctx.dim,
-                            dx + bx - minx, dy + by - miny,
-                            dz + bz - minz, *state);
-                        n += 1;
+                        writes.push((dx + bx - minx, dy + by - miny, dz + bz - minz, *state));
                     }
+                    let n = writes.len() as i32;
+                    bulk::set(world, ctx.dim, &writes);
                     if clone_mode == "move" {
+                        let mut left: Vec<(i32, i32, i32, u16)> = Vec::new();
                         for (bx, by, bz, _state) in blocks.iter() {
                             let tx = dx + bx - minx;
                             let ty = dy + by - miny;
@@ -14196,10 +14199,10 @@ fn admin_exec(world: &World, ctx: &CmdCtx,
                             if !(tx >= minx && tx <= maxx
                                 && ty >= miny && ty <= maxy
                                 && tz >= minz && tz <= maxz) {
-                                set_block_dim(world, ctx.dim,
-                                    *bx, *by, *bz, 0);
+                                left.push((*bx, *by, *bz, 0));
                             }
                         }
+                        bulk::set(world, ctx.dim, &left);
                     }
                     (n, format!("Clone {} bloc(s) mode {}/{}",
                         n, mask_mode, clone_mode))

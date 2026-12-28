@@ -1048,13 +1048,41 @@ fn state_at(chunks: &Columns, x: i32, y: i32, z: i32, old: u16) -> u32 {
 }
 
 // Un bloc a change : lui, puis les voisins dont la forme en depend.
+// Beaucoup de blocs : un paquet "Update Section Blocks" par section.
+fn blocks_out(conn: &mut Conn, cells: &[(i32, i32, i32, u16)], out: &mut Vec<(u32, Vec<u8>)>) {
+    type Section = std::collections::BTreeMap<u16, u32>;
+    let mut sections: std::collections::BTreeMap<(i32, i32, i32), Section> = std::collections::BTreeMap::new();
+    for c in cells.iter() { put(&mut conn.chunks, c.0, c.1, c.2, c.3); }
+    let mut set = |x: i32, y: i32, z: i32, state: u32| {
+        let local = (((x & 15) << 8) | ((z & 15) << 4) | (y & 15)) as u16;
+        sections.entry((x >> 4, y >> 4, z >> 4)).or_insert_with(Section::new).insert(local, state);
+    };
+    for c in cells.iter() { set(c.0, c.1, c.2, state_at(&conn.chunks, c.0, c.1, c.2, c.3)); }
+    // Les voisins dont la forme depend de ce qui a change (barrieres, vitres...).
+    for c in cells.iter() {
+        for (dx, dy, dz) in NEAR_SHAPES {
+            let (x, y, z) = (c.0 + dx, c.1 + dy, c.2 + dz);
+            let near = get(&conn.chunks, x, y, z);
+            if near == 0 { continue; }
+            if let Some(s) = shaped(&conn.chunks, x, y, z, near) { set(x, y, z, s); }
+        }
+    }
+    for ((sx, sy, sz), blocks) in sections.iter() {
+        let at = ((*sx as i64 & 0x3F_FFFF) << 42) | ((*sz as i64 & 0x3F_FFFF) << 20) | (*sy as i64 & 0xF_FFFF);
+        let mut w = W::new().i64(at).varint(blocks.len() as u32);
+        for (local, state) in blocks.iter() { w = w.varint((*state << 12) | *local as u32); }
+        out.push((0x49, w.b));
+    }
+}
+
+const NEAR_SHAPES: [(i32, i32, i32); 14] = [(1, 0, 0), (-1, 0, 0), (0, 0, 1), (0, 0, -1), (0, 1, 0), (0, -1, 0),
+    (1, -1, 0), (-1, -1, 0), (0, -1, 1), (0, -1, -1), (1, 1, 0), (-1, 1, 0), (0, 1, 1), (0, 1, -1)];
+
 fn block_out(conn: &mut Conn, x: i32, y: i32, z: i32, old: u16, out: &mut Vec<(u32, Vec<u8>)>) {
     put(&mut conn.chunks, x, y, z, old);
     let state = state_at(&conn.chunks, x, y, z, old);
     out.push((0x09, W::new().i64(pos_new(x, y, z)).varint(state).b));
-    for (dx, dy, dz) in [(1, 0, 0), (-1, 0, 0), (0, 0, 1), (0, 0, -1), (0, 1, 0), (0, -1, 0),
-                         (1, -1, 0), (-1, -1, 0), (0, -1, 1), (0, -1, -1),
-                         (1, 1, 0), (-1, 1, 0), (0, 1, 1), (0, 1, -1)] {
+    for (dx, dy, dz) in NEAR_SHAPES {
         let near = get(&conn.chunks, x + dx, y + dy, z + dz);
         if near == 0 { continue; }
         if let Some(s) = shaped(&conn.chunks, x + dx, y + dy, z + dz, near) {
@@ -1965,15 +1993,15 @@ fn translate_out(conn: &mut Conn, id: u32, payload: &[u8]) -> Vec<(u32, Vec<u8>)
         0x22 => {
             let (cx, cz) = (r.i32(), r.i32());
             let n = r.varint();
+            let mut cells: Vec<(i32, i32, i32, u16)> = Vec::new();
             for _ in 0..n {
                 if r.done() { break; }
                 let xz = r.u8();
                 let y = r.u8() as i32;
                 let old = r.varint() as u16;
-                let x = cx * 16 + (xz >> 4) as i32;
-                let z = cz * 16 + (xz & 15) as i32;
-                block_out(conn, x, y, z, old, &mut out);
+                cells.push((cx * 16 + (xz >> 4) as i32, y, cz * 16 + (xz & 15) as i32, old));
             }
+            blocks_out(conn, &cells, &mut out);
         }
         0x23 => {
             let (x, y, z) = pos_read_old(r.i64() as u64);
