@@ -12808,8 +12808,8 @@ fn admin_cmd_scoreboard(world: &World, ctx: &CmdCtx,
                     "+=" => cur.wrapping_add(source_value),
                     "-=" => cur.wrapping_sub(source_value),
                     "*=" => cur.wrapping_mul(source_value),
-                    "/=" => if source_value == 0 { cur } else { cur / source_value },
-                    "%=" => if source_value == 0 { cur } else { cur % source_value },
+                    "/=" => if source_value == 0 { cur } else { cur.wrapping_div(source_value) },
+                    "%=" => if source_value == 0 { cur } else { cur.wrapping_rem(source_value) },
                     "=" => source_value,
                     "<" => cur.min(source_value),
                     ">" => cur.max(source_value),
@@ -20742,6 +20742,8 @@ impl MechSim {
                 self.mech_set(x, y, z, id, level as u8);
             }
         }
+        // Sous la couche 0 il n'y a rien : y couler relancait le tick sans fin.
+        if y <= 0 { return; }
         let below = self.mech_id(x, y - 1, z);
         if !water && mech_is_water(below) {
             self.mech_set(x, y - 1, z, MECH_STONE, 0);
@@ -22575,7 +22577,7 @@ fn resolve_coord(raw: &str, base: i64) -> Option<i64> {
     if raw.starts_with("~") {
         if raw.len() == 1 { return Some(base); }
         let off = proto_parse_i64(&raw[1..])?;
-        Some(base + off)
+        Some(base.saturating_add(off))
     } else {
         proto_parse_i64(raw)
     }
@@ -24459,6 +24461,7 @@ struct Closer(Arc<net::Link>);
 impl Drop for Closer {
     fn drop(&mut self) {
         net::close(&self.0);
+        modern::forget(&self.0);
     }
 }
 
@@ -25335,6 +25338,9 @@ fn handle_client(stream: TcpStream, queue: LogQueue, world: World) {
             0x01 => {
                 // Chat / commande
                 if let Some(msg) = read_string(&body, &mut pos) {
+                    // Pas plus que ce qu'un vrai client peut taper : /me et /tell
+                    // sans limite deconnectaient tous les clients 1.8.9.
+                    let msg: String = msg.chars().take(256).collect();
                     let parts: Vec<&str> = msg.split_whitespace().collect();
                     let cmd = match parts.get(0) { Some(v) => *v, None => "" };
                     let arg = |i: usize| -> &str { match parts.get(i) { Some(v) => *v, None => "" } };
@@ -26276,7 +26282,7 @@ fn handle_client(stream: TcpStream, queue: LogQueue, world: World) {
                         // commande plugin geree
                     } else if cmd == "/ignore" {
                         let target = arg(1).to_string();
-                        if target.is_empty() {
+                        if !v20_valid_username(&target) {
                             let _ = send_packet(&tx, true, 0x02, &chat_payload("Usage: /ignore <joueur>"));
                         } else {
                             let now_ignored = {
@@ -28977,7 +28983,7 @@ fn handle_client(stream: TcpStream, queue: LogQueue, world: World) {
                                 if let Some(i) = effects { g.players[i].exhaustion += 0.3; }
                             }
                             let looting = ench_level_of(held_slot,
-                                &held_nbt, 21);
+                                &held_nbt, 21).clamp(0, 10);
                             let knock = ench_level_of(held_slot,
                                 &held_nbt, 19);
                             let fire_aspect = ench_level_of(held_slot,
@@ -29536,8 +29542,11 @@ fn handle_client(stream: TcpStream, queue: LogQueue, world: World) {
                     let (sx, sy, sz) = decode_pos(packed);
                     let mut raw_lines: Vec<String> = Vec::new();
                     for _ in 0..4 {
-                        raw_lines.push(tags::sign_text(&read_string(&body, &mut pos).unwrap_or_default()));
+                        let line = read_string(&body, &mut pos).unwrap_or_default();
+                        raw_lines.push(if line.len() > 1024 { String::new() } else { tags::sign_text(&line) });
                     }
+                    let near = (px - sx as f64).powi(2) + (py - sy as f64).powi(2) + (pz - sz as f64).powi(2) <= 100.0;
+                    if !near || !matches!(newer::like(block_at_dim(&world, pdim, sx, sy, sz) >> 4), 63 | 68) { continue; }
                     let clean_lines = bridge::world::special_sign_sanitize_lines(&raw_lines);
                     {
                         let mut g = world.lock();
@@ -30201,6 +30210,26 @@ fn console_loop(world: World) {
     }
 }
 
+// Connexions ouvertes, par adresse.
+static SOCKETS: std::sync::OnceLock<Mutex<HashMap<String, usize>>> = std::sync::OnceLock::new();
+fn sockets() -> &'static Mutex<HashMap<String, usize>> { SOCKETS.get_or_init(|| Mutex::new(HashMap::new())) }
+
+fn admit(ip: &str) -> bool {
+    let mut open = sockets().lock();
+    let total: usize = open.values().sum();
+    let here = open.get(ip).copied().unwrap_or(0);
+    // La machine elle-meme (mandataire, bancs d'essai) n'a que le plafond global.
+    if total >= 1024 || (here >= 32 && !ip.starts_with("127.") && ip != "::1") { return false; }
+    open.insert(ip.to_string(), here + 1);
+    true
+}
+
+fn leave(ip: &str) {
+    let mut open = sockets().lock();
+    let left = open.get(ip).copied().unwrap_or(1).saturating_sub(1);
+    if left == 0 { open.remove(ip); } else { open.insert(ip.to_string(), left); }
+}
+
 fn main() {
     // Avant tout fil : les signaux doivent etre bloques partout.
     let stop_signals = std::signal::Signals::new(&[std::signal::Signal::Terminate, std::signal::Signal::Interrupt])
@@ -30435,9 +30464,14 @@ fn main() {
     for stream in listener.incoming() {
         match stream {
             Ok(s) => {
+                let ip = match s.peer_addr() { Ok(a) => format!("{}", a.ip()), Err(_) => continue };
+                if !admit(&ip) { continue; }
                 let q = Arc::clone(&queue);
                 let w = Arc::clone(&world);
-                thread::spawn(move || handle_client(s, q, w));
+                thread::spawn(move || {
+                    handle_client(s, q, w);
+                    leave(&ip);
+                });
             }
             Err(e) => {
                 eprintln!("accept erreur: {:?}", e);

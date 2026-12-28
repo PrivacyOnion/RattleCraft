@@ -403,13 +403,66 @@ fn component(json: &str) -> Vec<u8> {
     let mut p = 0usize;
     // Certains titres arrivent en texte nu, sans JSON autour.
     let value = if json.starts_with('{') || json.starts_with('"') || json.starts_with('[') {
-        json_parse(json.as_bytes(), &mut p, 0)
+        safe_component(&json_parse(json.as_bytes(), &mut p, 0), 0)
     } else {
         Json::Text(json.to_string())
     };
     let mut out = vec![component_tag(&value)];
     component_body(&value, &mut out);
     out
+}
+
+// Le client 1.21 se deconnecte sur un champ du mauvais type : on ne garde que
+// les champs connus, chacun avec le type qu'il attend.
+fn safe_component(j: &Json, depth: u32) -> Json {
+    let text = |v: &Json| match v {
+        Json::Text(s) => s.clone(),
+        Json::Number(n) => format!("{}", n),
+        Json::Flag(f) => String::from(if *f { "true" } else { "false" }),
+        _ => String::new(),
+    };
+    if depth > 8 { return Json::Text(String::new()); }
+    match j {
+        Json::List(items) => Json::List(items.iter().map(|v| safe_component(v, depth + 1)).collect()),
+        Json::Object(fields) => {
+            let mut kept: Vec<(String, Json)> = Vec::new();
+            let mut content = false;
+            for (key, value) in fields {
+                match key.as_str() {
+                    "text" | "translate" | "keybind" => {
+                        content = true;
+                        kept.push((key.clone(), Json::Text(text(value))));
+                    }
+                    "color" => {
+                        let c = text(value);
+                        let named = ["black", "dark_blue", "dark_green", "dark_aqua", "dark_red", "dark_purple", "gold", "gray",
+                                     "dark_gray", "blue", "green", "aqua", "red", "light_purple", "yellow", "white", "reset"];
+                        let hex = c.len() == 7 && c.starts_with('#') && c[1..].chars().all(|h| h.is_ascii_hexdigit());
+                        if named.contains(&c.as_str()) || hex { kept.push((key.clone(), Json::Text(c))); }
+                    }
+                    "bold" | "italic" | "underlined" | "strikethrough" | "obfuscated" => {
+                        if let Json::Flag(f) = value { kept.push((key.clone(), Json::Flag(*f))); }
+                    }
+                    "extra" | "with" => if let Json::List(items) = value {
+                        kept.push((key.clone(), Json::List(items.iter().map(|v| safe_component(v, depth + 1)).collect())));
+                    }
+                    "insertion" => kept.push((key.clone(), Json::Text(text(value)))),
+                    "clickEvent" => if let Json::Object(inner) = value {
+                        let get = |name: &str| inner.iter().find(|f| f.0 == name).map(|f| text(&f.1)).unwrap_or_default();
+                        let action = get("action");
+                        if matches!(action.as_str(), "open_url" | "run_command" | "suggest_command" | "change_page") {
+                            kept.push((key.clone(), Json::Object(vec![("action".to_string(), Json::Text(action)),
+                                                                      ("value".to_string(), Json::Text(get("value")))])));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            if !content { kept.push(("text".to_string(), Json::Text(String::new()))); }
+            Json::Object(kept)
+        }
+        other => Json::Text(text(other)),
+    }
 }
 
 // ---------------------------------------------------------- objets (Slot)
@@ -427,6 +480,7 @@ fn skip_nbt(r: &mut R, kind: u8, depth: u32) {
             let n = r.i32().max(0);
             for _ in 0..n {
                 if r.done() { break; }
+                if inner == 0 || inner > 12 { r.p = r.b.len(); break; }
                 skip_nbt(r, inner, depth + 1);
             }
         }
@@ -439,7 +493,7 @@ fn skip_nbt(r: &mut R, kind: u8, depth: u32) {
         },
         11 => { let n = r.i32().max(0) as usize; r.take(n.saturating_mul(4)); }
         12 => { let n = r.i32().max(0) as usize; r.take(n.saturating_mul(8)); }
-        _ => {}
+        _ => r.p = r.b.len(),
     }
 }
 
@@ -2372,7 +2426,7 @@ pub fn incoming(tx: &Arc<Link>, body: &[u8]) -> (Option<Vec<u8>>, Vec<(u32, Vec<
         0x2A => Some(W::new().u8(0x17).string("MC|ItemName").string(&r.string())),
         0x2D => Some(W::new().u8(0x17).string("RC|TrSel").i32(r.varint() as i32)),
         0x2E => {
-            let mut effect = || if r.u8() != 0 { r.varint() as i32 + 1 } else { 0 };
+            let mut effect = || if r.u8() != 0 { (r.varint() as i32).saturating_add(1) } else { 0 };
             let (first, second) = (effect(), effect());
             Some(W::new().u8(0x17).string("MC|Beacon").i32(first).i32(second))
         }

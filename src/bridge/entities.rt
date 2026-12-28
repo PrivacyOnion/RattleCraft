@@ -1446,6 +1446,7 @@ pub fn ignore_live_toggle(mgr: &mut IgnoreLiveMgr, owner: &str, target: &str) ->
         entry.remove(idx);
         false // unignored
     } else {
+        if entry.len() >= 100 { entry.remove(0); }
         entry.push(tk);
         true // now ignored
     }

@@ -127,6 +127,8 @@ fn ore(rng: &mut u64, n: i32, fortune: i32) -> i32 {
 
 // Objets laisses par un bloc casse avec cet outil (la recolte est deja verifiee).
 pub fn drops(state: u16, item: i16, fortune: i32, silk: bool, rng: &mut u64) -> Vec<(i16, i16, i32)> {
+    // Un NBT forge peut porter n'importe quel niveau : au-dela de 10, rien de plus.
+    let fortune = fortune.clamp(0, 10);
     let id = state >> 4;
     let meta = (state & 15) as i16;
     let b = id as i16;

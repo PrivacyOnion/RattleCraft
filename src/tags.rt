@@ -7,16 +7,20 @@ use std::sync::OnceLock;
 
 type Slot = (i16, u8, i16, i32);
 
-struct Table { blobs: Vec<Vec<u8>>, index: HashMap<Vec<u8>, i32> }
+struct Table { blobs: Vec<Vec<u8>>, index: HashMap<Vec<u8>, i32>, bytes: usize }
+// Un joueur en creatif peut inventer des NBT sans fin : la table est bornee.
+const LIMIT: usize = 64 * 1024 * 1024;
 static TABLE: OnceLock<Mutex<Table>> = OnceLock::new();
 fn table() -> &'static Mutex<Table> {
-    TABLE.get_or_init(|| Mutex::new(Table { blobs: Vec::new(), index: HashMap::new() }))
+    TABLE.get_or_init(|| Mutex::new(Table { blobs: Vec::new(), index: HashMap::new(), bytes: 0 }))
 }
 
 pub fn intern(nbt: &[u8]) -> i32 {
     if nbt.len() < 2 { return 0; }
     let mut t = table().lock();
     if let Some(v) = t.index.get(nbt) { return *v; }
+    if nbt.len() > 64 * 1024 || t.bytes + nbt.len() > LIMIT { return 0; }
+    t.bytes += nbt.len();
     let handle = -(t.blobs.len() as i32 + 1);
     t.blobs.push(nbt.to_vec());
     t.index.insert(nbt.to_vec(), handle);

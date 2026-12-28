@@ -50,6 +50,10 @@ called AURA-Rattle, are in [docs/history](docs/history/CHANGELOG-aura-v2-v26.md)
 - More of the same: enchantments no longer pass to the next item in an emptied slot; a stack of
   books gets one enchantment, not sixty-four; a broken anvil stays broken; dispensers throw armour
   as it is; respawn is only for the dead; planting never replaces a block.
+- **Crashes and freezes a client could cause**: malformed item data from a 1.21 client; memory
+  kept after each 1.21 session; unlimited connections; huge `/me` messages kicking 1.8 clients;
+  book text kicking 1.21 clients; `MIN / -1` in `/scoreboard`; endless water ticks at layer 0;
+  signs written from anywhere; unbounded item data and `/ignore` lists.
 - `/tp`, `/nether` and the like no longer count as a fall.
 - **WorldEdit-like commands** for operators: `//wand`, `//set`, `//replace`, `//walls`, `//copy`,
   `//paste`, `//rotate`, `//stack`, `//sphere`, `//cyl`, `//undo`, `//redo`.

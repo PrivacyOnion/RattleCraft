@@ -227,6 +227,25 @@ def worldedit():
     return "selection by command and axe, set, replace, walls, undo, redo, copy, turned paste, sphere"
 
 
+@proof("Commandes piégées : message géant, division qui débordait")
+def hostile_commands():
+    with Arena(size=8) as w:
+        a = w.a
+        n = len(a.chats)
+        a.chat("/me " + "\u00a70a" * 4000)
+        a.chat("/me fin")
+        check(a.wait_until(lambda c: any("fin" in m for m in c.chats[n:]), 8), "no answer")
+        longest = max(len(m) for m in a.chats[n:])
+        check(longest < 1000, f"a message of {longest} characters was sent to everyone")
+        a.cmd("/scoreboard objectives add o dummy")
+        a.cmd("/scoreboard players set x o -2147483648"); a.cmd("/scoreboard players set y o -1")
+        a.cmd("/scoreboard players operation x o /= y o")
+        a.cmd("/scoreboard players operation x o %= y o")
+        n = len(a.chats); a.chat("/me toujours")
+        check(a.wait_until(lambda c: any("toujours" in m for m in c.chats[n:]), 8), "the server is gone")
+    return "a huge /me is cut short and MIN / -1 does not stop the server"
+
+
 @proof("Skins des joueurs")
 def skins():
     with Arena(size=8) as w:

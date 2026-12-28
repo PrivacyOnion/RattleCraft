@@ -689,7 +689,7 @@ def modern_commands():
         check(m.wait(lambda: m.got(0x11), 8), "no command list sent")
         tree = m.got(0x11)[0]
         count, at = read_varint(tree, 0)
-        check(count == 163, f"{count} nodes")
+        check(count == 215, f"{count} nodes")          # the root, then 107 commands with one argument each
         for word in (b"gamemode", b"summon", b"tp", b"minecraft:ask_server"):
             check(word in tree, f"{word} missing from the list")
         check(tree[-1] == 0, "the root is not node 0")
@@ -710,7 +710,7 @@ def modern_commands():
                 check(body[p] == 0, "unexpected tooltip")
                 p += 1
             check(wanted in words and p == len(body), f"{text!r} gave {words}")
-    return "the client gets 81 commands and asks the server to complete their arguments"
+    return "the client gets 107 commands and asks the server to complete their arguments"
 
 
 if __name__ == "__main__":
