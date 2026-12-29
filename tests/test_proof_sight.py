@@ -127,8 +127,8 @@ def completion():
             got = tab(text)
             if wanted or text == "/ni":
                 check(all(x in got for x in wanted) and (wanted or not got), f"{text!r} gave {got[:8]}")
-        check(len(tab("/")) == 107, "not every command is offered")
-    return "107 commands, their words, players, mobs and items are completed"
+        check(len(tab("/")) == 105, "not every command is offered")
+    return "105 commands, their words, players, mobs and items are completed"
 
 
 @proof("/gamemode et /time acceptent les noms")

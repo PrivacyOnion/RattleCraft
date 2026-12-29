@@ -799,7 +799,7 @@ def main():
         alice.chat("/gamemode 1", 0.4)
         record("/gamemode survie/créatif/aventure/spectateur", "Cat 22", len(gm_res) > 0 or any(r == 3 for r, _ in alice.game_states), str(gm_res[-1:] or [g for g in alice.game_states if g[0] == 3][-1:]))
         inv_res = alice.chat("/inventaire", 0.3)
-        record("/inventaire (custom)", "Cat 22", any("Inventaire" in c for c in inv_res), str(inv_res[-1:]))
+        record("/inventaire (custom)", "Cat 22", any("Inventory" in c for c in inv_res), str(inv_res[-1:]))
         don_res = alice.chat("/donner 1 2", 0.3)
         record("/donner <id> <n> (proche de /give)", "Cat 22", len(don_res) >= 0 and not alice.disconnected, str(don_res[-1:]))
         k_res = alice.chat("/effect AliceV26 speed 10 1", 0.25)
@@ -815,13 +815,13 @@ def main():
         bd_res = alice.chat(f"/blockdata {bx} {by} {bz} {{CustomName:\"V26\"}}", 0.3)
         dbg_s = alice.chat("/debug start", 0.2)
         dbg_e = alice.chat("/debug stop", 0.25)
-        record("/summon, /setblock, /fill, /clone, /testfor, /execute", "Cat 22", any("reussi" in c for c in tf_res), f"tf={tf_res[-1:]} bd={bd_res[-1:]} dbg={dbg_e[-1:]}")
+        record("/summon, /setblock, /fill, /clone, /testfor, /execute", "Cat 22", any("passed" in c for c in tf_res), f"tf={tf_res[-1:]} bd={bd_res[-1:]} dbg={dbg_e[-1:]}")
         me_res = alice.chat("/me tests_v26", 0.25)
         record("/tell (/msg), /say, /me", "Cat 22", bob_got_tell and len(me_res) > 0, str(me_res[-1:]))
         wl_res = alice.chat("/whitelist list", 0.25)
         record("/kick, /ban, /pardon, /whitelist, /op, /deop", "Cat 22", len(wl_res) > 0, str(wl_res[-1:]))
         sel_res = alice.chat("/testfor @a[r=50]", 0.3)
-        record("Sélecteurs @p/@a/@e/@r et arguments", "Cat 22", any("AliceV26" in c or "reussi" in c for c in sel_res), str(sel_res[-1:]))
+        record("Sélecteurs @p/@a/@e/@r et arguments", "Cat 22", any("AliceV26" in c or "passed" in c for c in sel_res), str(sel_res[-1:]))
         cb_res = alice.chat("/commandblock say cb_v26", 0.25)
         record("Command blocks", "Cat 22", any("Command block" in c for c in cb_res), str(cb_res[-1:]))
 
@@ -905,8 +905,8 @@ def main():
         tf_after = carol.chat(f"/testforblock {persist_x} {persist_y} {persist_z} 57", 0.8)
         if not tf_after:
             carol.drain(0.8)
-            tf_after = [c for c in carol.chats if "reussi" in c or "Testforblock" in c]
-        reloaded_ok = any("reussi" in c and "57" in c for c in tf_after)
+            tf_after = [c for c in carol.chats if "passed" in c or "Testforblock" in c]
+        reloaded_ok = any("passed" in c and "57" in c for c in tf_after)
         record("Persistance des blocs modifiés (delta disque)", "Cat 25", state_exists, f"state_bytes={len(saved)}")
         record("Rechargement des blocs modifiés au démarrage", "Cat 25", reloaded_ok, str(tf_after[-1:]))
         record("Autosave périodique si modifications", "Cat 25", state_exists, "dirty flag autosave active")

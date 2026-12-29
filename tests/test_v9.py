@@ -84,17 +84,17 @@ def main():
         lambda: craft2([(1,340,1,0),(2,351,1,0),(3,288,1,0)], (386,1,0)))
     def balance0():
         mark=A.snapshot(); A.send_chat("/balance")
-        ok=wait_chat(mark,"Solde")
+        ok=wait_chat(mark,"Coin balance:")
         return ok, str(chats(mark)[-3:])
     run("plugin /balance (pvar)", balance0)
     def pay_insufficient():
         mark=A.snapshot(); A.send_chat("/pay Quelquun")
-        ok=wait_chat(mark,"insuffisant")
+        ok=wait_chat(mark,"Insufficient")
         return ok, str(chats(mark)[-3:])
     run("plugin /pay solde insuffisant sans duplication", pay_insufficient)
     def sethome():
         mark=A.snapshot(); A.send_chat("/sethome")
-        ok=wait_chat(mark,"Home defini")
+        ok=wait_chat(mark,"Home set")
         return ok, str(chats(mark)[-3:])
     run("plugin /sethome", sethome)
     def home_tp():

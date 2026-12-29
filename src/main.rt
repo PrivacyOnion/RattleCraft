@@ -9281,7 +9281,7 @@ fn v18_village_tick(world: &World, counter: u64) {
         for i in 0..3i32 {
             spawn_mob(world, 54, vx + 12.0 + i as f64, vy, vz + 8.0, vdim);
         }
-        broadcast(world, -1, 0x02, &chat_payload("Siege zombie sur le village !"));
+        broadcast(world, -1, 0x02, &chat_payload("A zombie siege has begun in the village!"));
     }
 }
 // Un crochet relie celui d'en face par 1 a 40 fils : bit 4 = relie,
@@ -10975,7 +10975,7 @@ fn world_tick(world: World, queue: LogQueue) {
                     g.dragon_defeated = true;
                     bridge::world::dragon_live_step(&mut g.dragon_live, &[], (0.0, 68.0, 0.0))
                 };
-                broadcast(&world, -1, 0x02, &chat_payload("Le dragon de l'End est vaincu !"));
+                broadcast(&world, -1, 0x02, &chat_payload("The Ender Dragon has been defeated!"));
                 for (dpx, dpy, dpz, st) in dres.portal_blocks.iter() {
                     set_block_dim(&world, 1, *dpx, *dpy, *dpz, *st);
                 }
@@ -11917,14 +11917,14 @@ fn admin_login_denied_ip(world: &World, name: &str,
     if !ip.is_empty() && g.banned_ips.iter().any(|v| v == ip) {
         let reason = match g.ban_ip_reasons.get(ip) {
             Some(r) if !r.is_empty() => r.clone(),
-            _ => "Votre adresse IP est bannie du serveur".to_string(),
+            _ => "Your IP address is banned from this server".to_string(),
         };
         return Some(reason);
     }
     if admin_contains_ci(&g.bans, name) {
         let reason = match g.ban_reasons.get(&admin_lower(name)) {
             Some(r) if !r.is_empty() => r.clone(),
-            _ => "Banni du serveur".to_string(),
+            _ => "You are banned from this server".to_string(),
         };
         return Some(reason);
     }
@@ -11933,7 +11933,7 @@ fn admin_login_denied_ip(world: &World, name: &str,
             admin_eq_ci(&admin_op_entry_name(e), name)
         });
         if !is_op {
-            return Some("Vous n'etes pas sur la whitelist".to_string());
+            return Some("You are not whitelisted on this server".to_string());
         }
     }
     let duplicate = g.players.iter()
@@ -11944,7 +11944,7 @@ fn admin_login_denied_ip(world: &World, name: &str,
             admin_eq_ci(&admin_op_entry_name(e), name)
         });
         if !is_op {
-            return Some("Serveur plein".to_string());
+            return Some("Server full".to_string());
         }
     }
     None
@@ -12662,9 +12662,9 @@ fn admin_cmd_scoreboard(world: &World, ctx: &CmdCtx,
                 admin_set_score(world, "aura", entry, value);
             }
             return (entries.len() as i32,
-                format!("Score aura = {} pour {}", value, entries.join(", ")));
+                format!("Aura score set to {} for {}", value, entries.join(", ")));
         }
-        return (1, "Sidebar aura affichee".to_string());
+        return (1, "Aura sidebar enabled".to_string());
     }
     if arg(1) == "objectives" {
         if arg(2) == "add" && !arg(3).is_empty() {
@@ -12680,7 +12680,7 @@ fn admin_cmd_scoreboard(world: &World, ctx: &CmdCtx,
                 name.clone()
             };
             if admin_objective_exists(world, &name) {
-                return (0, format!("Objectif {} existe deja", name));
+                return (0, format!("Objective {} already exists", name));
             }
             {
                 let mut g = world.lock();
@@ -12690,7 +12690,7 @@ fn admin_cmd_scoreboard(world: &World, ctx: &CmdCtx,
             }
             broadcast(world, -1, 0x3B,
                 &admin_objective_payload(&name, &title, &criteria, 0));
-            return (1, format!("Objectif {} cree ({})", name, criteria));
+            return (1, format!("Created objective {} ({})", name, criteria));
         }
         if arg(2) == "remove" && !arg(3).is_empty() {
             let name = arg(3);
@@ -12708,9 +12708,9 @@ fn admin_cmd_scoreboard(world: &World, ctx: &CmdCtx,
             if removed {
                 broadcast(world, -1, 0x3B,
                     &admin_objective_payload(&name, "", "", 1));
-                return (1, format!("Objectif {} supprime", name));
+                return (1, format!("Removed objective {}", name));
             }
-            return (0, format!("Objectif {} introuvable", name));
+            return (0, format!("Objective {} not found", name));
         }
         if arg(2) == "list" {
             let g = world.lock();
@@ -12719,7 +12719,7 @@ fn admin_cmd_scoreboard(world: &World, ctx: &CmdCtx,
                 names.push(format!("{} '{}' ({})", n, title, criteria));
             }
             return (names.len() as i32,
-                format!("Objectifs: {}", names.join(", ")));
+                format!("Objectives: {}", names.join(", ")));
         }
         if arg(2) == "setdisplay" {
             let slot: i32 = match arg(3).as_str() {
@@ -12727,12 +12727,12 @@ fn admin_cmd_scoreboard(world: &World, ctx: &CmdCtx,
                 _ => -1,
             };
             if slot < 0 {
-                return (0, "Slot: list, sidebar ou belowName".to_string());
+                return (0, "Slot: list, sidebar or belowName".to_string());
             }
             let objective = arg(4);
             if !objective.is_empty()
                 && !admin_objective_exists(world, &objective) {
-                return (0, format!("Objectif {} introuvable", objective));
+                return (0, format!("Objective {} not found", objective));
             }
             {
                 let mut g = world.lock();
@@ -12746,8 +12746,8 @@ fn admin_cmd_scoreboard(world: &World, ctx: &CmdCtx,
             }
             broadcast(world, -1, 0x3D,
                 &admin_display_payload(slot as u8, &objective));
-            return (1, format!("Affichage {} -> {}",
-                arg(3), if objective.is_empty() { "(rien)" } else { &objective }));
+            return (1, format!("Display {} -> {}",
+                arg(3), if objective.is_empty() { "(none)" } else { &objective }));
         }
         return (0, "Usage: /scoreboard objectives add|remove|list|setdisplay".to_string());
     }
@@ -12775,7 +12775,7 @@ fn admin_cmd_scoreboard(world: &World, ctx: &CmdCtx,
             };
             if !is_trigger {
                 return (0, format!(
-                    "Objectif {} introuvable ou non trigger", objective));
+                    "Objective {} is missing or is not a trigger", objective));
             }
             let entries = admin_score_entries(world, ctx, &arg(3),
                 &objective);
@@ -12788,7 +12788,7 @@ fn admin_cmd_scoreboard(world: &World, ctx: &CmdCtx,
                 g.dirty = true; g.dirty_seq = g.dirty_seq.wrapping_add(1);
             }
             return (entries.len() as i32, format!(
-                "Trigger {} active pour {}", objective,
+                "Enabled trigger {} for {}", objective,
                 entries.join(", ")));
         }
         if sub == "set" || sub == "add" || sub == "remove" {
@@ -12796,7 +12796,7 @@ fn admin_cmd_scoreboard(world: &World, ctx: &CmdCtx,
             let objective = arg(4);
             if objective.is_empty()
                 || !admin_objective_exists(world, &objective) {
-                return (0, format!("Objectif {} introuvable", objective));
+                return (0, format!("Objective {} not found", objective));
             }
             let delta = arg(5).parse::<i32>().unwrap_or(0);
             let entries = admin_score_entries(world, ctx, &arg(3), &objective);
@@ -12846,7 +12846,7 @@ fn admin_cmd_scoreboard(world: &World, ctx: &CmdCtx,
                     n += 1;
                 }
             }
-            return (n, format!("Scores reinitialises: {}", entries.join(", ")));
+            return (n, format!("Scores reset: {}", entries.join(", ")));
         }
         if sub == "test" {
             // players test <cible> <objectif> <min> [max]
@@ -12863,7 +12863,7 @@ fn admin_cmd_scoreboard(world: &World, ctx: &CmdCtx,
                 let value = admin_get_score(world, &objective, entry);
                 if value >= min && value <= max { ok += 1; }
             }
-            return (ok, format!("Test {}/{} dans [{},{}]",
+            return (ok, format!("Test {}/{} in [{},{}]",
                 ok, entries.len(), min, max));
         }
         if sub == "operation" {
@@ -12873,7 +12873,7 @@ fn admin_cmd_scoreboard(world: &World, ctx: &CmdCtx,
             let objective2 = arg(7);
             if !admin_objective_exists(world, &objective)
                 || !admin_objective_exists(world, &objective2) {
-                return (0, "Objectif introuvable".to_string());
+                return (0, "Objective not found".to_string());
             }
             let sources = admin_score_entries(world, ctx, &arg(6), &objective2);
             let source_value = match sources.get(0) {
@@ -13010,12 +13010,12 @@ fn admin_cmd_team(world: &World, ctx: &CmdCtx,
             }
         };
         if !created {
-            return (0, format!("Equipe {} existe deja", name));
+            return (0, format!("Team {} already exists", name));
         }
         let opts = admin_team_opts(world, &name);
         broadcast(world, -1, 0x3E,
             &admin_team_payload(&name, 0, &opts, &Vec::new()));
-        return (1, format!("Equipe {} creee", name));
+        return (1, format!("Created team {}", name));
     }
     if sub == "remove" && !arg(2).is_empty() {
         let name = arg(2);
@@ -13030,9 +13030,9 @@ fn admin_cmd_team(world: &World, ctx: &CmdCtx,
             let opts = admin_default_team(&name);
             broadcast(world, -1, 0x3E,
                 &admin_team_payload(&name, 1, &opts, &Vec::new()));
-            return (1, format!("Equipe {} supprimee", name));
+            return (1, format!("Removed team {}", name));
         }
-        return (0, format!("Equipe {} introuvable", name));
+        return (0, format!("Team {} not found", name));
     }
     if sub == "empty" && !arg(2).is_empty() {
         let name = arg(2);
@@ -13055,7 +13055,7 @@ fn admin_cmd_team(world: &World, ctx: &CmdCtx,
                 &admin_team_payload(&name, 4, &opts, &members));
         }
         return (members.len() as i32,
-            format!("Equipe {} videe ({} membres)", name, members.len()));
+            format!("Emptied team {} ({} members)", name, members.len()));
     }
     if sub == "list" {
         let g = world.lock();
@@ -13066,12 +13066,12 @@ fn admin_cmd_team(world: &World, ctx: &CmdCtx,
             }
             admin_sort_strings(&mut names);
             return (names.len() as i32,
-                format!("Equipes: {}", names.join(", ")));
+                format!("Teams: {}", names.join(", ")));
         }
         return match g.teams.get(&arg(2)) {
             Some(members) => (members.len() as i32,
-                format!("Equipe {}: {}", arg(2), members.join(", "))),
-            None => (0, format!("Equipe {} introuvable", arg(2))),
+                format!("Team {}: {}", arg(2), members.join(", "))),
+            None => (0, format!("Team {} not found", arg(2))),
         };
     }
     if sub == "join" && !arg(2).is_empty() {
@@ -13094,7 +13094,7 @@ fn admin_cmd_team(world: &World, ctx: &CmdCtx,
         let mut members: Vec<String> = Vec::new();
         if parts.len() <= 3 {
             if ctx.is_block {
-                return (0, "team join sans cible depuis un bloc".to_string());
+                return (0, "A command block must specify a target for team join".to_string());
             }
             members.push(ctx.name.clone());
         } else {
@@ -13131,13 +13131,13 @@ fn admin_cmd_team(world: &World, ctx: &CmdCtx,
                 &admin_team_payload(&name, 3, &opts, &joined));
         }
         return (joined.len() as i32,
-            format!("{} rejoint {}", joined.join(", "), name));
+            format!("{} joined {}", joined.join(", "), name));
     }
     if sub == "leave" {
         let mut members: Vec<String> = Vec::new();
         if parts.len() <= 2 {
             if ctx.is_block {
-                return (0, "team leave sans cible depuis un bloc".to_string());
+                return (0, "A command block must specify a target for team leave".to_string());
             }
             members.push(ctx.name.clone());
         } else {
@@ -13155,7 +13155,7 @@ fn admin_cmd_team(world: &World, ctx: &CmdCtx,
         for member in members.iter() {
             if !admin_team_leave(world, member).is_empty() { n += 1; }
         }
-        return (n, format!("{} quitte son equipe", members.join(", ")));
+        return (n, format!("{} left their team", members.join(", ")));
     }
     if sub == "option" && !arg(2).is_empty() {
         let name = arg(2);
@@ -13166,7 +13166,7 @@ fn admin_cmd_team(world: &World, ctx: &CmdCtx,
             g.teams.contains_key(&name)
         };
         if !exists {
-            return (0, format!("Equipe {} introuvable", name));
+            return (0, format!("Team {} not found", name));
         }
         let ok = {
             let mut g = world.lock();
@@ -13213,7 +13213,7 @@ fn admin_cmd_team(world: &World, ctx: &CmdCtx,
         let opts = admin_team_opts(world, &name);
         broadcast(world, -1, 0x3E,
             &admin_team_payload(&name, 2, &opts, &Vec::new()));
-        return (1, format!("Equipe {} {} = {}", name, option, value));
+        return (1, format!("Team {} {} = {}", name, option, value));
     }
     (0, "Usage: /team add|remove|empty|list|join|leave|option".to_string())
 }
@@ -13556,7 +13556,7 @@ fn admin_cmd_moderation(world: &World, ctx: &CmdCtx, cmd: &str,
                 let _ = send_packet(&tx, true, 0x1A,
                     &admin_op_status_payload(target_eid, level));
             }
-            admin_chat_to(world, target_eid, "Vous etes maintenant op");
+            admin_chat_to(world, target_eid, "You are now an operator");
         }
         return (1, format!("{} is now an operator at level {}", target, level));
     }
@@ -13579,7 +13579,7 @@ fn admin_cmd_moderation(world: &World, ctx: &CmdCtx, cmd: &str,
             if let Some((target_eid, tx)) = online {
                 let _ = send_packet(&tx, true, 0x1A,
                     &admin_op_status_payload(target_eid, 0));
-                admin_chat_to(world, target_eid, "Vous n'etes plus op");
+                admin_chat_to(world, target_eid, "You are no longer an operator");
             }
         }
         return (if removed { 1 } else { 0 },
@@ -13592,7 +13592,7 @@ fn admin_cmd_moderation(world: &World, ctx: &CmdCtx, cmd: &str,
             g.whitelist_on = sub == "on";
             g.dirty = true; g.dirty_seq = g.dirty_seq.wrapping_add(1);
             return (1, format!("Whitelist {}",
-                if sub == "on" { "activee" } else { "desactivee" }));
+                if sub == "on" { "enabled" } else { "disabled" }));
         }
         if sub == "add" && !arg(2).is_empty() {
             let mut g = world.lock();
@@ -13600,13 +13600,13 @@ fn admin_cmd_moderation(world: &World, ctx: &CmdCtx, cmd: &str,
                 g.whitelist.push(arg(2));
             }
             g.dirty = true; g.dirty_seq = g.dirty_seq.wrapping_add(1);
-            return (1, format!("{} ajoute a la whitelist", arg(2)));
+            return (1, format!("Added {} to the whitelist", arg(2)));
         }
         if sub == "remove" && !arg(2).is_empty() {
             let mut g = world.lock();
             g.whitelist.retain(|n| !admin_eq_ci(n, &arg(2)));
             g.dirty = true; g.dirty_seq = g.dirty_seq.wrapping_add(1);
-            return (1, format!("{} retire de la whitelist", arg(2)));
+            return (1, format!("Removed {} from the whitelist", arg(2)));
         }
         let g = world.lock();
         return (g.whitelist.len() as i32, format!("Whitelist ({}): {}",
@@ -13617,7 +13617,7 @@ fn admin_cmd_moderation(world: &World, ctx: &CmdCtx, cmd: &str,
         let target = arg(1);
         let reason = {
             let r = rest(2);
-            if r.is_empty() { "Banni du serveur".to_string() } else { r }
+            if r.is_empty() { "You are banned from this server".to_string() } else { r }
         };
         {
             let mut g = world.lock();
@@ -13629,8 +13629,8 @@ fn admin_cmd_moderation(world: &World, ctx: &CmdCtx, cmd: &str,
         }
         admin_kick_player(world, &target, &reason);
         broadcast(world, -1, 0x02,
-            &chat_payload(&format!("{} a ete banni : {}", target, reason)));
-        return (1, format!("{} banni : {}", target, reason));
+            &chat_payload(&format!("{} was banned: {}", target, reason)));
+        return (1, format!("Banned {}: {}", target, reason));
     }
     if (cmd == "pardon" || cmd == "unban" || cmd == "pardon-ip")
         && !arg(1).is_empty() {
@@ -13644,7 +13644,7 @@ fn admin_cmd_moderation(world: &World, ctx: &CmdCtx, cmd: &str,
         g.dirty = true; g.dirty_seq = g.dirty_seq.wrapping_add(1);
         let after = g.bans.len() + g.banned_ips.len();
         return (if before != after { 1 } else { 0 },
-            format!("{} pardonne", target));
+            format!("Unbanned {}", target));
     }
     if cmd == "ban-ip" && !arg(1).is_empty() {
         let target = arg(1);
@@ -13657,13 +13657,13 @@ fn admin_cmd_moderation(world: &World, ctx: &CmdCtx, cmd: &str,
             g.ban_ip_reasons.insert(target.clone(), reason);
         }
         g.dirty = true; g.dirty_seq = g.dirty_seq.wrapping_add(1);
-        return (1, format!("IP {} bannie", target));
+        return (1, format!("Banned IP address {}", target));
     }
     if cmd == "banlist" {
         let g = world.lock();
         if arg(1) == "ips" {
             return (g.banned_ips.len() as i32,
-                format!("IP bannies: {}", g.banned_ips.join(", ")));
+                format!("Banned IP addresses: {}", g.banned_ips.join(", ")));
         }
         let mut rows: Vec<String> = Vec::new();
         for n in g.bans.iter() {
@@ -13678,7 +13678,7 @@ fn admin_cmd_moderation(world: &World, ctx: &CmdCtx, cmd: &str,
     if cmd == "kick" && !arg(1).is_empty() {
         let reason = {
             let r = rest(2);
-            if r.is_empty() { "Expulse du serveur".to_string() } else { r }
+            if r.is_empty() { "Kicked from the server".to_string() } else { r }
         };
         let mut targets: Vec<String> = Vec::new();
         if admin_is_selector(&arg(1)) {
@@ -13693,12 +13693,12 @@ fn admin_cmd_moderation(world: &World, ctx: &CmdCtx, cmd: &str,
             if admin_kick_player(world, target, &reason) {
                 n += 1;
                 broadcast(world, -1, 0x02, &chat_payload(
-                    &format!("{} a ete expulse : {}", target, reason)));
+                    &format!("{} was kicked: {}", target, reason)));
             }
         }
-        return (n, format!("Kick {} : {}", targets.join(", "), reason));
+        return (n, format!("Kicked {}: {}", targets.join(", "), reason));
     }
-    (0, format!("Usage: /{} <joueur> [raison|niveau]", cmd))
+    (0, format!("Usage: /{} <player> [reason|level]", cmd))
 }
 
 // ---------- Execution de commandes (joueur ou command block) ----------
@@ -13799,12 +13799,12 @@ fn admin_exec(world: &World, ctx: &CmdCtx,
         _ => {}
     }
     if ctx.depth > 4 {
-        return (true, 0, "Profondeur execute depassee".to_string());
+        return (true, 0, "Maximum execution depth exceeded".to_string());
     }
     let required = admin_required_level(&cmd);
     if ctx.op_level < required {
         let msg = format!(
-            "Permission refusee : /{} requiert op niveau {}", cmd, required);
+            "Permission denied: /{} requires operator level {}", cmd, required);
         admin_feedback(world, ctx, &msg);
         return (true, 0, msg);
     }
@@ -13827,21 +13827,21 @@ fn admin_exec(world: &World, ctx: &CmdCtx,
             let g = world.lock();
             let names: Vec<String> = g.players.iter()
                 .map(|p| p.name.clone()).collect();
-            (names.len() as i32, format!("Joueurs ({}): {}",
+            (names.len() as i32, format!("Players ({}): {}",
                 names.len(), names.join(", ")))
         }
         "seed" => (1, format!("Seed: {} (Rattlestone)", world_seed())),
         "save-all" => {
             if save_state(world) {
-                (1, "Monde sauvegarde".to_string())
+                (1, "World saved".to_string())
             } else {
-                (0, "Erreur: echec de la sauvegarde du monde".to_string())
+                (0, "Failed to save the world".to_string())
             }
         }
         "difficulty" => {
             if arg(1).is_empty() {
                 let g = world.lock();
-                (1, format!("Difficulte: {}", g.difficulty))
+                (1, format!("Difficulty: {}", g.difficulty))
             } else {
                 let value = match admin_lower(&arg(1)).as_str() {
                     "peaceful" | "0" => 0,
@@ -13851,12 +13851,12 @@ fn admin_exec(world: &World, ctx: &CmdCtx,
                     _ => -1,
                 };
                 if value < 0 {
-                    (0, "Difficulte: peaceful|easy|normal|hard".to_string())
+                    (0, "Difficulty: peaceful|easy|normal|hard".to_string())
                 } else {
                     let mut g = world.lock();
                     g.difficulty = value;
                     g.dirty = true; g.dirty_seq = g.dirty_seq.wrapping_add(1);
-                    (1, format!("Difficulte: {}", value))
+                    (1, format!("Difficulty: {}", value))
                 }
             }
         }
@@ -13875,7 +13875,7 @@ fn admin_exec(world: &World, ctx: &CmdCtx,
         "tell" | "msg" | "w" => {
             // Avec un selecteur, n'importe qui sondait la place des autres.
             if arg(1).starts_with('@') && ctx.op_level < 2 && !ctx.is_block {
-                admin_chat_to(world, ctx.eid, "Les selecteurs sont reserves aux operateurs");
+                admin_chat_to(world, ctx.eid, "Only operators can use selectors");
                 return (true, 0, String::new());
             }
             let targets = admin_targets(world, ctx, &arg(1));
@@ -13888,16 +13888,16 @@ fn admin_exec(world: &World, ctx: &CmdCtx,
                         g.players.iter().any(|p| p.eid == t.eid && bridge::entities::ignore_live_blocks(&g.ignore_live, &p.name, &ctx.name))
                     };
                     if !ignored { admin_chat_to(world, t.eid,
-                        &format!("{} vous murmure : {}", ctx.name, text)); }
+                        &format!("{} whispers to you: {}", ctx.name, text)); }
                     n += 1;
                 }
             }
             if n > 0 && !ctx.is_block {
                 admin_chat_to(world, ctx.eid,
-                    &format!("Vous murmurez a {} : {}", arg(1), text));
+                    &format!("You whisper to {}: {}", arg(1), text));
             }
             (n, if n == 0 {
-                "Destinataire introuvable".to_string()
+                "Recipient not found".to_string()
             } else {
                 text
             })
@@ -13907,15 +13907,15 @@ fn admin_exec(world: &World, ctx: &CmdCtx,
             let names: Vec<String> = targets.iter()
                 .map(|t| t.name.clone()).collect();
             (targets.len() as i32,
-                format!("Testfor reussi: {} trouve(s) : {}", targets.len(), names.join(", ")))
+                format!("Testfor passed: {} found: {}", targets.len(), names.join(", ")))
         }
         "execute" => {
             // /execute <sel> <x> <y> <z> [detect <x> <y> <z> <bloc>
             // <data>] <commande...> (v21: detect branche)
             if parts.len() < 6 {
-                (0, "Usage: /execute <sel> <x> <y> <z> [detect <x> <y> <z> <bloc> <data>] <commande>".to_string())
+                (0, "Usage: /execute <selector> <x> <y> <z> [detect <x> <y> <z> <block> <data>] <command>".to_string())
             } else if arg(5) == "detect" && parts.len() < 12 {
-                (0, "Usage: /execute <sel> <x> <y> <z> detect <x> <y> <z> <bloc> <data> <commande>".to_string())
+                (0, "Usage: /execute <selector> <x> <y> <z> detect <x> <y> <z> <block> <data> <command>".to_string())
             } else {
                 let targets = admin_targets(world, ctx, &arg(1));
                 let detect = arg(5) == "detect";
@@ -13943,7 +13943,7 @@ fn admin_exec(world: &World, ctx: &CmdCtx,
                             _ => false,
                         };
                         if !ok {
-                            last = "Execute detect: condition fausse"
+                            last = "Execute detect: condition not met"
                                 .to_string();
                             continue;
                         }
@@ -14001,7 +14001,7 @@ fn admin_exec(world: &World, ctx: &CmdCtx,
                 }
             }
             match dest {
-                None => (0, "Usage: /tp [cible] <x> <y> <z> ou /tp <cible> <dest>".to_string()),
+                None => (0, "Usage: /tp [target] <x> <y> <z> or /tp <target> <destination>".to_string()),
                 Some((dx, dy, dz, ddim)) => {
                     let mut n = 0;
                     for t in targets.iter() {
@@ -14054,14 +14054,14 @@ fn admin_exec(world: &World, ctx: &CmdCtx,
                             &teleport_payload(t.eid, dx, dy, dz, yaw, pitch));
                         n += 1;
                     }
-                    (n, format!("Teleporte {} entite(s) en {:.1} {:.1} {:.1}",
+                    (n, format!("Teleported {} target(s) to {:.1} {:.1} {:.1}",
                         n, dx, dy, dz))
                 }
             }
         }
         "kill" if arg(1).starts_with("@e[") && arg(1).contains("type=Item") => {
             // Les objets au sol ne sont pas des mobs : a part.
-            if ctx.op_level < 2 { (0, "Permission refusee (op niveau 2 pour les autres)".to_string()) }
+            if ctx.op_level < 2 { (0, "Permission denied: targeting others requires operator level 2".to_string()) }
             else {
                 let gone: Vec<i32> = {
                     let mut g = world.lock();
@@ -14070,14 +14070,14 @@ fn admin_exec(world: &World, ctx: &CmdCtx,
                     ids
                 };
                 for eid in gone.iter() { broadcast_dim(world, ctx.dim, -1, 0x13, &destroy_payload(*eid)); }
-                (gone.len() as i32, format!("kill : {} objet(s)", gone.len()))
+                (gone.len() as i32, format!("Removed items: {}", gone.len()))
             }
         }
         "kill" | "heal" | "feed" => {
             let targets = admin_targets(world, ctx, &arg(1));
             let others = targets.iter().any(|t| t.eid != ctx.eid);
             if others && ctx.op_level < 2 {
-                (0, "Permission refusee (op niveau 2 pour les autres)".to_string())
+                (0, "Permission denied: targeting others requires operator level 2".to_string())
             } else {
                 let mut n = 0;
                 for t in targets.iter() {
@@ -14107,7 +14107,7 @@ fn admin_exec(world: &World, ctx: &CmdCtx,
                     }
                     n += 1;
                 }
-                (n, format!("{} : {} cible(s)", cmd, n))
+                (n, format!("{}: {} target(s)", cmd, n))
             }
         }
         "gamemode" => {
@@ -14119,7 +14119,7 @@ fn admin_exec(world: &World, ctx: &CmdCtx,
                 _ => -1,
             };
             if mode < 0 {
-                (0, "Usage: /gamemode survival|creative|adventure|spectator [cible]".to_string())
+                (0, "Usage: /gamemode survival|creative|adventure|spectator [target]".to_string())
             } else {
                 let targets = admin_targets(world, ctx, &arg(2));
                 let mut n = 0;
@@ -14150,7 +14150,7 @@ fn admin_exec(world: &World, ctx: &CmdCtx,
                         n += 1;
                     }
                 }
-                (n, format!("Gamemode {} pour {} joueur(s)", mode, n))
+                (n, format!("Set game mode to {} for {} player(s)", mode, n))
             }
         }
         "time" => {
@@ -14164,7 +14164,7 @@ fn admin_exec(world: &World, ctx: &CmdCtx,
             };
             if sub == "query" {
                 let g = world.lock();
-                (1, format!("Temps: {}", g.time % 24000))
+                (1, format!("Time: {}", g.time % 24000))
             } else if sub == "set" || sub == "add" {
                 match named {
                     Some(value) => {
@@ -14182,12 +14182,12 @@ fn admin_exec(world: &World, ctx: &CmdCtx,
                         payload.extend_from_slice(&now.to_be_bytes());
                         payload.extend_from_slice(&now.to_be_bytes());
                         broadcast(world, -1, 0x03, &payload);
-                        (1, format!("Temps: {}", now % 24000))
+                        (1, format!("Time: {}", now % 24000))
                     }
-                    None => (0, "Usage: /time set|add|query <day|night|nombre>".to_string()),
+                    None => (0, "Usage: /time set|add|query <day|night|number>".to_string()),
                 }
             } else {
-                (0, "Usage: /time set|add|query <day|night|nombre>".to_string())
+                (0, "Usage: /time set|add|query <day|night|number>".to_string())
             }
         }
         "weather" => {
@@ -14219,7 +14219,7 @@ fn admin_exec(world: &World, ctx: &CmdCtx,
                 payload.extend_from_slice(
                     &(if w == 2 { 1.0f32 } else { 0.0f32 }).to_be_bytes());
                 broadcast(world, -1, 0x2B, &payload);
-                (1, format!("Meteo: {}", arg(1)))
+                (1, format!("Weather: {}", arg(1)))
             }
         }
         "setblock" => {
@@ -14243,7 +14243,7 @@ fn admin_exec(world: &World, ctx: &CmdCtx,
                     let old = block_at_dim(world, ctx.dim, bx, by, bz);
                     if mode == "keep" && old >> 4 != 0 {
                         (0, format!(
-                            "Setblock keep: bloc present en {} {} {}",
+                            "Setblock keep: a block already exists at {} {} {}",
                             bx, by, bz))
                     } else {
                         if mode == "destroy" && old >> 4 != 0 {
@@ -14265,11 +14265,11 @@ fn admin_exec(world: &World, ctx: &CmdCtx,
                                 g.dirty = true; g.dirty_seq = g.dirty_seq.wrapping_add(1);
                             }
                         }
-                        (1, format!("Bloc {} pose en {} {} {}",
+                        (1, format!("Placed block {} at {} {} {}",
                             id, bx, by, bz))
                     }
                 }
-                _ => (0, "Usage: /setblock <x> <y> <z> <bloc> [data] [replace|destroy|keep] [NBT]".to_string()),
+                _ => (0, "Usage: /setblock <x> <y> <z> <block> [data] [replace|destroy|keep] [NBT]".to_string()),
             }
         }
         "fill" => {
@@ -14348,11 +14348,11 @@ fn admin_exec(world: &World, ctx: &CmdCtx,
                         }
                         let n = writes.len() as i32;
                         bulk::set(world, ctx.dim, &writes);
-                        (n, format!("Fill {} bloc(s) id {} mode {}",
+                        (n, format!("Fill: {} block(s), ID {}, mode {}",
                             n, id, mode))
                     }
                 }
-                _ => (0, "Usage: /fill <x1> <y1> <z1> <x2> <y2> <z2> <bloc> [data] [mode]".to_string()),
+                _ => (0, "Usage: /fill <x1> <y1> <z1> <x2> <y2> <z2> <block> [data] [mode]".to_string()),
             }
         }
         "clone" => {
@@ -14383,7 +14383,7 @@ fn admin_exec(world: &World, ctx: &CmdCtx,
                     || mask_mode == "filtered")
                 || !(clone_mode == "normal" || clone_mode == "force"
                     || clone_mode == "move") {
-                (0, "Usage: /clone <x1> <y1> <z1> <x2> <y2> <z2> <dx> <dy> <dz> [replace|masked|filtered] [normal|force|move] [bloc]".to_string())
+                (0, "Usage: /clone <x1> <y1> <z1> <x2> <y2> <z2> <dx> <dy> <dz> [replace|masked|filtered] [normal|force|move] [block]".to_string())
             } else {
                 let (x1, y1, z1) = (coords[0], coords[1], coords[2]);
                 let (x2, y2, z2) = (coords[3], coords[4], coords[5]);
@@ -14400,7 +14400,7 @@ fn admin_exec(world: &World, ctx: &CmdCtx,
                 if volume > 32768 {
                     (0, format!("Clone: volume {} > 32768", volume))
                 } else if overlaps && clone_mode != "force" {
-                    (0, "Clone: source et destination se chevauchent (force requis)".to_string())
+                    (0, "Clone: source and destination overlap (force required)".to_string())
                 } else {
                     let mut blocks: Vec<(i32, i32, i32, u16)> =
                         Vec::new();
@@ -14438,7 +14438,7 @@ fn admin_exec(world: &World, ctx: &CmdCtx,
                         }
                         bulk::set(world, ctx.dim, &left);
                     }
-                    (n, format!("Clone {} bloc(s) mode {}/{}",
+                    (n, format!("Clone: {} block(s), mode {}/{}",
                         n, mask_mode, clone_mode))
                 }
             }
@@ -14459,7 +14459,7 @@ fn admin_exec(world: &World, ctx: &CmdCtx,
             };
             if (action != "give" && action != "take")
                 || selected.is_empty() || targets.is_empty() {
-                (0, "Usage: /achievement give|take <succes|*> [joueur]"
+                (0, "Usage: /achievement give|take <achievement|*> [player]"
                     .to_string())
             } else {
                 let mut n = 0;
@@ -14490,13 +14490,13 @@ fn admin_exec(world: &World, ctx: &CmdCtx,
                             if action == "give" {
                                 broadcast(world, -1, 0x02,
                                     &chat_payload(&format!(
-                                        "{} a obtenu le succes [{}]",
+                                        "{} earned the achievement [{}]",
                                         t.name, id)));
                             }
                         }
                     }
                 }
-                (n, format!("Achievement {}: {} changement(s)",
+                (n, format!("Achievement {}: {} change(s)",
                     action, n))
             }
         }
@@ -14514,7 +14514,7 @@ fn admin_exec(world: &World, ctx: &CmdCtx,
                 _ => -1,
             };
             if targets.is_empty() || action < 0 {
-                (0, "Usage: /title <cible> title|subtitle|actionbar|times|clear|reset ..."
+                (0, "Usage: /title <target> title|subtitle|actionbar|times|clear|reset ..."
                     .to_string())
             } else {
                 let mut payload = Vec::new();
@@ -14559,7 +14559,7 @@ fn admin_exec(world: &World, ctx: &CmdCtx,
                         }
                     }
                 }
-                (n, format!("Title {} envoye a {} joueur(s)",
+                (n, format!("Title command {} sent to {} player(s)",
                     action_name, n))
             }
         }
@@ -14568,7 +14568,7 @@ fn admin_exec(world: &World, ctx: &CmdCtx,
             let targets = admin_targets(world, ctx, &arg(1));
             let json = rest(2);
             if targets.is_empty() || !json.starts_with('{') {
-                (0, "Usage: /tellraw <cible> {JSON}".to_string())
+                (0, "Usage: /tellraw <target> {JSON}".to_string())
             } else {
                 let mut payload = Vec::new();
                 write_string(&mut payload, &json);
@@ -14593,7 +14593,7 @@ fn admin_exec(world: &World, ctx: &CmdCtx,
                         }
                     }
                 }
-                (n, format!("Tellraw envoye a {} joueur(s)", n))
+                (n, format!("Sent raw message to {} player(s)", n))
             }
         }
         "particle" => {
@@ -14626,12 +14626,12 @@ fn admin_exec(world: &World, ctx: &CmdCtx,
                         pid, long_dist, x as f32, y as f32, z as f32, ox, oy, oz, speed, count, &extra,
                     ) {
                         broadcast_dim(world, ctx.dim, -1, 0x2A, &pkt);
-                        (1, format!("Particule {} x{}", pid, count))
+                        (1, format!("Particle {} x{}", pid, count))
                     } else {
-                        (0, "Particule invalide".to_string())
+                        (0, "Invalid particle".to_string())
                     }
                 }
-                _ => (0, "Usage: /particle <nom|id> <x> <y> <z> [dx dy dz vitesse nombre [force]]".to_string()),
+                _ => (0, "Usage: /particle <name|id> <x> <y> <z> [dx dy dz speed count [force]]".to_string()),
             }
         }
         "playsound" => {
@@ -14679,10 +14679,10 @@ fn admin_exec(world: &World, ctx: &CmdCtx,
                             }
                         }
                     }
-                    (n, format!("Playsound {} pour {} joueur(s)",
+                    (n, format!("Played sound {} for {} player(s)",
                         arg(1), n))
                 }
-                _ => (0, "Usage: /playsound <son> <joueur> [x y z] [volume] [pitch]".to_string()),
+                _ => (0, "Usage: /playsound <sound> <player> [x y z] [volume] [pitch]".to_string()),
             }
         }
         "summon" => {
@@ -14715,7 +14715,7 @@ fn admin_exec(world: &World, ctx: &CmdCtx,
                     };
                 }
                 spawn_mob_variant(world, kind, variant, x, y, z, ctx.dim);
-                (1, format!("{} invoque", admin_kind_name(kind)))
+                (1, format!("Summoned {}", admin_kind_name(kind)))
             }
         }
         "give" => {
@@ -14731,7 +14731,7 @@ fn admin_exec(world: &World, ctx: &CmdCtx,
             };
             let count = arg(3).parse::<i32>().unwrap_or(1).clamp(1, 64);
             if item <= 0 || targets.is_empty() {
-                (0, "Usage: /give <cible> <id|nom> [n]".to_string())
+                (0, "Usage: /give <target> <id|name> [count]".to_string())
             } else {
                 for t in targets.iter() {
                     for _ in 0..count {
@@ -14740,7 +14740,7 @@ fn admin_exec(world: &World, ctx: &CmdCtx,
                     }
                 }
                 (targets.len() as i32,
-                    format!("Donne {} x{} a {} cible(s) (drop)",
+                    format!("Dropped {} x{} for {} target(s)",
                         item, count, targets.len()))
             }
         }
@@ -14758,13 +14758,13 @@ fn admin_exec(world: &World, ctx: &CmdCtx,
                     for (tx,id) in removed.iter() { let _=send_packet(tx,true,0x1E,&v19_remove_effect_payload(t.eid,*id)); }
                     n+=1;
                 }
-                (n, format!("Effets retires a {} joueur(s)",n))
+                (n, format!("Cleared effects for {} player(s)",n))
             } else {
             let effect_id: i32 = match v19_effect_name_id(&admin_lower(&arg(2))) { 0 => arg(2).parse::<i32>().unwrap_or(0), v => v };
             let seconds = arg(3).parse::<i32>().unwrap_or(30).clamp(0, 1000000);
             let amp = arg(4).parse::<i32>().unwrap_or(0).clamp(0, 255);
             if effect_id <= 0 || effect_id > 23 {
-                (0, "Usage: /effect <cible> <effet|clear> [secondes] [niveau]".to_string())
+                (0, "Usage: /effect <target> <effect|clear> [seconds] [level]".to_string())
             } else {
                 let mut n = 0;
                 for t in targets.iter() {
@@ -14772,7 +14772,7 @@ fn admin_exec(world: &World, ctx: &CmdCtx,
                     v19_apply_effect_world(world,t.eid,effect_id as u8,amp as u8,seconds*20);
                     n += 1;
                 }
-                (n, format!("Effet {} applique a {} joueur(s)", effect_id, n))
+                (n, format!("Applied effect {} to {} player(s)", effect_id, n))
             }
             }
         }
@@ -14791,7 +14791,7 @@ fn admin_exec(world: &World, ctx: &CmdCtx,
                     && o.2 == "trigger")
             };
             if !valid || !is_trigger {
-                (0, "Usage: /trigger <objectif trigger> add|set <valeur>"
+                (0, "Usage: /trigger <objective> add|set <value>"
                     .to_string())
             } else {
                 let enabled = {
@@ -14803,7 +14803,7 @@ fn admin_exec(world: &World, ctx: &CmdCtx,
                 };
                 if !enabled {
                     (0, format!(
-                        "Trigger {} non active pour {}", objective,
+                        "Trigger {} is not enabled for {}", objective,
                         ctx.name))
                 } else {
                     let cur = admin_get_score(world, &objective,
@@ -14821,7 +14821,7 @@ fn admin_exec(world: &World, ctx: &CmdCtx,
             // <respectTeams> <joueurs...>
             let parsed = parse_spreadplayers(&body);
             match parsed {
-                None => (0, "Usage: /spreadplayers <x> <z> <distance> <maxRange> <true|false> <joueurs...>"
+                None => (0, "Usage: /spreadplayers <x> <z> <distance> <maxRange> <true|false> <players...>"
                     .to_string()),
                 Some(spread) => {
                     // Resout noms et selecteurs en joueurs uniques.
@@ -14835,7 +14835,7 @@ fn admin_exec(world: &World, ctx: &CmdCtx,
                         }
                     }
                     if names.is_empty() {
-                        (0, "Spreadplayers: aucun joueur".to_string())
+                        (0, "Spreadplayers: no players found".to_string())
                     } else {
                         let teams: Vec<(String, String)> = {
                             let g = world.lock();
@@ -14882,7 +14882,7 @@ fn admin_exec(world: &World, ctx: &CmdCtx,
                         }
                         cmd2.players.clear();
                         (n, format!(
-                            "Spreadplayers: {} joueur(s) disperses", n))
+                            "Spreadplayers: spread {} player(s)", n))
                     }
                 }
             }
@@ -14890,7 +14890,7 @@ fn admin_exec(world: &World, ctx: &CmdCtx,
         "defaultgamemode" => {
             if arg(1).is_empty() {
                 let mode = { let g = world.lock(); g.default_gamemode };
-                (1, format!("Gamemode par defaut: {}", mode))
+                (1, format!("Default game mode: {}", mode))
             } else {
                 match parse_gamemode(&admin_lower(&arg(1))) {
                     Some(mode) => {
@@ -14900,7 +14900,7 @@ fn admin_exec(world: &World, ctx: &CmdCtx,
                             g.dirty = true; g.dirty_seq = g.dirty_seq.wrapping_add(1);
                         }
                         (1, format!(
-                            "Gamemode par defaut: {}", mode))
+                            "Default game mode: {}", mode))
                     }
                     None => (0,
                         "Usage: /defaultgamemode survival|creative|adventure|spectator"
@@ -14922,9 +14922,9 @@ fn admin_exec(world: &World, ctx: &CmdCtx,
                         }
                     };
                     if started {
-                        (1, "Debug profiling demarre".to_string())
+                        (1, "Debug profiling started".to_string())
                     } else {
-                        (0, "Debug deja en cours".to_string())
+                        (0, "Debug profiling is already running".to_string())
                     }
                 }
                 "stop" => {
@@ -14935,7 +14935,7 @@ fn admin_exec(world: &World, ctx: &CmdCtx,
                         v
                     };
                     if started < 0 {
-                        (0, "Debug non demarre".to_string())
+                        (0, "Debug profiling is not running".to_string())
                     } else {
                         let duration = (tick - started).max(0) as u64;
                         let elapsed_ms = duration.saturating_mul(50);
@@ -14952,7 +14952,7 @@ fn admin_exec(world: &World, ctx: &CmdCtx,
                         (1, format!(
                             "Debug profile: {} ticks ({:.2} s) -> {}",
                             duration, duration as f64 / 20.0,
-                            if saved.is_empty() { "memoire" } else { saved.as_str() }))
+                            if saved.is_empty() { "memory" } else { saved.as_str() }))
                     }
                 }
                 _ => (0, "Usage: /debug start|stop".to_string()),
@@ -14964,7 +14964,7 @@ fn admin_exec(world: &World, ctx: &CmdCtx,
             // on le rapporte sans ouvrir de second listener.
             let current = { let g = world.lock(); g.published_port };
             if current >= 0 {
-                (0, format!("Deja publie sur le port {}", current))
+                (0, format!("Already published on port {}", current))
             } else {
                 let requested = if arg(1).is_empty() {
                     25566
@@ -14979,7 +14979,7 @@ fn admin_exec(world: &World, ctx: &CmdCtx,
                         g.published_port = requested;
                     }
                     (1, format!(
-                        "Monde publie sur le port {} (serveur dedie)",
+                        "World published on port {} (dedicated server)",
                         requested))
                 }
             }
@@ -15029,7 +15029,7 @@ fn admin_exec(world: &World, ctx: &CmdCtx,
                         merged.len()
                     };
                     (1, format!(
-                        "Blockdata {} {} {}: {} cle(s) NBT",
+                        "Blockdata {} {} {}: {} NBT key(s)",
                         key.0, key.1, key.2, merged))
                 }
                 _ => (0, "Usage: /blockdata <x> <y> <z> {NBT}"
@@ -15087,9 +15087,9 @@ fn admin_exec(world: &World, ctx: &CmdCtx,
                         n += 1;
                     }
                     (n, format!(
-                        "Entitydata: {} cible(s) mise(s) a jour", n))
+                        "Entitydata: updated {} target(s)", n))
                 }
-                _ => (0, "Usage: /entitydata <cible> {NBT}"
+                _ => (0, "Usage: /entitydata <target> {NBT}"
                     .to_string()),
             }
         }
@@ -15113,12 +15113,12 @@ fn admin_exec(world: &World, ctx: &CmdCtx,
                     let ok = (state >> 4) == want
                         && (data < 0 || (state & 15) as i32 == data);
                     (if ok { 1 } else { 0 }, format!(
-                        "Testforblock {}: bloc {} meta {}",
-                        if ok { "reussi" } else { "echoue" },
+                        "Testforblock {}: block {} meta {}",
+                        if ok { "passed" } else { "failed" },
                         state >> 4, state & 15))
                 }
                 _ => (0,
-                    "Usage: /testforblock <x> <y> <z> <bloc> [data]"
+                    "Usage: /testforblock <x> <y> <z> <block> [data]"
                     .to_string()),
             }
         }
@@ -15174,14 +15174,14 @@ fn admin_exec(world: &World, ctx: &CmdCtx,
                     }
                     let ok = matched == compared;
                     (if ok { 1 } else { 0 }, format!(
-                        "Testforblocks {}: {}/{} blocs identiques",
-                        if ok { "reussi" } else { "echoue" },
+                        "Testforblocks {}: {}/{} matching blocks",
+                        if ok { "passed" } else { "failed" },
                         matched, compared))
                 }
             }
         }
         _ => {
-            let msg = format!("Commande inconnue : /{}", cmd);
+            let msg = format!("Unknown command: /{}", cmd);
             admin_feedback(world, ctx, &msg);
             return (true, 0, msg);
         }
@@ -15910,7 +15910,7 @@ fn plugin_dispatch(host: &mut PlHost, e: &PlEvent) -> PlOutcome {
                         out.actions.push(PlOut {
                             plugin: plugin.name.clone(),
                             kind: "tell".to_string(),
-                            text: format!("Permission refusee: {}", rule.perm),
+                            text: format!("Permission denied: {}", rule.perm),
                             a: 0, b: 0, c: 0, d: 0 });
                     }
                     continue;
@@ -15975,7 +15975,7 @@ fn plugin_dispatch(host: &mut PlHost, e: &PlEvent) -> PlOutcome {
                                 out.actions.push(PlOut {
                                     plugin: plugin.name.clone(),
                                     kind: "tell".to_string(),
-                                    text: format!("Cooldown {}: encore {} ticks.", action.text, reste),
+                                    text: format!("Cooldown {}: {} ticks remaining.", action.text, reste),
                                     a: 0, b: 0, c: 0, d: 0 });
                             }
                             plugin_stop = true; break;
@@ -15999,7 +15999,7 @@ fn plugin_dispatch(host: &mut PlHost, e: &PlEvent) -> PlOutcome {
                                 out.actions.push(PlOut {
                                     plugin: plugin.name.clone(),
                                     kind: "tell".to_string(),
-                                    text: "Aucun home defini (/sethome).".to_string(),
+                                    text: "No home set. Use /sethome first.".to_string(),
                                     a: 0, b: 0, c: 0, d: 0 });
                             }
                         } else if out.actions.len() < max_actions {
@@ -16028,14 +16028,14 @@ fn plugin_dispatch(host: &mut PlHost, e: &PlEvent) -> PlOutcome {
                             if out.actions.len() < max_actions {
                                 out.actions.push(PlOut { plugin: plugin.name.clone(),
                                     kind: "tell".to_string(),
-                                    text: "Usage: /pay <joueur> (montant fixe du plugin).".to_string(),
+                                    text: "Usage: /pay <player> (the plugin sets the amount).".to_string(),
                                     a: 0, b: 0, c: 0, d: 0 });
                             }
                         } else if bal < action.a {
                             if out.actions.len() < max_actions {
                                 out.actions.push(PlOut { plugin: plugin.name.clone(),
                                     kind: "tell".to_string(),
-                                    text: format!("Solde insuffisant: {} pieces.", bal),
+                                    text: format!("Insufficient funds. Coin balance: {}", bal),
                                     a: 0, b: 0, c: 0, d: 0 });
                             }
                         } else {
@@ -19843,20 +19843,19 @@ fn ent_is_hostile_v11(kind: i32, variant: i32) -> bool {
     ent_mob_category(kind as u8, variant) == 2
 }
 
-// Remplace mob_name (main l.2681) : 32 kinds, chaines FR existantes
-// conservees, kinds manquants completes.
+// Display names only. Keep command aliases separate.
 fn ent_mob_name(kind: i32) -> &'static str {
     match kind {
-        50 => "creeper", 51 => "squelette", 52 => "araignee",
-        53 => "geant", 54 => "zombie", 55 => "slime", 56 => "ghast",
-        57 => "pigman", 58 => "enderman", 59 => "araignee des cavernes",
-        60 => "poisson d'argent", 61 => "blaze", 62 => "cube de magma",
-        63 => "dragon", 64 => "wither", 65 => "chauve-souris",
-        66 => "sorciere", 67 => "endermite", 68 => "gardien",
-        90 => "cochon", 91 => "mouton", 92 => "vache", 93 => "poule",
-        94 => "calmar", 95 => "loup", 96 => "mooshroom",
-        97 => "golem de neige", 98 => "ocelot", 99 => "golem de fer",
-        100 => "cheval", 101 => "lapin", 120 => "villageois",
+        50 => "creeper", 51 => "skeleton", 52 => "spider",
+        53 => "giant", 54 => "zombie", 55 => "slime", 56 => "ghast",
+        57 => "zombie pigman", 58 => "enderman", 59 => "cave spider",
+        60 => "silverfish", 61 => "blaze", 62 => "magma cube",
+        63 => "ender dragon", 64 => "wither", 65 => "bat",
+        66 => "witch", 67 => "endermite", 68 => "guardian",
+        90 => "pig", 91 => "sheep", 92 => "cow", 93 => "chicken",
+        94 => "squid", 95 => "wolf", 96 => "mooshroom",
+        97 => "snow golem", 98 => "ocelot", 99 => "iron golem",
+        100 => "horse", 101 => "rabbit", 120 => "villager",
         _ => "mob",
     }
 }
@@ -24573,7 +24572,7 @@ impl Drop for Closer {
 fn handle_client(stream: TcpStream, queue: LogQueue, world: World) {
     let peer = match stream.peer_addr() {
         Ok(a) => format!("{}", a),
-        Err(_) => "inconnu".to_string(),
+        Err(_) => "unknown".to_string(),
     };
     let peer_ip = match stream.peer_addr() {
         Ok(a) => format!("{}", a.ip()),
@@ -24694,7 +24693,7 @@ fn handle_client(stream: TcpStream, queue: LogQueue, world: World) {
         None => return,
     };
     if !v20_valid_username(&name) {
-        let payload = v20_login_disconnect_payload("Pseudo invalide (3-16 caracteres [A-Za-z0-9_])");
+        let payload = v20_login_disconnect_payload("Invalid username (3-16 characters, A-Z, a-z, 0-9 and underscores)");
         let _ = send_packet(&tx, false, 0, &payload);
         return;
     }
@@ -24732,7 +24731,7 @@ fn handle_client(stream: TcpStream, queue: LogQueue, world: World) {
     };
     if duplicate_old {
         let _ = admin_kick_player(&world, &name,
-            "Vous vous etes connecte depuis un autre endroit");
+            "You logged in from another location");
         // Laisser cleanup() de l'ancienne session snapshoter avant
         // la restauration, borne a ~5 s (au-dela, refus plus bas).
         for _ in 0..250 {
@@ -24778,7 +24777,7 @@ fn handle_client(stream: TcpStream, queue: LogQueue, world: World) {
     let entering = joining().lock();
     if world.lock().players.iter().any(|p| admin_eq_ci(&p.name, &name)) {
         let mut payload = Vec::new();
-        write_string(&mut payload, &admin_disconnect_json("Ce pseudo est deja en jeu, reessayez"));
+        write_string(&mut payload, &admin_disconnect_json("That username is already in use. Try again."));
         let _ = send_packet(&tx, true, 0x40, &payload);
         return;
     }
@@ -24993,7 +24992,7 @@ fn handle_client(stream: TcpStream, queue: LogQueue, world: World) {
         plugin_apply_world(&world, join_dim, &out);
         plugin_queue_pending(&world, &name, &out);
     }
-    broadcast(&world, eid, 0x02, &chat_payload(&format!("{} a rejoint le jeu", name)));
+    broadcast(&world, eid, 0x02, &chat_payload(&format!("{} joined the game", name)));
 
     // Chunks 5x5
     let mut sent_chunks: HashSet<(i32, i32)> = HashSet::new();
@@ -25139,7 +25138,7 @@ fn handle_client(stream: TcpStream, queue: LogQueue, world: World) {
     loop {
         if idle_limit.map(|limit| last_action.elapsed() >= limit).unwrap_or(false) {
             last_action = std::time::Instant::now();
-            let _ = admin_kick_player(&world, &name, "Inactif depuis trop longtemps");
+            let _ = admin_kick_player(&world, &name, "Kicked for being idle too long");
         }
         let (status, mut body) = read_packet(&mut input, true);
         if net::closed(&tx) { break; }
@@ -25246,10 +25245,10 @@ fn handle_client(stream: TcpStream, queue: LogQueue, world: World) {
                     *e += 1;
                 }
                 if gamerule_bool(&world, "showDeathMessages", true) {
-                    broadcast(&world, -1, 0x02, &chat_payload(&format!("{} est mort", name)));
+                    broadcast(&world, -1, 0x02, &chat_payload(&format!("{} died", name)));
                 }
                 let _ = send_packet(&tx, true, 0x42,
-                    &bridge::gameplay::combat_event_0x42(2, eid, -1, &format!("{} est mort", name)));
+                    &bridge::gameplay::combat_event_0x42(2, eid, -1, &format!("{} died", name)));
                 let is_hc = { let g = world.lock(); g.hardcore };
                 if is_hc {
                     gamemode = bridge::gameplay::hardcore_death_gamemode(true);
@@ -25579,20 +25578,20 @@ fn handle_client(stream: TcpStream, queue: LogQueue, world: World) {
                             spots.push((px, py, pz, pdim));
                         }
                         if spots.is_empty() {
-                            let _ = send_packet(&tx, true, 0x02, &chat_payload("Joueur introuvable"));
+                            let _ = send_packet(&tx, true, 0x02, &chat_payload("Player not found"));
                         } else if item_id > 0 {
                             for (x, y, z, dim) in spots.iter() {
                                 spawn_drop_stack(&world,item_id,data,count.clamp(1,640),0,*x,*y+0.5,*z,*dim,10,0.0,0.2,0.0);
                             }
-                            let _ = send_packet(&tx, true, 0x02, &chat_payload(&format!("Donne {} x{}", item_id, count.clamp(1, 640))));
+                            let _ = send_packet(&tx, true, 0x02, &chat_payload(&format!("Gave {} x{}", item_id, count.clamp(1, 640))));
                         } else {
-                            let _ = send_packet(&tx, true, 0x02, &chat_payload("Item inconnu"));
+                            let _ = send_packet(&tx, true, 0x02, &chat_payload("Unknown item"));
                         }
                     } else if cmd.starts_with("//") {
                         edit::command(&world, &tx, &name, &parts, (px, py, pz), pyaw, ppitch, pdim);
                     } else if cmd == "/tpsbar" {
                         let shown = monitor::toggle_bar(eid);
-                        let _ = send_packet(&tx, true, 0x02, &chat_payload(if shown { "Barre de TPS affichee" } else { "Barre de TPS masquee" }));
+                        let _ = send_packet(&tx, true, 0x02, &chat_payload(if shown { "TPS bar shown" } else { "TPS bar hidden" }));
                     } else if cmd == "/profiler" || cmd == "/spark" {
                         let answer = match arg(1) {
                             "stop" => { if monitor::on() { finish_profile(&world, &queue); String::new() } else { "No profile is running".to_string() } }
@@ -25609,14 +25608,14 @@ fn handle_client(stream: TcpStream, queue: LogQueue, world: World) {
                         let count = arg(2).parse::<u32>().unwrap_or(0);
                         let answer = if arg(1) == "stop" {
                             loopspawns().lock().clear();
-                            "Loopspawn arrete".to_string()
+                            "Loopspawn stopped".to_string()
                         } else if named == 0 || count == 0 {
-                            format!("Usage: /loopspawn <mob> <nombre> (max {}) | /loopspawn stop", LOOPSPAWN_MAX)
+                            format!("Usage: /loopspawn <mob> <count> (max {}) | /loopspawn stop", LOOPSPAWN_MAX)
                         } else {
                             let count = count.min(LOOPSPAWN_MAX);
                             loopspawns().lock().push(LoopSpawn { kind: named, variant: named_variant,
                                 x: px + 4.0, y: py, z: pz + 4.0, dim: pdim, left: count });
-                            format!("{} {} en route ({} par tick)", count, admin_lower(arg(1)), LOOPSPAWN_PER_TICK)
+                            format!("Spawning {} {} ({} per tick)", count, admin_lower(arg(1)), LOOPSPAWN_PER_TICK)
                         };
                         let _ = send_packet(&tx, true, 0x02, &chat_payload(&answer));
                     } else if cmd == "/tps" {
@@ -25626,10 +25625,10 @@ fn handle_client(stream: TcpStream, queue: LogQueue, world: World) {
                         let target_s = arg(1).to_lowercase();
                         if target_s == "desert_well" || target_s == "well" || target_s == "puits" {
                             let (wx, wy, wz) = bridge::world::first_desert_well_pos(world_seed(), structure_site);
-                            let _ = send_packet(&tx, true, 0x02, &chat_payload(&format!("Puits du desert trouve en {} {} {}", wx, wy, wz)));
+                            let _ = send_packet(&tx, true, 0x02, &chat_payload(&format!("Desert well found at {} {} {}", wx, wy, wz)));
                         } else {
                             let (sx, sz) = rules::world::stronghold_pos(world_seed(), 0);
-                            let _ = send_packet(&tx, true, 0x02, &chat_payload(&format!("Structure proche en {} ~ {}", sx, sz)));
+                            let _ = send_packet(&tx, true, 0x02, &chat_payload(&format!("Nearby structure at {} ~ {}", sx, sz)));
                         }
                     } else if cmd == "/gamemode" {
                         gamemode = arg(1).parse::<i32>().unwrap_or(1).clamp(0, 3);
@@ -25665,10 +25664,10 @@ fn handle_client(stream: TcpStream, queue: LogQueue, world: World) {
                     } else if cmd == "/moon" {
                         let time_now = { let g = world.lock(); g.time };
                         let phase = bridge::world::weather_moon_phase(time_now);
-                        let names: [&str; 8] = ["pleine lune", "gibbeuse decroissante", "dernier quartier", "croissant decroissant", "nouvelle lune", "croissant croissant", "premier quartier", "gibbeuse croissante"];
-                        let nm = match names.get(phase as usize) { Some(v) => *v, None => "pleine lune" };
+                        let names: [&str; 8] = ["full moon", "waning gibbous", "last quarter", "waning crescent", "new moon", "waxing crescent", "first quarter", "waxing gibbous"];
+                        let nm = match names.get(phase as usize) { Some(v) => *v, None => "full moon" };
                         let slime = bridge::world::weather_is_slime_chunk(chunk_coord(px), chunk_coord(pz), world_seed());
-                        let _ = send_packet(&tx, true, 0x02, &chat_payload(&format!("Phase de lune: {} ({}/8, slime_chunk={})", nm, phase, slime)));
+                        let _ = send_packet(&tx, true, 0x02, &chat_payload(&format!("Moon phase: {} ({}/8, slime_chunk={})", nm, phase, slime)));
                     } else if cmd == "/weather" {
                         let w = if arg(1) == "rain" || arg(1) == "pluie" { 1 } else if arg(1) == "thunder" || arg(1) == "orage" { 2 } else { 0 };
                         {
@@ -25703,7 +25702,7 @@ fn handle_client(stream: TcpStream, queue: LogQueue, world: World) {
                             }
                         }
                         if !mine && others.is_empty() {
-                            let _ = send_packet(&tx, true, 0x02, &chat_payload("Joueur introuvable"));
+                            let _ = send_packet(&tx, true, 0x02, &chat_payload("Player not found"));
                         }
                         if mine {
                             if in_levels {
@@ -25723,7 +25722,7 @@ fn handle_client(stream: TcpStream, queue: LogQueue, world: World) {
                             g.mobs.clear();
                             (nm, g.players.len())
                         };
-                        let _ = send_packet(&tx, true, 0x02, &chat_payload(&format!("{} entites tuees ({} joueurs epargnes simplifie)", nm, ne)));
+                        let _ = send_packet(&tx, true, 0x02, &chat_payload(&format!("Killed {} entities ({} players spared)", nm, ne)));
                     } else if cmd == "/heal" || cmd == "/feed" || cmd == "/kill" {
                         let (h, f) = {
                             let mut g = world.lock();
@@ -25820,7 +25819,7 @@ fn handle_client(stream: TcpStream, queue: LogQueue, world: World) {
                         let data = arg(3).parse::<i16>().unwrap_or(-1);
                         let (mine, others) = command_targets(&world, eid, &name, px, py, pz, pdim, arg(1));
                         if item == 0 {
-                            let _ = send_packet(&tx, true, 0x02, &chat_payload("Item inconnu"));
+                            let _ = send_packet(&tx, true, 0x02, &chat_payload("Unknown item"));
                         } else {
                             if mine {
                                 clear_items(&mut inventory, &mut inv_nbt, &mut off, &mut off_nbt, item, data);
@@ -25834,7 +25833,7 @@ fn handle_client(stream: TcpStream, queue: LogQueue, world: World) {
                                 }
                             }
                             if !mine && others.is_empty() {
-                                let _ = send_packet(&tx, true, 0x02, &chat_payload("Joueur introuvable"));
+                                let _ = send_packet(&tx, true, 0x02, &chat_payload("Player not found"));
                             }
                         }
                     } else if cmd == "/seed" {
@@ -25844,11 +25843,11 @@ fn handle_client(stream: TcpStream, queue: LogQueue, world: World) {
                             let g = world.lock();
                             g.players.iter().map(|p| p.name.clone()).collect::<Vec<String>>().join(", ")
                         };
-                        let _ = send_packet(&tx, true, 0x02, &chat_payload(&format!("Joueurs: {}", names)));
+                        let _ = send_packet(&tx, true, 0x02, &chat_payload(&format!("Players: {}", names)));
                     } else if cmd == "/me" {
                         broadcast(&world, -1, 0x02, &chat_payload(&format!("* {} {}", name, msg.trim_start_matches("/me "))));
                     } else if cmd == "/say" {
-                        broadcast(&world, -1, 0x02, &chat_payload(&format!("[Serveur] {}", msg.trim_start_matches("/say "))));
+                        broadcast(&world, -1, 0x02, &chat_payload(&format!("[Server] {}", msg.trim_start_matches("/say "))));
                     } else if cmd == "/difficulty" {
                         let d = match arg(1) { "0" | "peaceful" | "paisible" => 0, "2" | "normal" => 2, "3" | "hard" | "difficile" => 3, _ => 1 };
                         {
@@ -25856,13 +25855,13 @@ fn handle_client(stream: TcpStream, queue: LogQueue, world: World) {
                             g.difficulty = d;
                             if d == 0 { g.mobs.retain(|m| !is_hostile(m.kind)); }
                         }
-                        let _ = send_packet(&tx, true, 0x02, &chat_payload(&format!("Difficulte: {}", d)));
+                        let _ = send_packet(&tx, true, 0x02, &chat_payload(&format!("Difficulty: {}", d)));
                     } else if cmd == "/setworldspawn" {
                         let sx = arg(1).parse::<i32>().unwrap_or(block_coord(px));
                         let sy = arg(2).parse::<i32>().unwrap_or(block_coord(py));
                         let sz = arg(3).parse::<i32>().unwrap_or(block_coord(pz));
                         v20_set_world_spawn(&world, sx, sy, sz);
-                        let _ = send_packet(&tx, true, 0x02, &chat_payload(&format!("Spawn monde defini en {},{},{}", sx, sy, sz)));
+                        let _ = send_packet(&tx, true, 0x02, &chat_payload(&format!("World spawn set to {},{},{}", sx, sy, sz)));
                     } else if cmd == "/export-anvil" {
                         let r = v20_anvil_export(&world, "world", v20_now_ms());
                         let _ = send_packet(&tx, true, 0x02, &chat_payload(&r));
@@ -25871,7 +25870,7 @@ fn handle_client(stream: TcpStream, queue: LogQueue, world: World) {
                         if save_state(&world) {
                             let _ = send_packet(&tx, true, 0x02, &chat_payload(&r));
                         } else {
-                            let _ = send_packet(&tx, true, 0x02, &chat_payload(&format!("{} (ATTENTION: echec sauvegarde)", r)));
+                            let _ = send_packet(&tx, true, 0x02, &chat_payload(&format!("{} (WARNING: save failed)", r)));
                         }
                     } else if cmd == "/spawnpoint" {
                         // Vanilla: /spawnpoint [joueur] [x y z]. Cible
@@ -25931,21 +25930,21 @@ fn handle_client(stream: TcpStream, queue: LogQueue, world: World) {
                             g.dirty = true; g.dirty_seq = g.dirty_seq.wrapping_add(1);
                         }
                         let _ = send_packet(&tx, true, 0x02, &chat_payload(
-                            &format!("Point de spawn de {} defini en {},{},{}",
+                            &format!("Set spawn point for {} to {},{},{}",
                                 target_name, sx, sy, sz)));
                     } else if cmd == "/effect" {
                         let a1 = arg(1).to_string();
                         if a1 == "clear" {
                             let removed = { let mut g=world.lock(); let mut r=Vec::new(); for pl in g.players.iter_mut() { if pl.eid==eid { r=v19_effect_clear(&mut pl.effects); pl.absorption=0.0; } } r };
                             for id in removed.iter() { let _ = send_packet(&tx,true,0x1E,&v19_remove_effect_payload(eid,*id)); }
-                            let _ = send_packet(&tx, true, 0x02, &chat_payload("Effets retires"));
+                            let _ = send_packet(&tx, true, 0x02, &chat_payload("Effects cleared"));
                         } else {
                             let by_name = v19_effect_name_id(&a1);
                             let eff = if by_name>0 { by_name } else { a1.parse::<i32>().unwrap_or(0) };
                             let secs = arg(2).parse::<i32>().unwrap_or(30);
                             let amp = arg(3).parse::<i32>().unwrap_or(0).clamp(0,255) as u8;
                             if eff>=1 && eff<=23 && secs>0 { v19_apply_effect_world(&world,eid,eff as u8,amp,secs*20); }
-                            let _ = send_packet(&tx, true, 0x02, &chat_payload("Effet applique"));
+                            let _ = send_packet(&tx, true, 0x02, &chat_payload("Effect applied"));
                         }
                     } else if cmd == "/enchant" {
                         // Vanilla: /enchant <joueur> <id> [niveau]
@@ -25967,10 +25966,10 @@ fn handle_client(stream: TcpStream, queue: LogQueue, world: World) {
                         };
                         let max_lvl = ench_def(ench_id).0;
                         if target != name {
-                            let _ = send_packet(&tx, true, 0x02, &chat_payload("Enchant: cible autre joueur non branchee"));
+                            let _ = send_packet(&tx, true, 0x02, &chat_payload("Enchanting another player's item is not supported"));
                         } else if max_lvl <= 0 || ench_lvl < 1
                             || ench_lvl > max_lvl {
-                            let _ = send_packet(&tx, true, 0x02, &chat_payload("Enchantement ou niveau invalide"));
+                            let _ = send_packet(&tx, true, 0x02, &chat_payload("Invalid enchantment or level"));
                         } else {
                             let held_idx = 36 + held;
                             let mut slot = match inventory.get(held_idx) {
@@ -25981,13 +25980,13 @@ fn handle_client(stream: TcpStream, queue: LogQueue, world: World) {
                             };
                             if slot.0 <= 0
                                 || !ench_applicable(ench_id, slot.0) {
-                                let _ = send_packet(&tx, true, 0x02, &chat_payload("Enchantement inapplicable a l'item tenu"));
+                                let _ = send_packet(&tx, true, 0x02, &chat_payload("This enchantment cannot be applied to the held item"));
                             } else {
                                 let mut list = ench_list_of(slot, &nbt);
                                 if list.iter().any(|e|
                                     e.0 != ench_id
                                         && ench_conflict(e.0, ench_id)) {
-                                    let _ = send_packet(&tx, true, 0x02, &chat_payload("Enchantement en conflit"));
+                                    let _ = send_packet(&tx, true, 0x02, &chat_payload("Conflicting enchantment"));
                                 } else {
                                     list.retain(|e| e.0 != ench_id);
                                     list.push((ench_id,
@@ -26005,20 +26004,20 @@ fn handle_client(stream: TcpStream, queue: LogQueue, world: World) {
                                     let _ = send_packet(&tx, true, 0x30,
                                         &window_items_payload_nbt(
                                             &inventory, &inv_nbt));
-                                    let _ = send_packet(&tx, true, 0x02, &chat_payload("Objet enchante !"));
+                                    let _ = send_packet(&tx, true, 0x02, &chat_payload("Item enchanted!"));
                                     broadcast_dim(&world, pdim, -1, 0x29, &sound_payload("random.levelup", px, py, pz, 1.0, 100));
                                 }
                             }
                         }
                     } else if cmd == "/trade" {
-                        let _ = send_packet(&tx, true, 0x02, &chat_payload("Villageois: 1 emeraude -> 3 pains | 5 charbons -> 1 emeraude"));
+                        let _ = send_packet(&tx, true, 0x02, &chat_payload("Villager: 1 emerald for 3 bread | 5 coal for 1 emerald"));
                     } else if cmd == "/save-all" {
                         if admin_op_level(&world, &name) < 4 {
-                            let _ = send_packet(&tx, true, 0x02, &chat_payload("Permission refusee: /save-all requiert op 4"));
+                            let _ = send_packet(&tx, true, 0x02, &chat_payload("Permission denied: /save-all requires operator level 4"));
                         } else if save_state(&world) {
-                            let _ = send_packet(&tx, true, 0x02, &chat_payload("Monde sauvegarde"));
+                            let _ = send_packet(&tx, true, 0x02, &chat_payload("World saved"));
                         } else {
-                            let _ = send_packet(&tx, true, 0x02, &chat_payload("Erreur: echec de la sauvegarde du monde"));
+                            let _ = send_packet(&tx, true, 0x02, &chat_payload("Failed to save the world"));
                         }
                     } else if cmd == "/op" || cmd == "/deop" || cmd == "/whitelist" || cmd == "/ban" || cmd == "/unban" || cmd == "/kick" {
                         let target = arg(1).to_string();
@@ -26029,27 +26028,27 @@ fn handle_client(stream: TcpStream, queue: LogQueue, world: World) {
                                 admin_eq_ci(&admin_op_entry_name(op_e), &name)
                             });
                             if !is_op {
-                                msg_out = "Permission refusee (op requis)".to_string();
+                                msg_out = "Permission denied: operator privileges required".to_string();
                             } else if cmd == "/op" && !target.is_empty() {
                                 if !g.ops.iter().any(|n| n == &target) { g.ops.push(target.clone()); }
-                                msg_out = format!("{} est op", target);
+                                msg_out = format!("{} is now an operator", target);
                             } else if cmd == "/deop" {
                                 g.ops.retain(|n| n != &target);
                                 msg_out = format!("{} is no longer an operator", target);
                             } else if cmd == "/whitelist" {
-                                if arg(1) == "on" { g.whitelist_on = true; msg_out = "Whitelist activee".to_string(); }
-                                else if arg(1) == "off" { g.whitelist_on = false; msg_out = "Whitelist desactivee".to_string(); }
-                                else if arg(1) == "add" && !arg(2).is_empty() { g.whitelist.push(arg(2).to_string()); msg_out = format!("{} whitelist", arg(2)); }
-                                else if arg(1) == "remove" { let t = arg(2).to_string(); g.whitelist.retain(|n| n != &t); msg_out = "Retire de la whitelist".to_string(); }
+                                if arg(1) == "on" { g.whitelist_on = true; msg_out = "Whitelist enabled".to_string(); }
+                                else if arg(1) == "off" { g.whitelist_on = false; msg_out = "Whitelist disabled".to_string(); }
+                                else if arg(1) == "add" && !arg(2).is_empty() { g.whitelist.push(arg(2).to_string()); msg_out = format!("Added {} to the whitelist", arg(2)); }
+                                else if arg(1) == "remove" { let t = arg(2).to_string(); g.whitelist.retain(|n| n != &t); msg_out = "Removed from the whitelist".to_string(); }
                                 else { msg_out = format!("Whitelist: {}", g.whitelist.join(", ")); }
                             } else if cmd == "/ban" && !target.is_empty() {
                                 if !g.bans.iter().any(|n| n == &target) { g.bans.push(target.clone()); }
-                                msg_out = format!("{} banni", target);
+                                msg_out = format!("Banned {}", target);
                             } else if cmd == "/unban" {
                                 g.bans.retain(|n| n != &target);
-                                msg_out = format!("{} debanni", target);
+                                msg_out = format!("Unbanned {}", target);
                             } else if cmd == "/kick" {
-                                msg_out = format!("Kick demande: {}", target);
+                                msg_out = format!("Kick requested for {}", target);
                             }
                             g.dirty = true; g.dirty_seq = g.dirty_seq.wrapping_add(1);
                         }
@@ -26075,7 +26074,7 @@ fn handle_client(stream: TcpStream, queue: LogQueue, world: World) {
                             e.clone()
                         };
                         broadcast(&world, -1, 0x3E, &admin_team_payload(&team, 0, &admin_default_team(&team), &members));
-                        let _ = send_packet(&tx, true, 0x02, &chat_payload(&format!("Equipe {}: {}", team, members.join(", "))));
+                        let _ = send_packet(&tx, true, 0x02, &chat_payload(&format!("Team {}: {}", team, members.join(", "))));
                     } else if cmd == "/give" && false {
                         let _ = send_packet(&tx, true, 0x02, &chat_payload(""));
                     } else if cmd == "/gamerule" {
@@ -26096,7 +26095,7 @@ fn handle_client(stream: TcpStream, queue: LogQueue, world: World) {
                                     g.dirty = true; g.dirty_seq = g.dirty_seq.wrapping_add(1);
                                     out = format!("{} = {}", arg(1), arg(2));
                                 } else {
-                                    out = format!("Gamerule invalide: {} = {}", arg(1), arg(2));
+                                    out = format!("Invalid game rule: {} = {}", arg(1), arg(2));
                                 }
                             }
                         }
@@ -26107,12 +26106,12 @@ fn handle_client(stream: TcpStream, queue: LogQueue, world: World) {
                             let mut g = world.lock();
                             if arg(1) == "set" {
                                 g.worldborder = arg(2).parse::<f64>().unwrap_or(1000.0).clamp(1.0, 29999984.0);
-                                out = format!("Worldborder: {} blocs", g.worldborder);
+                                out = format!("World border: {} blocks", g.worldborder);
                             } else if arg(1) == "add" {
                                 g.worldborder = (g.worldborder + arg(2).parse::<f64>().unwrap_or(0.0)).clamp(1.0, 29999984.0);
-                                out = format!("Worldborder: {} blocs", g.worldborder);
+                                out = format!("World border: {} blocks", g.worldborder);
                             } else {
-                                out = format!("Worldborder actuelle: {} blocs", g.worldborder);
+                                out = format!("Current world border: {} blocks", g.worldborder);
                             }
                         }
                         // v11 w21: paquet 0x44 action 0 SET_SIZE (v10 envoyait action 3 fausse)
@@ -26131,20 +26130,20 @@ fn handle_client(stream: TcpStream, queue: LogQueue, world: World) {
                                 g.achievements.push(key.clone());
                             }
                         }
-                        broadcast(&world, -1, 0x02, &chat_payload(&format!("{} a obtenu le succes [{}]", name, arg(2))));
+                        broadcast(&world, -1, 0x02, &chat_payload(&format!("{} earned the achievement [{}]", name, arg(2))));
                     } else if cmd == "/stats" {
                         let out = if arg(1) == "set" && !arg(2).is_empty() && !arg(3).is_empty() {
                             let val = arg(4).parse::<i32>().unwrap_or(0);
                             let mut g = world.lock();
                             let ok = bridge::entities::stats_live_update(&mut g.stats_live, arg(2), arg(3), val);
                             if ok { format!("Stats {} -> {} ({})", arg(2), arg(3), val) }
-                            else { "Type stats invalide".to_string() }
+                            else { "Invalid stat type".to_string() }
                         } else {
                             let g = world.lock();
                             let mut sp: Vec<String> = Vec::new();
                             for (k, v) in g.stats.iter() { sp.push(format!("{}={}", k, v)); }
                             if sp.is_empty() {
-                                format!("Stats: aucune (last={})", g.stats_live.last_value)
+                                format!("Stats: none (last={})", g.stats_live.last_value)
                             } else {
                                 format!("Stats: {}", sp.join(" "))
                             }
@@ -26161,9 +26160,9 @@ fn handle_client(stream: TcpStream, queue: LogQueue, world: World) {
                                 .map(|pl| Arc::clone(&pl.tx)).collect()
                         };
                         for t in txs.iter() {
-                            let _ = send_packet(t, true, 0x02, &chat_payload(&format!("{} vous chuchote: {}", name, text)));
+                            let _ = send_packet(t, true, 0x02, &chat_payload(&format!("{} whispers to you: {}", name, text)));
                         }
-                        let _ = send_packet(&tx, true, 0x02, &chat_payload(&format!("A {}: {}", target, text)));
+                        let _ = send_packet(&tx, true, 0x02, &chat_payload(&format!("You whisper to {}: {}", target, text)));
                     } else if cmd == "/title" {
                         // /title [cible] title|subtitle|actionbar <texte>
                         let mut action: u32 = 0;
@@ -26180,7 +26179,7 @@ fn handle_client(stream: TcpStream, queue: LogQueue, world: World) {
                         write_varint(&mut payload, action);
                         write_string(&mut payload, &format!("{{\"text\":\"{}\"}}", json_escape(&text)));
                         broadcast(&world, -1, 0x45, &payload);
-                    } else if cmd == "/inventaire" {
+                    } else if cmd == "/inventory" || cmd == "/inventaire" {
                         let mut summary: Vec<String> = Vec::new();
                         for slot in inventory.iter() {
                             if slot.0 > 0 {
@@ -26189,7 +26188,7 @@ fn handle_client(stream: TcpStream, queue: LogQueue, world: World) {
                         }
                         let _ = send_packet(&tx, true, 0x30, &window_items_payload(&inventory));
                         let _ = send_packet(&tx, true, 0x02, &chat_payload(
-                            &format!("Inventaire: {}", summary.join(" "))));
+                            &format!("Inventory: {}", summary.join(" "))));
                     } else if cmd == "/tellraw" {
                         let text = parts[2..].join(" ");
                         broadcast(&world, -1, 0x02, &chat_payload(&text));
@@ -26209,7 +26208,7 @@ fn handle_client(stream: TcpStream, queue: LogQueue, world: World) {
                         for (bx,by,bz,st) in blocks.iter() {
                             set_block_dim(&world, pdim, dx + (bx - x1.min(x2)), dy + (by - y1.min(y2)), dz + (bz - z1.min(z2)), *st);
                         }
-                        let _ = send_packet(&tx, true, 0x02, &chat_payload(&format!("{} blocs clones", blocks.len())));
+                        let _ = send_packet(&tx, true, 0x02, &chat_payload(&format!("Cloned {} blocks", blocks.len())));
                     } else if cmd == "/testfor" || cmd == "/testforblock" || cmd == "/testforblocks" {
                         let found = if cmd == "/testfor" {
                             let g = world.lock();
@@ -26217,10 +26216,10 @@ fn handle_client(stream: TcpStream, queue: LogQueue, world: World) {
                         } else {
                             block_at_dim(&world, pdim, arg(1).parse::<i32>().unwrap_or(0), arg(2).parse::<i32>().unwrap_or(64), arg(3).parse::<i32>().unwrap_or(0)) >> 4 == arg(4).parse::<u16>().unwrap_or(1)
                         };
-                        let _ = send_packet(&tx, true, 0x02, &chat_payload(if found { "Test reussi" } else { "Test echoue" }));
+                        let _ = send_packet(&tx, true, 0x02, &chat_payload(if found { "Test passed" } else { "Test failed" }));
                     } else if cmd == "/execute" {
                         // /execute <cible> ~ ~ ~ <commande...> simplifie: re-dispatch chat
-                        let _ = send_packet(&tx, true, 0x02, &chat_payload("Execute simplifie: utilisez la commande directement"));
+                        let _ = send_packet(&tx, true, 0x02, &chat_payload("Simplified execution: run the command directly"));
                     } else if cmd == "/replaceitem" {
                         if let Some(rc) = bridge::entities::replaceitem_live_parse(&msg) {
                             let item_id = match rc.item_name.parse::<i16>() {
@@ -26257,9 +26256,9 @@ fn handle_client(stream: TcpStream, queue: LogQueue, world: World) {
                             let _ = send_packet(&tx, true, 0x02, &chat_payload("Usage: /replaceitem entity|block ..."));
                         }
                     } else if cmd == "/spreadplayers" {
-                        let _ = send_packet(&tx, true, 0x02, &chat_payload("Spreadplayers simplifie (non applique)"));
+                        let _ = send_packet(&tx, true, 0x02, &chat_payload("Spreadplayers is unavailable here. No players were moved."));
                     } else if cmd == "/trigger" {
-                        let _ = send_packet(&tx, true, 0x02, &chat_payload("Trigger: aucun objectif trigger actif"));
+                        let _ = send_packet(&tx, true, 0x02, &chat_payload("Trigger: no active trigger objective"));
                     } else if cmd == "/ban-ip" || cmd == "/banlist"
                         || cmd == "/pardon" || cmd == "/pardon-ip" {
                         let out = {
@@ -26270,7 +26269,7 @@ fn handle_client(stream: TcpStream, queue: LogQueue, world: World) {
                                 g.banned_ips.retain(|n| n != &t);
                                 g.ban_ip_reasons.remove(&t);
                                 g.dirty = true; g.dirty_seq = g.dirty_seq.wrapping_add(1);
-                                format!("{} pardonne", t)
+                                format!("Unbanned {}", t)
                             } else if cmd == "/ban-ip" {
                                 // Vanilla accepte un joueur en ligne
                                 // ou une IP directe.
@@ -26288,9 +26287,9 @@ fn handle_client(stream: TcpStream, queue: LogQueue, world: World) {
                                         ip.clone(), reason);
                                 }
                                 g.dirty = true; g.dirty_seq = g.dirty_seq.wrapping_add(1);
-                                format!("IP {} bannie", ip)
+                                format!("Banned IP address {}", ip)
                             } else if arg(1) == "ips" {
-                                format!("IP bannies: {}",
+                                format!("Banned IP addresses: {}",
                                     g.banned_ips.join(", "))
                             } else {
                                 format!("Bans: {}", g.bans.join(", "))
@@ -26298,25 +26297,25 @@ fn handle_client(stream: TcpStream, queue: LogQueue, world: World) {
                         };
                         let _ = send_packet(&tx, true, 0x02, &chat_payload(&out));
                     } else if cmd == "/defaultgamemode" {
-                        let _ = send_packet(&tx, true, 0x02, &chat_payload("Gamemode par defaut: creatif"));
+                        let _ = send_packet(&tx, true, 0x02, &chat_payload("Default game mode: creative"));
                     } else if cmd == "/save-off" || cmd == "/save-on" {
                         if admin_op_level(&world, &name) < 4 {
-                            let _ = send_packet(&tx, true, 0x02, &chat_payload(&format!("Permission refusee: {} requiert op 4", cmd)));
+                            let _ = send_packet(&tx, true, 0x02, &chat_payload(&format!("Permission denied: {} requires operator level 4", cmd)));
                         } else {
                             { let mut g = world.lock(); g.autosave_on = cmd == "/save-on"; }
-                            let _ = send_packet(&tx, true, 0x02, &chat_payload(if cmd == "/save-on" { "Autosave activee" } else { "Autosave desactivee" }));
+                            let _ = send_packet(&tx, true, 0x02, &chat_payload(if cmd == "/save-on" { "Autosave enabled" } else { "Autosave disabled" }));
                         }
                     } else if cmd == "/stop" {
                         if admin_op_level(&world, &name) < 4 {
-                            let _ = send_packet(&tx, true, 0x02, &chat_payload("Permission refusee: /stop requiert op 4"));
+                            let _ = send_packet(&tx, true, 0x02, &chat_payload("Permission denied: /stop requires operator level 4"));
                         } else {
                             { let mut g = world.lock(); g.autosave_on = false; }
                             let ok = save_state(&world);
                             if ok {
-                                let _ = send_packet(&tx, true, 0x02, &chat_payload("Arret du serveur (monde sauvegarde)"));
+                                let _ = send_packet(&tx, true, 0x02, &chat_payload("Stopping server (world saved)"));
                                 println!("[stop] World saved. Clean shutdown");
                             } else {
-                                let _ = send_packet(&tx, true, 0x02, &chat_payload("Arret du serveur (ATTENTION: echec de la sauvegarde)"));
+                                let _ = send_packet(&tx, true, 0x02, &chat_payload("Stopping server (WARNING: save failed)"));
                                 eprintln!("[stop] WARNING: failed to save during shutdown");
                             }
                             net::drain(&tx);
@@ -26344,14 +26343,14 @@ fn handle_client(stream: TcpStream, queue: LogQueue, world: World) {
                     } else if cmd == "/plugins" {
                         if arg(1) == "reload" {
                             let n = load_plugins(&world);
-                            let _ = send_packet(&tx, true, 0x02, &chat_payload(&format!("Plugins recharges: {} regles (.aura/.txt)", n)));
+                            let _ = send_packet(&tx, true, 0x02, &chat_payload(&format!("Reloaded plugins: {} rules (.aura/.txt)", n)));
                         } else {
                             let n = { let g = world.lock(); g.plugins.plugins.iter().map(|p| p.rules.len()).sum::<usize>() };
-                            let _ = send_packet(&tx, true, 0x02, &chat_payload(&format!("Plugins: {} regles actives (/plugins reload)", n)));
+                            let _ = send_packet(&tx, true, 0x02, &chat_payload(&format!("Plugins: {} active rules (/plugins reload)", n)));
                         }
                     } else if cmd == "/perm" {
                         if admin_op_level(&world, &name) < 4 {
-                            let _ = send_packet(&tx, true, 0x02, &chat_payload("Permission refusee: /perm requiert op 4"));
+                            let _ = send_packet(&tx, true, 0x02, &chat_payload("Permission denied: /perm requires operator level 4"));
                         } else {
                             let mut g = world.lock();
                             let target = arg(2).to_string();
@@ -26361,12 +26360,12 @@ fn handle_client(stream: TcpStream, queue: LogQueue, world: World) {
                                 if !v.iter().any(|n| n == &node) { v.push(node.clone()); }
                                 g.dirty = true; g.dirty_seq = g.dirty_seq.wrapping_add(1);
                                 drop(g);
-                                let _ = send_packet(&tx, true, 0x02, &chat_payload(&format!("Perm {} accordee a {}", node, target)));
+                                let _ = send_packet(&tx, true, 0x02, &chat_payload(&format!("Granted permission {} to {}", node, target)));
                             } else if arg(1) == "remove" {
                                 if let Some(v) = g.perms.get_mut(&target) { v.retain(|n| n != &node); }
                                 g.dirty = true; g.dirty_seq = g.dirty_seq.wrapping_add(1);
                                 drop(g);
-                                let _ = send_packet(&tx, true, 0x02, &chat_payload(&format!("Perm {} retiree a {}", node, target)));
+                                let _ = send_packet(&tx, true, 0x02, &chat_payload(&format!("Revoked permission {} from {}", node, target)));
                             } else {
                                 let list = match g.perms.get(&target) { Some(v) => v.join(", "), None => String::new() };
                                 drop(g);
@@ -26388,16 +26387,16 @@ fn handle_client(stream: TcpStream, queue: LogQueue, world: World) {
                     } else if cmd == "/ignore" {
                         let target = arg(1).to_string();
                         if !v20_valid_username(&target) {
-                            let _ = send_packet(&tx, true, 0x02, &chat_payload("Usage: /ignore <joueur>"));
+                            let _ = send_packet(&tx, true, 0x02, &chat_payload("Usage: /ignore <player>"));
                         } else {
                             let now_ignored = {
                                 let mut g = world.lock();
                                 bridge::entities::ignore_live_toggle(&mut g.ignore_live, &name, &target)
                             };
                             let txt = if now_ignored {
-                                format!("Vous ignorez maintenant {}", target)
+                                format!("You are now ignoring {}", target)
                             } else {
-                                format!("Vous n'ignorez plus {}", target)
+                                format!("You are no longer ignoring {}", target)
                             };
                             let _ = send_packet(&tx, true, 0x02, &chat_payload(&txt));
                         }
@@ -26409,12 +26408,12 @@ fn handle_client(stream: TcpStream, queue: LogQueue, world: World) {
                         let count = arg(2).parse::<i32>().unwrap_or(1).clamp(1, 640);
                         if item_id > 0 {
                             spawn_drop_stack(&world, item_id, 0, count, 0, px, py + 0.5, pz, pdim, 10, 0.0, 0.2, 0.0);
-                            let _ = send_packet(&tx, true, 0x02, &chat_payload(&format!("Donne {} x{}", item_id, count)));
+                            let _ = send_packet(&tx, true, 0x02, &chat_payload(&format!("Gave {} x{}", item_id, count)));
                         } else {
-                            let _ = send_packet(&tx, true, 0x02, &chat_payload("Usage: /donner <id|nom> [n]"));
+                            let _ = send_packet(&tx, true, 0x02, &chat_payload("Usage: /give <id|name> [count]"));
                         }
                     } else if cmd == "/help" || cmd == "/aide" {
-                        let _ = send_packet(&tx, true, 0x02, &chat_payload("Commandes: /aide /help /tp /give /donner /gamemode /time /weather /xp /heal /feed /kill /nether /overworld /end /summon /vehicle /setblock /fill /clear /seed /list /me /say /tell /ignore /enchant /trade /save-all /op /whitelist /ban /kick /scoreboard /team /stats /replaceitem /particle /playsound /debug /blockdata /entitydata /tps /tpsbar /profiler /loopspawn"));
+                        let _ = send_packet(&tx, true, 0x02, &chat_payload("Commands: /help /tp /give /inventory /gamemode /time /weather /xp /heal /feed /kill /nether /overworld /end /summon /vehicle /setblock /fill /clear /seed /list /me /say /tell /ignore /enchant /trade /save-all /op /whitelist /ban /kick /scoreboard /team /stats /replaceitem /particle /playsound /debug /blockdata /entitydata /tps /tpsbar /profiler /loopspawn"));
                     } else if !msg.is_empty() && msg.len() <= 256 {
                         let mut e = plugin_snapshot(&world, "chat", &name, px as i64, py as i64, pz as i64, pdim as i64);
                         e.msg = msg.clone();
@@ -27206,7 +27205,7 @@ fn handle_client(stream: TcpStream, queue: LogQueue, world: World) {
                         if admin_op_level(&world, &name) >= 2 && gamemode == 1 {
                             let _ = send_packet(&tx, true, 0x35, &admin_cmdblock_payload(&world, pdim, x, y, z));
                         } else {
-                            let _ = send_packet(&tx, true, 0x02, &chat_payload("Command block: op niveau 2 + creatif requis"));
+                            let _ = send_packet(&tx, true, 0x02, &chat_payload("Command blocks require operator level 2 and creative mode"));
                         }
                     } else if use_id == 84 {
                         // v16 jukebox : disque 2256..2267 insere (meta),
@@ -27250,7 +27249,7 @@ fn handle_client(stream: TcpStream, queue: LogQueue, world: World) {
                             let mut g = world.lock();
                             g.chests.entry((x, y, z, pdim)).or_insert_with(|| vec![(-1, 0, 0, 0); 27]).clone()
                         };
-                        let _ = send_packet(&tx, true, 0x2D, &open_window_payload(1, "minecraft:chest", "Boite de Shulker", 27));
+                        let _ = send_packet(&tx, true, 0x2D, &open_window_payload(1, "minecraft:chest", "Shulker Box", 27));
                         let _ = send_packet(&tx, true, 0x30, &window_items_generic(1, &slots, 27));
                     } else if use_id == 54 || use_id == 146 {
                         // Coffre simple (27) ou double coffre adjacent (54)
@@ -27275,7 +27274,7 @@ fn handle_client(stream: TcpStream, queue: LogQueue, world: World) {
                                 s1
                             };
                             if slots.len() < 54 { slots.resize(54, (-1, 0, 0, 0)); }
-                            let _ = send_packet(&tx, true, 0x2D, &open_window_payload(11, "minecraft:chest", "Double coffre", 54));
+                            let _ = send_packet(&tx, true, 0x2D, &open_window_payload(11, "minecraft:chest", "Large Chest", 54));
                             let _ = send_packet(&tx, true, 0x30, &window_items_generic(11, &slots, 54));
                         } else {
                             open_kind = 1;
@@ -27291,7 +27290,7 @@ fn handle_client(stream: TcpStream, queue: LogQueue, world: World) {
                                 }
                                 entry.clone()
                             };
-                            let _ = send_packet(&tx, true, 0x2D, &open_window_payload(1, "minecraft:chest", "Coffre", 27));
+                            let _ = send_packet(&tx, true, 0x2D, &open_window_payload(1, "minecraft:chest", "Chest", 27));
                             let _ = send_packet(&tx, true, 0x30, &window_items_generic(1, &slots, 27));
                         }
                     } else if use_id == 23 || use_id == 158 {
@@ -27305,7 +27304,7 @@ fn handle_client(stream: TcpStream, queue: LogQueue, world: World) {
                             entry.iter().take(9).cloned().collect::<Vec<(i16, u8, i16, i32)>>()
                         };
                         let wtype = if target_id == 23 { "minecraft:dispenser" } else { "minecraft:dropper" };
-                        let wtitle = if target_id == 23 { "Distributeur" } else { "Dropper" };
+                        let wtitle = if target_id == 23 { "Dispenser" } else { "Dropper" };
                         let _ = send_packet(&tx, true, 0x2D, &open_window_payload(12, wtype, wtitle, 9));
                         let _ = send_packet(&tx, true, 0x30, &window_items_generic(12, &slots, 9));
                     } else if use_id == 154 {
@@ -27318,13 +27317,13 @@ fn handle_client(stream: TcpStream, queue: LogQueue, world: World) {
                             if entry.len() < 5 { entry.resize(5, (-1, 0, 0, 0)); }
                             entry.iter().take(5).cloned().collect::<Vec<(i16, u8, i16, i32)>>()
                         };
-                        let _ = send_packet(&tx, true, 0x2D, &open_window_payload(13, "minecraft:hopper", "Entonnoir", 5));
+                        let _ = send_packet(&tx, true, 0x2D, &open_window_payload(13, "minecraft:hopper", "Hopper", 5));
                         let _ = send_packet(&tx, true, 0x30, &window_items_generic(13, &slots, 5));
                     } else if newer::is_barrel(use_id) {
                         open_kind = 1;
                         open_pos = (x, y, z);
                         let slots = { let mut g = world.lock(); g.chests.entry((x, y, z, pdim)).or_insert_with(|| vec![(-1, 0, 0, 0); 27]).clone() };
-                        let _ = send_packet(&tx, true, 0x2D, &open_window_payload(1, "minecraft:chest", "Tonneau", 27));
+                        let _ = send_packet(&tx, true, 0x2D, &open_window_payload(1, "minecraft:chest", "Barrel", 27));
                         let _ = send_packet(&tx, true, 0x30, &window_items_generic(1, &slots, 27));
                     } else if use_id == 140 && inventory.get(36 + held).and_then(|s| newer::potted(s.0, s.2)).is_some() {
                         // Une plante recente mise en pot.
@@ -27347,7 +27346,7 @@ fn handle_client(stream: TcpStream, queue: LogQueue, world: World) {
                             let st = match g.furnace_state.get(&(x, y, z, pdim)) { Some(v) => *v, None => (0, 0, 0, 0) };
                             (entry, st)
                         };
-                        let _ = send_packet(&tx, true, 0x2D, &open_window_payload(2, "minecraft:furnace", "Four", 3));
+                        let _ = send_packet(&tx, true, 0x2D, &open_window_payload(2, "minecraft:furnace", "Furnace", 3));
                         let _ = send_packet(&tx, true, 0x30, &window_items_generic(2, &slots, 3));
                         for (prop, val) in rules::gameplay::furnace_window_props(fst.0, fst.2, fst.1).iter() {
                             send_window_property(&tx, 2, *prop, *val);
@@ -27362,7 +27361,7 @@ fn handle_client(stream: TcpStream, queue: LogQueue, world: World) {
                         if combat::is_axe(item) && use_name.starts_with("waxed_") { advancements::did(&world, eid, "wax_off"); }
                         if pdim == -1 && block_at_dim(&world, pdim, x, y, z) >> 4 == newer::block_id("respawn_anchor") && item != 89 {
                             spawn_dim = -1; spawn_x = x; spawn_y = y; spawn_z = z; spawn_forced = false; has_spawnpoint = true;
-                            let _ = send_packet(&tx, true, 0x02, &chat_payload("Point de reapparition defini"));
+                            let _ = send_packet(&tx, true, 0x02, &chat_payload("Respawn point set"));
                         }
                         let _ = send_packet(&tx, true, 0x30, &window_items_payload_nbt(&inventory, &inv_nbt));
                     } else if let Some((kind, screen, title, size)) = stations::window(use_id, modern_client) {
@@ -27377,7 +27376,7 @@ fn handle_client(stream: TcpStream, queue: LogQueue, world: World) {
                     } else if use_id == 58 {
                         open_kind = 3;
                         open_pos = (x, y, z);
-                        let _ = send_packet(&tx, true, 0x2D, &open_window_payload(3, "minecraft:crafting_table", "Etabli", 0));
+                        let _ = send_packet(&tx, true, 0x2D, &open_window_payload(3, "minecraft:crafting_table", "Crafting Table", 0));
                         let mut all: Vec<(i16, u8, i16, i32)> = vec![(-1, 0, 0, 0); 10];
                         for i in 0..9usize {
                             if let (Some(dst), Some(src)) = (all.get_mut(i + 1), craft_grid.get(i)) {
@@ -27395,7 +27394,7 @@ fn handle_client(stream: TcpStream, queue: LogQueue, world: World) {
                         } } }
                         let item0 = match ench_slots.get(0) { Some(v) => v.0, None => -1 };
                         let offers = enchant_offers(item0, books, ench_seed);
-                        let _ = send_packet(&tx, true, 0x2D, &open_window_payload(4, "minecraft:enchanting_table", "Enchantement", 2));
+                        let _ = send_packet(&tx, true, 0x2D, &open_window_payload(4, "minecraft:enchanting_table", "Enchanting Table", 2));
                         let _ = send_packet(&tx, true, 0x30, &window_items_generic(4, &ench_slots, 2));
                         for i in 0..3usize {
                             if let Some(o) = offers.get(i) {
@@ -27414,7 +27413,7 @@ fn handle_client(stream: TcpStream, queue: LogQueue, world: World) {
                             let bt = match g.brew_timer.get(&(x, y, z, pdim)) { Some(v) => *v, None => 0 };
                             (entry, bt)
                         };
-                        let _ = send_packet(&tx, true, 0x2D, &open_window_payload(5, "minecraft:brewing_stand", "Alambic", 4));
+                        let _ = send_packet(&tx, true, 0x2D, &open_window_payload(5, "minecraft:brewing_stand", "Brewing Stand", 4));
                         let _ = send_packet(&tx, true, 0x30, &window_items_generic(5, &slots, 4));
                         send_window_property(&tx, 5, 0, (400 - btimer).max(0) as i16);
                     } else if use_id == 130 {
@@ -27427,7 +27426,7 @@ fn handle_client(stream: TcpStream, queue: LogQueue, world: World) {
                                 .or_insert_with(|| vec![(-1, 0, 0, 0); 27]);
                             entry.clone()
                         };
-                        let _ = send_packet(&tx, true, 0x2D, &open_window_payload(10, "minecraft:ender_chest", "Coffre de l'Ender", 27));
+                        let _ = send_packet(&tx, true, 0x2D, &open_window_payload(10, "minecraft:ender_chest", "Ender Chest", 27));
                         let _ = send_packet(&tx, true, 0x30, &window_items_generic(10, &slots, 27));
                         broadcast_dim(&world, pdim, -1, 0x29, &sound_payload("random.chestopen", x as f64, y as f64, z as f64, 0.5, 80));
                     } else if use_id == 145 {
@@ -27435,7 +27434,7 @@ fn handle_client(stream: TcpStream, queue: LogQueue, world: World) {
                         open_kind = 8;
                         open_pos = (x, y, z);
                         anvil_slots = vec![(-1, 0, 0, 0); 3];
-                        let _ = send_packet(&tx, true, 0x2D, &open_window_payload(8, "minecraft:anvil", "Enclume", 3));
+                        let _ = send_packet(&tx, true, 0x2D, &open_window_payload(8, "minecraft:anvil", "Anvil", 3));
                         let _ = send_packet(&tx, true, 0x30, &window_items_generic(8, &anvil_slots, 3));
                     } else if use_id == newer::block_id("smithing_table") {
                         // Table de forge : gabarit, piece, lingot, resultat.
@@ -27446,7 +27445,7 @@ fn handle_client(stream: TcpStream, queue: LogQueue, world: World) {
                         let (kind, size) = if modern_client { ("minecraft:smithing", 4u8) } else { ("minecraft:hopper", 5u8) };
                         anvil_slots = vec![(-1, 0, 0, 0); size as usize];
                         anvil_nbt = vec![Vec::new(); size as usize];
-                        let _ = send_packet(&tx, true, 0x2D, &open_window_payload(15, kind, "Table de forge", size));
+                        let _ = send_packet(&tx, true, 0x2D, &open_window_payload(15, kind, "Smithing Table", size));
                         let _ = send_packet(&tx, true, 0x30, &window_items_generic(15, &anvil_slots, size as usize));
                     } else if use_id == 138 {
                         // v18 balise: fenetre 1 slot paiement, effet zone
@@ -27454,13 +27453,13 @@ fn handle_client(stream: TcpStream, queue: LogQueue, world: World) {
                         open_kind = 9;
                         open_pos = (x, y, z);
                         beacon_slots = vec![(-1, 0, 0, 0); 1];
-                        let _ = send_packet(&tx, true, 0x2D, &open_window_payload(9, "minecraft:beacon", "Balise", 1));
+                        let _ = send_packet(&tx, true, 0x2D, &open_window_payload(9, "minecraft:beacon", "Beacon", 1));
                         let _ = send_packet(&tx, true, 0x30, &window_items_generic(9, &beacon_slots, 1));
                     } else if newer::like(use_id) == 26 && pdim != 0 {
                         // v26 vanilla: lit explose Nether/End (puissance 5 + feu).
                         set_block_dim(&world, pdim, x, y, z, 0);
                         explode_with_power(&world, pdim, x, y, z, 5.0, true);
-                        broadcast(&world, -1, 0x02, &chat_payload("Le lit explose !"));
+                        broadcast(&world, -1, 0x02, &chat_payload("The bed exploded!"));
                     } else if newer::like(use_id) == 26 {
                         // v26 lit Overworld: night/thunder/monsters/distance/0x0A Use Bed
                         let (wtime, is_thunder, monster_near) = {
@@ -27491,14 +27490,14 @@ fn handle_client(stream: TcpStream, queue: LogQueue, world: World) {
                             tp.extend_from_slice(&0i64.to_be_bytes());
                             tp.extend_from_slice(&bout.morning_time.to_be_bytes());
                             broadcast_dim(&world, pdim, -1, 0x03, &tp);
-                            broadcast(&world, -1, 0x02, &chat_payload(&format!("{} dort, le jour se leve", name)));
+                            broadcast(&world, -1, 0x02, &chat_payload(&format!("{} went to sleep. The sun rises.", name)));
                         } else {
                             let msg = match bout.status {
-                                1 => "Impossible de dormir dans cette dimension",
-                                2 => "Vous ne pouvez dormir que la nuit",
-                                3 => "Le lit est trop loin",
-                                4 => "Des monstres sont proches",
-                                _ => "Impossible de dormir maintenant",
+                                1 => "You cannot sleep in this dimension",
+                                2 => "You can only sleep at night",
+                                3 => "This bed is too far away",
+                                4 => "There are monsters nearby",
+                                _ => "You cannot sleep right now",
                             };
                             let _ = send_packet(&tx, true, 0x02, &chat_payload(msg));
                         }
@@ -27736,7 +27735,7 @@ fn handle_client(stream: TcpStream, queue: LogQueue, world: World) {
                             let item_nbt = match inv_nbt.get(36 + held) { Some(v) => v.clone(), None => Vec::new() };
                             let denied = item == 137 && !(admin_op_level(&world, &name) >= 2 && gamemode == 1);
                             let placed = if denied {
-                                let _ = send_packet(&tx, true, 0x02, &chat_payload("Command block: op niveau 2 + creatif requis"));
+                                let _ = send_packet(&tx, true, 0x02, &chat_payload("Command blocks require operator level 2 and creative mode"));
                                 None
                             } else {
                                 blocks::place(&world, pdim, (x, y, z), face, cursor_y, held_slot, &item_nbt, (px, py, pz), pyaw)
@@ -29016,7 +29015,7 @@ fn handle_client(stream: TcpStream, queue: LogQueue, world: World) {
                             };
                             open_kind = 1;
                             open_pos = (target_eid, -999, 0);
-                            let _ = send_packet(&tx, true, 0x2D, &open_window_payload(1, "minecraft:chest", "Wagonnet de stockage", 27));
+                            let _ = send_packet(&tx, true, 0x2D, &open_window_payload(1, "minecraft:chest", "Minecart with Chest", 27));
                             let _ = send_packet(&tx, true, 0x30, &window_items_generic(1, &slots, 27));
                         } else if cart_item == 408 {
                             let slots = {
@@ -29026,7 +29025,7 @@ fn handle_client(stream: TcpStream, queue: LogQueue, world: World) {
                             };
                             open_kind = 13;
                             open_pos = (target_eid, -999, 0);
-                            let _ = send_packet(&tx, true, 0x2D, &open_window_payload(13, "minecraft:hopper", "Wagonnet entonnoir", 5));
+                            let _ = send_packet(&tx, true, 0x2D, &open_window_payload(13, "minecraft:hopper", "Minecart with Hopper", 5));
                             let _ = send_packet(&tx, true, 0x30, &window_items_generic(13, &slots, 5));
                         } else if cart_item == 343 && held_id_v == 263 {
                             {
@@ -29284,7 +29283,7 @@ fn handle_client(stream: TcpStream, queue: LogQueue, world: World) {
                                 trade_eid = target_eid;
                                 trade_offer = 0;
                                 trade_slots = vec![(-1, 0, 0, 0); 3];
-                                let _ = send_packet(&tx, true, 0x2D, &open_window_payload(6, "minecraft:villager", "Villageois", 3));
+                                let _ = send_packet(&tx, true, 0x2D, &open_window_payload(6, "minecraft:villager", "Villager", 3));
                                 let _ = send_packet(&tx, true, 0x3F, &trade_list_payload_entity(&world, trade_eid));
                                 let _ = send_packet(&tx, true, 0x30, &window_items_generic(6, &trade_slots, 3));
                             }
@@ -29391,7 +29390,7 @@ fn handle_client(stream: TcpStream, queue: LogQueue, world: World) {
                     } else {
                         if has_spawnpoint && !spawn_forced {
                             let _ = send_packet(&tx, true, 0x02,
-                                &chat_payload("Votre lit est absent ou obstrue"));
+                                &chat_payload("Your bed is missing or obstructed"));
                             has_spawnpoint = false;
                         }
                         pdim = 0;
@@ -29856,7 +29855,7 @@ fn handle_client(stream: TcpStream, queue: LogQueue, world: World) {
                                         }
                                         let _ = send_packet(&tx, true, 0x2F,
                                             &set_slot_payload_nbt(0, (36 + held) as i16, (387, 1, 0, 0), &enc));
-                                        let _ = send_packet(&tx, true, 0x02, &chat_payload("Livre signe"));
+                                        let _ = send_packet(&tx, true, 0x02, &chat_payload("Signed Book"));
                                     } else {
                                         let edited_nbt = rules::gameplay::book_edit_nbt(&parsed.book_pages);
                                         let enc = rules::gameplay::item_nbt_encode(&edited_nbt);
@@ -29985,7 +29984,7 @@ fn cleanup(world: &World, eid: i32, uuid: &str, queue: &LogQueue, name: &str) {
     write_varint(&mut payload, eid as u32);
     broadcast(world, -1, 0x13, &payload);
     broadcast(world, -1, 0x38, &player_list_remove_payload(uuid));
-    broadcast(world, -1, 0x02, &chat_payload(&format!("{} a quitte le jeu", name)));
+    broadcast(world, -1, 0x02, &chat_payload(&format!("{} left the game", name)));
     log(queue, format!("[{}] disconnected", name));
 }
 
@@ -30220,7 +30219,7 @@ fn require_op_chat(world: &World, tx: &Arc<net::Link>,
                    name: &str, cmd: &str, required: i32) -> bool {
     if admin_op_level(world, name) < required {
         let _ = send_packet(tx, true, 0x02, &chat_payload(&format!(
-            "Permission refusee : {} requiert op niveau {}", cmd, required)));
+            "Permission denied: {} requires operator level {}", cmd, required)));
         false
     } else {
         true
@@ -33530,7 +33529,7 @@ fn village_siege_tick(world: &World, counter: u64, time: i64, difficulty: i32, p
         let y = edits_ground(x, z);
         spawn_mob(world, 54, x, y, z, dim);
     }
-    broadcast(world, -1, 0x02, &chat_payload("Siege zombie sur le village !"));
+    broadcast(world, -1, 0x02, &chat_payload("A zombie siege has begun in the village!"));
 }
 
 // Zombies contre villageois, et golem contre le joueur mal vu.
@@ -34345,19 +34344,19 @@ fn v20_compass_clock_msg(item: i16, dim: i32, time: i64,
                          spawn: (i32, i32, i32),
                          px: f64, pz: f64) -> String {
     if dim != 0 {
-        let where_ = if dim == -1 { "dans le Nether" }
-                     else { "dans l'End" };
+        let where_ = if dim == -1 { "in the Nether" }
+                     else { "in the End" };
         return if item == 347 {
-            format!("Horloge dereglee {}", where_)
+            format!("The clock does not work {}", where_)
         } else {
-            format!("Boussole dereglee {}", where_)
+            format!("The compass does not work {}", where_)
         };
     }
     if item == 347 {
-        format!("Heure: {} (jour {})",
+        format!("Time: {} (day {})",
                 time.rem_euclid(24000), time.div_euclid(24000))
     } else {
-        format!("Boussole: spawn {},{} (position {:.0},{:.0})",
+        format!("Compass: spawn {},{} (position {:.0},{:.0})",
                 spawn.0, spawn.2, px, pz)
     }
 }
@@ -34419,7 +34418,7 @@ fn v20_protocol_name(protocol: u32) -> &'static str {
         764 => "1.20.2",
         766 => "1.20.5",
         767 => "1.21.1",
-        _ => "inconnue",
+        _ => "unknown",
     }
 }
 
@@ -34442,11 +34441,11 @@ fn v20_handshake_decision(protocol: u32, next_state: u32) -> i32 {
 fn v20_outdated_reason(protocol: u32) -> String {
     if protocol < V20_PROTOCOL_1_8_9 {
         format!(
-            "Client trop ancien : serveur 1.8.9 (protocole 47), tu es en {} (protocole {})",
+            "Outdated client. This server requires 1.8.9 (protocol 47). You are using {} (protocol {}).",
             v20_protocol_name(protocol), protocol)
     } else {
         format!(
-            "Serveur 1.8 a 1.12.2 et 1.20.5 a 1.21.1 : ton client {} (protocole {}) n'est pas encore supporte",
+            "This server supports 1.8 through 1.12.2 and 1.20.5 through 1.21.1. Your client {} (protocol {}) is unsupported.",
             v20_protocol_name(protocol), protocol)
     }
 }
@@ -35441,7 +35440,7 @@ fn v20_anvil_export(world: &World, root: &str, now_ms: i64) -> String {
     v20_mkdir(&format!("{}/playerdata", root));
     if !v20_write_atomic(&format!("{}/level.dat", root),
                          &v20_level_dat(world, now_ms)) {
-        return format!("Anvil: echec ecriture {}/level.dat", root);
+        return format!("Anvil: failed to write {}/level.dat", root);
     }
     let mut total_chunks: i32 = 0;
     let mut total_regions: i32 = 0;
@@ -35549,7 +35548,7 @@ fn v20_anvil_export(world: &World, root: &str, now_ms: i64) -> String {
             players_written = players_written.wrapping_add(1);
         }
     }
-    format!("Anvil exporte dans {} : {} chunks, {} regions, {} joueurs (hauteur 256 complete via bridge::world)",
+    format!("Exported Anvil world to {}: {} chunks, {} regions, {} players (full 256-block height via bridge::world)",
             root, total_chunks, total_regions, players_written)
 }
 
@@ -35823,11 +35822,11 @@ fn v20_anvil_import(world: &World, root: &str) -> String {
     let level_path = format!("{}/level.dat", root);
     let raw = match std::fs::read(&level_path) {
         Ok(d) => d,
-        Err(_) => return format!("Anvil: {} introuvable", level_path),
+        Err(_) => return format!("Anvil: {} not found", level_path),
     };
     let nbt = match v20_gunzip(&raw, 8388608) {
         Some(n) => n,
-        None => return "Anvil: level.dat illisible (gzip/NBT)".to_string(),
+        None => return "Anvil: cannot read level.dat (gzip/NBT)".to_string(),
     };
     if let Some(root_pos) = v20_nbt_root(&nbt) {
         let rk = v20_nbt_children(&nbt, root_pos);
@@ -35996,7 +35995,7 @@ fn v20_anvil_import(world: &World, root: &str) -> String {
             }
         }
     }
-    format!("Anvil importe depuis {} : {} chunks, {} edits, {} blocs y>=128 perdus, {} entites, {} tile entities, {} joueurs ({} playerdata sans nom connu)",
+    format!("Imported Anvil world from {}: {} chunks, {} edits, {} blocks lost at y>=128, {} entities, {} tile entities, {} players ({} player records without a known name)",
             root, chunks, edits, lost, ents, tiles, players_ok,
             players_unmatched)
 }

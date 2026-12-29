@@ -75,35 +75,35 @@ def main():
 
     run("defaultgamemode survival",
         lambda: command(a, "/defaultgamemode survival",
-                        "Gamemode par defaut: 0"))
+                        "Default game mode: 0"))
     run("scoreboard objectif trigger",
         lambda: command(
             a, "/scoreboard objectives add v21trig trigger V21",
-            "Objectif v21trig cree"))
+            "Created objective v21trig"))
     run("trigger refuse avant enable",
-        lambda: command(a, "/trigger v21trig add 5", "non active"))
+        lambda: command(a, "/trigger v21trig add 5", "not enabled"))
     run("scoreboard players enable",
         lambda: command(
             a, f"/scoreboard players enable {NAME} v21trig",
-            "Trigger v21trig active"))
+            "Enabled trigger v21trig"))
     run("trigger add applique",
         lambda: command(a, "/trigger v21trig add 5",
                         "Trigger v21trig = 5"))
     run("trigger desactive apres usage",
-        lambda: command(a, "/trigger v21trig add 1", "non active"))
+        lambda: command(a, "/trigger v21trig add 1", "not enabled"))
 
     a.send_chat(f"/setblock {bx} {by} {bz} 1")
     time.sleep(0.4)
     run("testforblock nom vanilla",
         lambda: command(
             a, f"/testforblock {bx} {by} {bz} minecraft:stone",
-            "Testforblock reussi"))
+            "Testforblock passed"))
     run("testforblocks all",
         lambda: command(
             a,
             f"/testforblocks {bx} {by} {bz} {bx} {by} {bz} "
             f"{bx} {by} {bz} all",
-            "1/1 blocs identiques"))
+            "1/1 matching blocks"))
     run("execute detect vrai",
         lambda: command(
             a,
@@ -115,21 +115,21 @@ def main():
             a,
             f"/execute @s ~ ~ ~ detect {bx} {by} {bz} dirt 0 "
             "say V21DETECTBAD",
-            "condition fausse"))
+            "condition not met"))
     run("blockdata NBT merge",
         lambda: command(
             a, f'/blockdata {bx} {by} {bz} {{CustomName:"V21",Count:3}}',
-            "2 cle(s) NBT"))
+            "2 NBT key(s)"))
     run("entitydata NBT merge",
         lambda: command(
             a, f'/entitydata @s {{CustomName:"V21",Silent:1b}}',
-            "1 cible(s)"))
+            "1 target(s)"))
     run("debug start",
-        lambda: command(a, "/debug start", "Debug profiling demarre"))
+        lambda: command(a, "/debug start", "Debug profiling started"))
     run("debug stop rapport",
         lambda: command(a, "/debug stop", "Debug profile:"))
     run("publish port explicite",
-        lambda: command(a, "/publish 25621", "Monde publie sur le port"))
+        lambda: command(a, "/publish 25621", "World published on port"))
 
     b = t.Client(NAME2).login(timeout=10)
     okb = b.wait_until(lambda c: c.eid is not None and len(c.chunks) >= 9, 10)
@@ -141,7 +141,7 @@ def main():
             a,
             f"/spreadplayers {int(px)} {int(pz)} 4 16 false "
             f"{NAME} {NAME2}",
-            "2 joueur(s) disperses"))
+            "spread 2 player(s)"))
 
     # Restauration: position + gamemode apres deconnexion/reconnexion.
     a.send_chat("/gamemode 0")

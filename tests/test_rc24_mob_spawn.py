@@ -274,7 +274,7 @@ class Client:
         self.chat(f"/time set {t}")
         ev = self.wait_for(
             m,
-            lambda pid, pl: (pid == 0x02 and f"Temps: {t}".encode() in pl)
+            lambda pid, pl: (pid == 0x02 and f"Time: {t}".encode() in pl)
             or (pid == 0x03 and len(pl) >= 16 and t <= (parse_time_0x03(pl)[1] % 24000) <= t + 200),
             timeout=timeout,
         )
@@ -286,7 +286,7 @@ class Client:
         self.chat(f"/difficulty {d}")
         ev = self.wait_for(
             m,
-            lambda pid, pl: pid == 0x02 and f"Difficulte: {d}".encode() in pl,
+            lambda pid, pl: pid == 0x02 and f"Difficulty: {d}".encode() in pl,
             timeout=timeout,
         )
         time.sleep(0.15)

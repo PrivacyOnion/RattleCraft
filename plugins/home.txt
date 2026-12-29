@@ -1,5 +1,5 @@
 # One home per player, with a 10 second cooldown on /home.
 plugin home
 requires chat player.teleport
-command /sethome do set_home ; tell Home defini.
+command /sethome do set_home ; tell Home set.
 command /home do cooldown home 200 ; teleport_home

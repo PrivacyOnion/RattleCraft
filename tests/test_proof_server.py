@@ -181,6 +181,32 @@ def monitoring():
     return "60 pigs spawned over several ticks, the TPS bar shows, and the profile names where the time went"
 
 
+@proof("English server messages and legacy command aliases")
+def english_messages():
+    with Arena(size=4) as w:
+        a = w.a
+        def expect(player, command, phrase):
+            start = len(player.chats)
+            player.chat(command)
+            check(player.wait_until(lambda c: any(phrase in m for m in c.chats[start:]), 6),
+                  f"{command}: expected {phrase!r}, got {player.chats[start:]}")
+
+        guest = w.player("Guest")
+        check(a.wait_until(lambda c: "Guest joined the game" in c.chats, 6), a.chats[-5:])
+        for command in ("/inventory", "/inventaire"):
+            expect(a, command, "Inventory:")
+        for command in ("/help", "/aide"):
+            expect(a, command, "Commands: /help /tp /give /inventory")
+        expect(a, "/moon", "Moon phase:")
+        expect(a, "/ignore Guest", "You are now ignoring Guest")
+        expect(a, "/ignore Guest", "You are no longer ignoring Guest")
+        expect(guest, "/save-all", "Permission denied")
+        expect(guest, "/tell Anna salut", "You whisper to Anna: salut")
+        check(a.wait_until(lambda c: "Guest whispers to you: salut" in c.chats, 6), a.chats[-5:])
+        expect(a, "/save-all", "World saved")
+    return "English feedback, original player text, English help and compatible aliases"
+
+
 @proof("Édition façon WorldEdit (//set, //copy, //paste, //undo, hache)")
 def worldedit():
     with Arena(size=20) as w:
@@ -192,38 +218,38 @@ def worldedit():
         h = Y + 8
         is_block = lambda pos, bid, meta=None: check(a.wait_block(pos, bid, 6, meta=meta),
                                                       f"{pos}: {a.block(*pos)}, not {bid}")
-        say(f"//pos1 2 {h} 2", "Coin 1")
-        say(f"//pos2 5 {h + 2} 4", "36 blocs")
+        say(f"//pos1 2 {h} 2", "Corner 1")
+        say(f"//pos2 5 {h + 2} 4", "36 blocks")
         say("//size", "4 x 3 x 3")
-        say("//set stone", "36 bloc(s) changes")
+        say("//set stone", "Changed 36 block(s)")
         is_block((5, h + 2, 4), 1)
-        say("//replace stone wool:14", "36 bloc(s) remplaces")
+        say("//replace stone wool:14", "Replaced 36 block(s)")
         is_block((2, h, 2), 35, 14)
-        say("//walls glass", "bloc(s) changes")
+        say("//walls glass", "Changed")
         is_block((3, h + 1, 3), 35)
         is_block((2, h + 1, 3), 20)
-        say("//undo", "remis"); is_block((2, h + 1, 3), 35)
-        say("//redo", "remis"); is_block((2, h + 1, 3), 20)
+        say("//undo", "Restored"); is_block((2, h + 1, 3), 35)
+        say("//redo", "Restored"); is_block((2, h + 1, 3), 20)
         # A stair copied and turned a quarter still faces the right way.
-        say(f"//pos1 10 {h} 10", "Coin 1"); say(f"//pos2 10 {h} 10", "Coin 2")
-        say("//set 53", "1 bloc(s)")          # ascends east
+        say(f"//pos1 10 {h} 10", "Corner 1"); say(f"//pos2 10 {h} 10", "Corner 2")
+        say("//set 53", "1 block(s)")          # ascends east
         a.tp(10.5, h, 8.5)
-        say("//copy", "1 bloc(s) copies")     # two blocks south of the player
-        say("//rotate 90", "tourne")
-        say("//paste", "1 bloc(s) colles")
+        say("//copy", "1 block(s) copied")     # two blocks south of the player
+        say("//rotate 90", "Rotated")
+        say("//paste", "Pasted 1 block(s)")
         is_block((8, h, 8), 53, 2)            # two blocks west, ascends south
-        say(f"//pos1 14 {h} 2", "Coin 1"); say(f"//pos2 14 {h} 2", "Coin 2")
-        say("//set sand", "1 bloc(s)")
+        say(f"//pos1 14 {h} 2", "Corner 1"); say(f"//pos2 14 {h} 2", "Corner 2")
+        say("//set sand", "1 block(s)")
         time.sleep(1)
         is_block((14, h, 2), 12)              # edits do not fall
-        say("//sphere 41 3", "bloc(s) poses")
+        say("//sphere 41 3", "Placed")
         # The wooden axe: left click marks a corner and breaks nothing.
         a.tp(4.5, Y, 8.5); a.give(36, 271); a.hold(0)
         n = len(a.chats); a.dig(0, 4, FLOOR, 9, 1)
-        check(a.wait_until(lambda c: any("Coin 1 : 4" in m for m in c.chats[n:]), 5), a.chats[n:])
+        check(a.wait_until(lambda c: any("Corner 1: 4" in m for m in c.chats[n:]), 5), a.chats[n:])
         is_block((4, FLOOR, 9), 1)
         n = len(a.chats); a.use_on((6, FLOOR, 9))
-        check(a.wait_until(lambda c: any("Coin 2 : 6" in m for m in c.chats[n:]), 5), a.chats[n:])
+        check(a.wait_until(lambda c: any("Corner 2: 6" in m for m in c.chats[n:]), 5), a.chats[n:])
     return "selection by command and axe, set, replace, walls, undo, redo, copy, turned paste, sphere"
 
 

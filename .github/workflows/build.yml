@@ -15,6 +15,8 @@ permissions:
 
 env:
   RATTLE_VERSION: v0.1.0-preview.2
+  # Earlier Windows builds cannot spawn curl for premium login.
+  WINDOWS_RATTLE_VERSION: v0.1.0-preview.4
 
 jobs:
   build:
@@ -45,7 +47,7 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          & ([scriptblock]::Create((irm https://rattle-foundation.github.io/install.ps1))) -Version $env:RATTLE_VERSION
+          & ([scriptblock]::Create((irm https://rattle-foundation.github.io/install.ps1))) -Version $env:WINDOWS_RATTLE_VERSION
           & "$env:USERPROFILE\.rattle\current\cargo-rattle.exe" build --release
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
@@ -55,6 +57,11 @@ jobs:
           exe=target/release/rattlestone
           [ -f "$exe.exe" ] && exe="$exe.exe"
           python tools/smoke.py "$exe"
+
+      - name: Check encrypted logins and session refusals
+        env:
+          PYTHONUTF8: "1"
+        run: python tests/test_proof_premium.py
 
       - name: Package
         shell: bash

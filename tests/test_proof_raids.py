@@ -44,7 +44,7 @@ def raid():
             return [e for e in a.mobs() if e["eid"] not in before]
 
         waves = 0
-        while time.time() < start + 90 and not any("Victoire" in str(c) for c in a.chats):
+        while time.time() < start + 90 and not any("Victory!" in str(c) for c in a.chats):
             found = raiders()
             if found:
                 time.sleep(1.2)
@@ -62,7 +62,7 @@ def raid():
                         a.attack(e["eid"])
                     time.sleep(0.7)
             time.sleep(0.5)
-        check(any("Victoire" in str(c) for c in a.chats), f"no victory after {waves} waves: {a.chats[-6:]}")
+        check(any("Victory!" in str(c) for c in a.chats), f"no victory after {waves} waves: {a.chats[-6:]}")
         check(waves == 3, f"{waves} waves seen")
         check(a.wait_until(lambda c: any(s[0] == EMERALD for s in c.inv) or c.items(EMERALD), 5), "no gift")
     return "drinking the bottle among villagers brings three waves, then victory and gifts"

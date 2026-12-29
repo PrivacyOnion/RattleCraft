@@ -31,24 +31,24 @@ def main():
 
     run("setblock nom+keep pose",
         lambda: command(a, f"/setblock {x} {y} {z} stone 0 keep",
-                        "Bloc 1 pose"))
+                        "Placed block 1"))
     run("setblock keep refuse remplace",
         lambda: command(a, f"/setblock {x} {y} {z} dirt 0 keep",
                         "Setblock keep"))
     run("setblock destroy remplace",
         lambda: command(a, f"/setblock {x} {y} {z} dirt 0 destroy",
-                        "Bloc 3 pose"))
+                        "Placed block 3"))
     run("fill hollow 3x3x3",
         lambda: command(
             a,
             f"/fill {x+2} {y} {z} {x+4} {y+2} {z+2} "
             "minecraft:glass 0 hollow",
-            "Fill 27 bloc(s)"))
+            "Fill: 27 block(s)"))
     run("fill replace filtre dirt",
         lambda: command(
             a,
             f"/fill {x} {y} {z} {x} {y} {z} stone 0 replace dirt",
-            "Fill 1 bloc(s)"))
+            "Fill: 1 block(s)"))
     run("clone masked",
         lambda: command(
             a,
@@ -60,7 +60,7 @@ def main():
             a,
             f"/clone {x} {y} {z} {x+2} {y+2} {z+2} "
             f"{x+1} {y} {z} replace normal",
-            "force requis"))
+            "force required"))
     run("fill volume >32768 refuse",
         lambda: command(
             a, "/fill 0 0 0 40 40 40 stone 0 replace",
@@ -75,11 +75,11 @@ def main():
             "Achievement take: 1"))
     run("title times cible",
         lambda: command(a, "/title @s times 10 70 20",
-                        "Title times envoye"))
+                        "Title command times sent"))
     run("title JSON cible",
         lambda: command(
             a, '/title @s title {"text":"V22"}',
-            "Title title envoye"))
+            "Title command title sent"))
     run("title times action protocole 2",
         lambda: (any(pid == 0x45 and payload[:1] == b"\x02"
                      for pid, payload in a.events),
@@ -87,21 +87,21 @@ def main():
     run("title actionbar chat type 2",
         lambda: command(
             a, '/title @s actionbar {"text":"V22BAR"}',
-            "Title actionbar envoye"))
+            "Title command actionbar sent"))
     run("tellraw JSON cible",
         lambda: command(
             a, '/tellraw @s {"text":"V22RAW"}',
-            "Tellraw envoye"))
+            "Sent raw message"))
     run("particle nom vanilla",
         lambda: command(
             a,
             f"/particle flame {x} {y+1} {z} 0 0 0 0.1 25",
-            "Particule 26 x25"))
+            "Particle 26 x25"))
     run("playsound cible+volume+pitch",
         lambda: command(
             a,
             f"/playsound random.levelup @s {x} {y} {z} 1.0 1.5",
-            "Playsound random.levelup"))
+            "Played sound random.levelup"))
     a.close()
     print(f"\n{sum(RESULTS)}/{len(RESULTS)} PASS")
     return 0 if all(RESULTS) else 1

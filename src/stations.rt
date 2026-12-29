@@ -352,9 +352,9 @@ fn options(item: Slot) -> Vec<Slot> {
 /// (fenetre, ecran, titre, cases) du bloc, selon la version du joueur.
 pub fn window(id: u16, modern: bool) -> Option<(i32, &'static str, &'static str, u8)> {
     match newer::get(id)?.name {
-        "grindstone" => Some((GRINDSTONE, if modern { "minecraft:grindstone" } else { "minecraft:anvil" }, "Meule", 3)),
-        "stonecutter" => Some(if modern { (STONECUTTER, "minecraft:stonecutter", "Tailleur de pierre", 2) }
-                              else { (STONECHEST, "minecraft:chest", "Tailleur de pierre", 27) }),
+        "grindstone" => Some((GRINDSTONE, if modern { "minecraft:grindstone" } else { "minecraft:anvil" }, "Grindstone", 3)),
+        "stonecutter" => Some(if modern { (STONECUTTER, "minecraft:stonecutter", "Stonecutter", 2) }
+                              else { (STONECHEST, "minecraft:chest", "Stonecutter", 27) }),
         _ => None,
     }
 }

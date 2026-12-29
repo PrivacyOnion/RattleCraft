@@ -1016,7 +1016,7 @@ pub fn watch_signals(signals: std::signal::Signals, world: World) {
     thread::spawn(move || {
         if signals.wait().is_err() { return; }
         println!("[stop] Signal received. Saving world");
-        broadcast(&world, -1, 0x40, &chat_payload("Serveur arrete"));
+        broadcast(&world, -1, 0x40, &chat_payload("Server closed"));
         { let mut g = world.lock(); g.autosave_on = false; }
         let ok = save_state(&world);
         if ok { println!("[stop] World saved. Clean shutdown"); }
@@ -1320,7 +1320,7 @@ pub fn player_attacks_player(world: &World, eid: i32, target: i32, weapon: (i16,
         let _ = send_packet(&tx, true, 0x12, &v);
         if crit { broadcast_dim(world, dim, -1, 0x0B, &rules::entities::animation_payload_0x0b(target, 4)); }
         if dead {
-            broadcast(world, -1, 0x02, &chat_payload(&format!("{} a ete tue par {}", victim, name)));
+            broadcast(world, -1, 0x02, &chat_payload(&format!("{} was slain by {}", victim, name)));
             let mut g = world.lock();
             let e = g.stats.entry(format!("{}:playerKills", name)).or_insert(0);
             *e += 1;

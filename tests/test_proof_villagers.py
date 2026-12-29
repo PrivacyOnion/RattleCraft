@@ -125,11 +125,11 @@ def siege():
         said = len(a.chats)          # a siege may have started before the count
         for nights in range(1, 90):
             a.cmd("/time set 18000", 0.1); time.sleep(1.2)
-            if any("Siege zombie" in c for c in a.chats[said:]):
+            if any("zombie siege" in c for c in a.chats[said:]):
                 break
             a.cmd("/time set 1000", 0.1); time.sleep(1.2)
         doors = sum(a.block(x, Y, 2)[0] == 64 for x in range(-1, 19, 2))
-        check(any("Siege zombie" in c for c in a.chats[said:]),          # needs 10 doors and 20 villagers
+        check(any("zombie siege" in c for c in a.chats[said:]),          # needs 10 doors and 20 villagers
               f"no siege in {nights} nights ({doors} doors, {len(a.mobs(120))} villagers)")
         a.wait_until(lambda c: len(c.mobs(54, since=since)) >= 20, 5)
         horde = a.mobs(54, since=since)

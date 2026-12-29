@@ -29,19 +29,19 @@ def main():
     ok = a.wait_until(lambda c: len(c.chunks) >= 9, 6.0)
     t.step("login+chunks v5", ok, f"{len(a.chunks)} chunks")
     # plugin bienvenue (hook join ou chat bonjour)
-    m = a.snapshot(); a.send_chat("bonjour tout le monde")
-    t.step("plugin chat hook", chat_has(a, m, "Salut"))
+    m = a.snapshot(); a.send_chat("hello everyone")
+    t.step("plugin chat hook", chat_has(a, m, "Hello,"))
     m = a.snapshot(); a.send_chat("/rattlestone")
-    t.step("plugin commande custom /rattlestone", chat_has(a, m, "Rattlestone, un serveur"))
+    t.step("plugin commande custom /rattlestone", chat_has(a, m, "Rattlestone is a Minecraft server"))
     m = a.snapshot(); a.send_chat("/plugins")
-    t.step("/plugins liste", chat_has(a, m, "regles"))
+    t.step("/plugins liste", chat_has(a, m, "rules"))
     # admin
     for cmd, needle in [("/op AliceV5", "op"), ("/whitelist list", "Whitelist"),
                         ("/banlist", "Bans"), ("/gamerule keepInventory true", "keepInventory"),
-                        ("/worldborder set 1000", "Worldborder"),
-                        ("/achievement give achievement.openInventory", "succes"),
+                        ("/worldborder set 1000", "World border"),
+                        ("/achievement give achievement.openInventory", "achievement"),
                         ("/stats", "Stats"), ("/tell BobV5 salut", "BobV5"),
-                        ("/testfor @a", "reussi"), ("/difficulty 1", "Difficulte")]:
+                        ("/testfor @a", "passed"), ("/difficulty 1", "Difficulty")]:
         m = a.snapshot(); a.send_chat(cmd)
         t.step(cmd, chat_has(a, m, needle))
     m = a.snapshot(); a.send_chat("/scoreboard set AliceV5 42")

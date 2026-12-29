@@ -1,6 +1,6 @@
 # Greets players and answers a simple command.
 plugin welcome
 requires chat
-on join do tell Bienvenue {player} ! Tape /rattlestone pour en savoir plus.
-on chat if msg contains bonjour do tell Salut {player} !
-command /rattlestone do tell Rattlestone, un serveur Minecraft 1.8.9 en Rattle.
+on join do tell Welcome, {player}! Type /rattlestone to learn more.
+on chat if msg contains hello do tell Hello, {player}!
+command /rattlestone do tell Rattlestone is a Minecraft server written in Rattle.

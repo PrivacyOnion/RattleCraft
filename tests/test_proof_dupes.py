@@ -415,7 +415,7 @@ def twin_logins():
             for t in both: t.join()
             time.sleep(0.4)
             a.chats.clear(); a.cmd("/list", 0.4)
-            line = next((c for c in reversed(a.chats) if c.startswith("Joueurs")), "")
+            line = next((c for c in reversed(a.chats) if c.startswith("Players")), "")
             for p in twins: p.close()
             time.sleep(0.4)
             check("Anna" in line, f"no player list: {a.chats}")

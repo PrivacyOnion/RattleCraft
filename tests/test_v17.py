@@ -147,7 +147,7 @@ def main():
     mark = a.snapshot()
     a.send_chat("/kill"); time.sleep(0.4); a.send_position(px, py, pz); time.sleep(0.8)
     chats = [p.decode("utf-8", "replace") for pid, p in a.events_since(mark) if pid == 2]
-    t.step("mort: message de mort", any("mort" in c for c in chats), f"{chats}")
+    t.step("mort: message de mort", any("died" in c for c in chats), f"{chats}")
     mark = a.snapshot(); a.client_status_respawn(); time.sleep(1.5)
     health = [p for pid, p in a.events_since(mark) if pid == 0x06]
     full = any(len(p) >= 4 and struct.unpack(">f", p[:4])[0] >= 20.0 for p in health)

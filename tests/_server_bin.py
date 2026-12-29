@@ -3,7 +3,7 @@ import os
 import sys
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-BIN_NAME = "rattlestone"
+BIN_NAME = "rattlestone.exe" if os.name == "nt" else "rattlestone"
 
 
 def resolve_server_bin() -> str:

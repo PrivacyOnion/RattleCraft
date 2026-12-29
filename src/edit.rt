@@ -56,8 +56,8 @@ pub fn select(tx: &Arc<net::Link>, name: &str, which: u8, at: Pos, dim: i32) {
         let corner = Some((at.0, at.1, at.2, dim));
         if which == 1 { s.pos1 = corner; } else { s.pos2 = corner; }
     });
-    let size = bounds(name).map(|(lo, hi, _)| format!(" ({} blocs)", volume(lo, hi))).unwrap_or_default();
-    say(tx, &format!("Coin {} : {} {} {}{}", which, at.0, at.1, at.2, size));
+    let size = bounds(name).map(|(lo, hi, _)| format!(" ({} blocks)", volume(lo, hi))).unwrap_or_default();
+    say(tx, &format!("Corner {}: {} {} {}{}", which, at.0, at.1, at.2, size));
 }
 
 fn bounds(name: &str) -> Option<(Pos, Pos, i32)> {
@@ -193,18 +193,18 @@ pub fn command(world: &World, tx: &Arc<net::Link>, name: &str, parts: &[&str],
         "//wand" => {
             with(name, |s| s.armed = true);
             spawn_drop_stack(world, WAND, 0, 1, 0, at.0, at.1 + 0.5, at.2, dim, 0, 0.0, 0.1, 0.0);
-            say(tx, "Hache en bois : clic gauche = coin 1, clic droit = coin 2");
+            say(tx, "Wooden axe: left-click for corner 1, right-click for corner 2");
         }
         "//pos1" | "//pos2" => {
             let given = (arg(1).parse::<i32>(), arg(2).parse::<i32>(), arg(3).parse::<i32>());
             let spot = match given { (Ok(x), Ok(y), Ok(z)) => (x, y, z), _ => feet };
             select(tx, name, if cmd == "//pos1" { 1 } else { 2 }, spot, dim);
         }
-        "//desel" => { with(name, |s| { s.pos1 = None; s.pos2 = None; }); say(tx, "Selection effacee"); }
+        "//desel" => { with(name, |s| { s.pos1 = None; s.pos2 = None; }); say(tx, "Selection cleared"); }
         "//undo" | "//redo" => {
             match replay(world, name, cmd == "//undo") {
-                Some(n) => say(tx, &format!("{} bloc(s) remis", n)),
-                None => say(tx, "Rien a defaire"),
+                Some(n) => say(tx, &format!("Restored {} block(s)", n)),
+                None => say(tx, "Nothing to undo"),
             }
         }
         "//paste" => {
@@ -212,9 +212,9 @@ pub fn command(world: &World, tx: &Arc<net::Link>, name: &str, parts: &[&str],
             let wanted: Vec<Cell> = with(name, |s| s.clip.iter()
                 .filter(|c| !(skip_air && c.3 == 0))
                 .map(|c| (feet.0 + c.0, feet.1 + c.1, feet.2 + c.2, c.3)).collect());
-            if wanted.is_empty() { say(tx, "Presse-papiers vide : //copy d'abord"); return; }
+            if wanted.is_empty() { say(tx, "Clipboard empty. Use //copy first."); return; }
             let n = apply(world, name, dim, wanted);
-            say(tx, &format!("{} bloc(s) colles", n));
+            say(tx, &format!("Pasted {} block(s)", n));
         }
         "//rotate" => {
             let angle = arg(1).parse::<i32>().unwrap_or(90);
@@ -226,7 +226,7 @@ pub fn command(world: &World, tx: &Arc<net::Link>, name: &str, parts: &[&str],
                 }
                 s.clip.len()
             });
-            say(tx, &format!("Presse-papiers tourne de {} degres ({} blocs)", angle.rem_euclid(360), n));
+            say(tx, &format!("Rotated clipboard by {} degrees ({} blocks)", angle.rem_euclid(360), n));
         }
         "//sphere" | "//hsphere" | "//cyl" | "//hcyl" => {
             let block = parse_block(arg(1));
@@ -235,27 +235,27 @@ pub fn command(world: &World, tx: &Arc<net::Link>, name: &str, parts: &[&str],
             match block {
                 Some(state) if radius >= 1 && radius <= 48 => {
                     if tall.map_or(false, |h| 4 * radius as i64 * radius as i64 * h as i64 > MAX * 2) {
-                        say(tx, "Forme trop grande"); return;
+                        say(tx, "Shape too large"); return;
                     }
                     let wanted: Vec<Cell> = round(feet, radius, tall, cmd.starts_with("//h"))
                         .iter().map(|p| (p.0, p.1, p.2, state)).collect();
                     let n = apply(world, name, dim, wanted);
-                    say(tx, &format!("{} bloc(s) poses", n));
+                    say(tx, &format!("Placed {} block(s)", n));
                 }
-                _ => say(tx, &format!("Usage: {} <bloc> <rayon 1-48>{}", cmd, if tall.is_some() { " [hauteur]" } else { "" })),
+                _ => say(tx, &format!("Usage: {} <block> <radius 1-48>{}", cmd, if tall.is_some() { " [height]" } else { "" })),
             }
         }
         "//set" | "//replace" | "//walls" | "//outline" | "//size" | "//count" | "//copy" | "//cut" | "//stack" => {
             let (lo, hi, selected) = match bounds(name) {
                 Some(b) => b,
-                None => { say(tx, "Choisis deux coins : //pos1 et //pos2, ou //wand"); return; }
+                None => { say(tx, "Select two corners with //pos1 and //pos2 or use //wand"); return; }
             };
             let size = volume(lo, hi);
             if cmd == "//size" {
-                say(tx, &format!("{} x {} x {} = {} blocs", hi.0 - lo.0 + 1, hi.1 - lo.1 + 1, hi.2 - lo.2 + 1, size));
+                say(tx, &format!("{} x {} x {} = {} blocks", hi.0 - lo.0 + 1, hi.1 - lo.1 + 1, hi.2 - lo.2 + 1, size));
                 return;
             }
-            if size > MAX { say(tx, &format!("Selection trop grande : {} blocs, {} au plus", size, MAX)); return; }
+            if size > MAX { say(tx, &format!("Selection too large: {} blocks, limit {}", size, MAX)); return; }
             match cmd.as_str() {
                 "//set" | "//walls" | "//outline" => match parse_block(arg(1)) {
                     Some(state) => {
@@ -264,9 +264,9 @@ pub fn command(world: &World, tx: &Arc<net::Link>, name: &str, parts: &[&str],
                             cmd == "//set" || side || (cmd == "//outline" && (p.1 == lo.1 || p.1 == hi.1))
                         }).map(|p| (p.0, p.1, p.2, state)).collect();
                         let n = apply(world, name, selected, wanted);
-                        say(tx, &format!("{} bloc(s) changes", n));
+                        say(tx, &format!("Changed {} block(s)", n));
                     }
-                    None => say(tx, &format!("Usage: {} <bloc[:donnee]>", cmd)),
+                    None => say(tx, &format!("Usage: {} <block[:data]>", cmd)),
                 },
                 "//replace" | "//count" => {
                     // Sans donnee precisee, toutes les variantes du bloc comptent.
@@ -275,19 +275,19 @@ pub fn command(world: &World, tx: &Arc<net::Link>, name: &str, parts: &[&str],
                     let to = parse_block(arg(2));
                     let from = match from {
                         Some(f) => f,
-                        None => { say(tx, "Usage: //count <bloc> | //replace <de> <vers>"); return; }
+                        None => { say(tx, "Usage: //count <block> | //replace <from> <to>"); return; }
                     };
                     let cells = region(lo, hi);
                     let found: Vec<Pos> = cells.iter().zip(blocks_at_dim(world, selected, &cells).iter())
                         .filter(|(_, st)| if exact { **st == from } else { **st >> 4 == from >> 4 })
                         .map(|(p, _)| *p).collect();
-                    if cmd == "//count" { say(tx, &format!("{} bloc(s)", found.len())); return; }
+                    if cmd == "//count" { say(tx, &format!("{} block(s)", found.len())); return; }
                     match to {
                         Some(state) => {
                             let n = apply(world, name, selected, found.iter().map(|p| (p.0, p.1, p.2, state)).collect());
-                            say(tx, &format!("{} bloc(s) remplaces", n));
+                            say(tx, &format!("Replaced {} block(s)", n));
                         }
-                        None => say(tx, "Usage: //replace <de> <vers>"),
+                        None => say(tx, "Usage: //replace <from> <to>"),
                     }
                 }
                 "//copy" | "//cut" => {
@@ -297,11 +297,11 @@ pub fn command(world: &World, tx: &Arc<net::Link>, name: &str, parts: &[&str],
                     let n = clip.len();
                     with(name, |s| s.clip = clip);
                     if cmd == "//cut" { apply(world, name, selected, cells.iter().map(|p| (p.0, p.1, p.2, 0)).collect()); }
-                    say(tx, &format!("{} bloc(s) {}", n, if cmd == "//cut" { "coupes" } else { "copies" }));
+                    say(tx, &format!("{} block(s) {}", n, if cmd == "//cut" { "cut" } else { "copied" }));
                 }
                 _ => {
                     let times = arg(1).parse::<i32>().unwrap_or(1).clamp(1, 64);
-                    if size * times as i64 > MAX { say(tx, "Trop de blocs pour //stack"); return; }
+                    if size * times as i64 > MAX { say(tx, "Too many blocks for //stack"); return; }
                     let dir = facing(yaw, pitch);
                     let step = (dir.0 * (hi.0 - lo.0 + 1), dir.1 * (hi.1 - lo.1 + 1), dir.2 * (hi.2 - lo.2 + 1));
                     let cells = region(lo, hi);
@@ -313,7 +313,7 @@ pub fn command(world: &World, tx: &Arc<net::Link>, name: &str, parts: &[&str],
                         }
                     }
                     let n = apply(world, name, selected, wanted);
-                    say(tx, &format!("{} bloc(s) empiles", n));
+                    say(tx, &format!("Stacked {} block(s)", n));
                 }
             }
         }

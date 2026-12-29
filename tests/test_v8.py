@@ -339,14 +339,14 @@ def test_plugin_bienvenue():
             return None
         raw, _ = t.parse_string(payload, 0)
         text = t.chat_text(raw)
-        if "bienvenue" in text.lower() and NAME_A in text:
+        if "welcome" in text.lower() and NAME_A in text:
             return text
         return None
     desc = wait_match(a, 0, matcher, timeout=2.0)
     if desc:
         return True, f"chat join : {desc!r}"
-    seen = [c for c in chats_since(a, 0) if "rejoint" not in c][:3]
-    return False, f"pas de 'Bienvenue {NAME_A}' (plugin charge ? cwd serveur) chats={seen}"
+    seen = [c for c in chats_since(a, 0) if "joined" not in c][:3]
+    return False, f"pas de 'Welcome, {NAME_A}' (plugin charge ? cwd serveur) chats={seen}"
 
 
 def test_login_b():

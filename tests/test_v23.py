@@ -283,11 +283,11 @@ def main():
     t.creative_set(a, 36, 276, 1)
     time.sleep(0.2)
     run("/enchant sharpness 5",
-        lambda: command(a, f"/enchant {NAME} 16 5", "Objet enchante"))
+        lambda: command(a, f"/enchant {NAME} 16 5", "Item enchanted"))
     run("/enchant looting 3 (multi)",
-        lambda: command(a, f"/enchant {NAME} 21 3", "Objet enchante"))
+        lambda: command(a, f"/enchant {NAME} 21 3", "Item enchanted"))
     run("/enchant smite conflit refuse",
-        lambda: command(a, f"/enchant {NAME} 17 5", "conflit"))
+        lambda: command(a, f"/enchant {NAME} 17 5", "Conflicting"))
     # table: epee neuve + lapis, offres proprietes, enchant slot 2
     a.send_chat(f"/setblock {bx} {by} {bz+4} 116")
     time.sleep(0.3)
@@ -325,7 +325,7 @@ def main():
     # enclume: deux epees usees damage 100 -> reparation exacte
     run("setblock enclume",
         lambda: command(a, f"/setblock {bx+1} {by} {bz} 145",
-                        "Bloc 145 pose"))
+                        "Placed block 145"))
     mark = a.snapshot()
     a.place_block((bx + 1, by, bz), 1, -1)
     a.wait_until(lambda c: any(pid == 0x2D and b"anvil" in pl
@@ -376,7 +376,7 @@ def main():
     a.send_chat("/xp 30L")
     time.sleep(0.2)
     run("spawnpoint defini",
-        lambda: command(a, "/spawnpoint", "Point de spawn"))
+        lambda: command(a, "/spawnpoint", "Set spawn point"))
     a.send_chat("/nether")
     time.sleep(1.0)
     a.send_chat("/save-all")
@@ -399,7 +399,7 @@ def main():
     run("banlist ips",
         lambda: command(b2, "/banlist ips", "203.0.113.7"))
     run("pardon ip",
-        lambda: command(b2, "/pardon 203.0.113.7", "pardonne"))
+        lambda: command(b2, "/pardon 203.0.113.7", "Unbanned"))
     b2.close()
     print(f"\n{sum(RESULTS)}/{len(RESULTS)} PASS")
     return 0 if all(RESULTS) else 1

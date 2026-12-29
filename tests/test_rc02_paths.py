@@ -69,7 +69,7 @@ def test_resolve_and_require():
             os.environ.pop("RATTLESTONE_BIN", None)
 
             # 1. Nothing exists -> default rattlestone fallback
-            expected_default = os.path.join(tmp, "target", "release", "rattlestone")
+            expected_default = os.path.join(tmp, "target", "release", "rattlestone.exe" if os.name == "nt" else "rattlestone")
             got = sb.resolve_server_bin()
             checks.append(("default fallback is rattlestone", got == expected_default))
 
@@ -134,7 +134,8 @@ def test_resolve_and_require():
                     sb.require_server_bin()
                 except SystemExit as exc:
                     rc_exit = exc.code
-            checks.append(("require_server_bin non-executable exits 2",
+            if os.name != "nt":  # Windows does not implement the POSIX execute bit.
+                checks.append(("require_server_bin non-executable exits 2",
                            rc_exit == 2 and custom_bin in buf.getvalue()))
 
             # 8. require_server_bin() with executable file -> returns path
@@ -227,7 +228,7 @@ def test_teleport_confirm_scenarios():
     # Run test_teleport_confirm.py in isolated temp repo copies so we never
     # leave dummy binaries inside the real repository target/ directory.
     scenarios = [
-        ("rattlestone candidate", "rattlestone", None),
+        ("rattlestone candidate", sb.BIN_NAME, None),
         ("relative RATTLESTONE_BIN", None, "./target/release/rattlestone"),
         ("relative custom RATTLESTONE_BIN", None, "rel/dir/custom_srv"),
     ]

@@ -1523,10 +1523,10 @@ def run_all():
         cm0 = len(a.chats)
         a.chat("/moon")
         # A late reply to an earlier command may arrive first.
-        a.wait_until(lambda c: any("lune" in m.lower() for m in c.chats[cm0:]), 4.0)
+        a.wait_until(lambda c: any("moon phase:" in m.lower() for m in c.chats[cm0:]), 4.0)
         moon_txt = " ".join(a.chats[cm0:])
         record(21, "Phase de lune, spawn selon lune",
-               "lune" in moon_txt.lower(), f"moon_chat={moon_txt[:80]}")
+               "moon phase:" in moon_txt.lower(), f"moon_chat={moon_txt[:80]}")
         cc0 = len(a.chats)
         a.chat("/compass")
         a.chat("/clock")

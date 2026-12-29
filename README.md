@@ -254,7 +254,7 @@ One reported run per server on the same four-core VM, with view distance 7 and J
 
 ## Build from source
 
-Needs Python 3.11 or newer and Rattle **`v0.1.0-preview.2`** (`commit af85f4ed9041`).
+Use Python 3.11 or newer. CI uses Rattle **v0.1.0-preview.2** on Linux and **v0.1.0-preview.4** on Windows.
 
 ```sh
 curl -fsSL https://rattle-foundation.github.io/install.sh | sh -s -- --version v0.1.0-preview.2
@@ -266,7 +266,9 @@ cargo-rattle build --release
 ./target/release/rattlestone
 ```
 
-On Windows, install Rattle with `install.ps1` from the same site.
+On Windows, use [Rattle v0.1.0-preview.4](https://github.com/rattle-foundation/rattle/releases/tag/v0.1.0-preview.4). The earlier preview.2 Windows runtime cannot launch curl, even when it is installed. Rebuild the executable after upgrading the compiler.
+
+For premium login, check that `curl.exe --version` works, set `premium=true` in server.properties, leave `session-server` empty to use Mojang and restart the server. Look for `premium` in the startup line. If session verification fails, the connection is refused. The premium test suite uses a local session server and needs no Minecraft account.
 
 **Run the tests** after a build. Each suite gets its own server and its own empty world.
 

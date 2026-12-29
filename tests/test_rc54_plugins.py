@@ -87,7 +87,7 @@ def main():
 
         near = stone((x + 2, y, z))
         air, text = dig(guest, near)
-        check("a player cannot break at spawn", not air and "protege" in text, (air, text))
+        check("a player cannot break at spawn", not air and "protected" in text, (air, text))
         air, _ = dig(boss, near)
         check("an operator can", air)
 
@@ -95,11 +95,11 @@ def main():
         time.sleep(1.0)
         far = stone((42, 80, 40))
         air, text = dig(guest, far)
-        check("a player can break away from spawn", air and "protege" not in text, (air, text))
+        check("a player can break away from spawn", air and "protected" not in text, (air, text))
         mark = guest.snapshot()
         guest.send_chat("/balance")
         paid = guest.wait_until(lambda c: any(
-            pid == 0x02 and b"Solde: 1 pieces" in p for pid, p in c.events_since(mark)), 3.0)
+            pid == 0x02 and b"Coin balance: 1" in p for pid, p in c.events_since(mark)), 3.0)
         seen = [p for pid, p in guest.events_since(mark) if pid == 0x02]
         check("mining earns a coin, a refused dig does not", paid, seen)
         boss.close()

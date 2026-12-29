@@ -55,9 +55,9 @@ def block_there(d, block, then_save=False):
         c.wait_for_spawn()
         seen = c.chat_wait_for(f"/testforblock {POS} {block}", "Testforblock", 4.0)
         if then_save:
-            c.chat_wait_for("/save-all", "auvegard", 6.0)
+            c.chat_wait_for("/save-all", "World saved", 6.0)
         c.close()
-        return any("reussi" in m for m in seen), seen
+        return any("Testforblock passed" in m for m in seen), seen
     finally:
         srv.stop()
 

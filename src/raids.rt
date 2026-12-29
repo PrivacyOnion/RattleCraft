@@ -164,8 +164,8 @@ pub fn tick(world: &World) {
             for eid in near.iter() {
                 bar(world, *eid, r.id, 1, 0.0, "");
                 if won { advancements::did(world, *eid, "hero"); }
-                if won { say(world, *eid, "Victoire ! Le village vous celebre."); }
-                else { say(world, *eid, "Defaite : le village est tombe au raid."); }
+                if won { say(world, *eid, "Victory! The village celebrates your triumph."); }
+                else { say(world, *eid, "Defeat! The village has fallen to the raiders."); }
             }
             if won { gifts(world, r.dim, r.at); }
             continue;
@@ -178,13 +178,13 @@ pub fn tick(world: &World) {
                 r.size = r.raiders.len().max(1);
                 r.wave += 1;
                 for eid in near.iter() {
-                    say(world, *eid, &format!("Raid : vague {}/{}", r.wave, r.waves));
+                    say(world, *eid, &format!("Raid: wave {}/{}", r.wave, r.waves));
                 }
                 broadcast_dim(world, r.dim, -1, 0x29, &sound_payload("new:event.raid.horn", r.at.0, r.at.1, r.at.2, 4.0, 63));
             }
         }
         let health = if r.raiders.is_empty() { 1.0 } else { r.raiders.len() as f32 / r.size as f32 };
-        let title = format!("Raid - vague {}/{}", r.wave.max(1), r.waves);
+        let title = format!("Raid - wave {}/{}", r.wave.max(1), r.waves);
         for eid in near.iter() {
             if r.seen.contains(eid) {
                 bar(world, *eid, r.id, 3, health, &title);

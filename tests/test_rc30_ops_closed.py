@@ -333,7 +333,7 @@ def is_refused(client, cmd, timeout=4.0):
     mark = client.snapshot()
     client.send_chat(cmd)
     ok = client.wait_until(
-        lambda: any("Permission refusee" in m for m in client.chats_since(mark)),
+        lambda: any("Permission denied" in m for m in client.chats_since(mark)),
         timeout=timeout,
     )
     return ok, client.chats_since(mark)
@@ -344,7 +344,7 @@ def is_allowed(client, cmd, needle, timeout=6.0):
     client.send_chat(cmd)
     ok = client.wait_until(
         lambda: any(
-            needle in m and "Permission refusee" not in m
+            needle in m and "Permission denied" not in m
             for m in client.chats_since(mark)
         ),
         timeout=timeout,
@@ -459,14 +459,14 @@ def run_live_tests():
             check("b: Stranger op status 24 (level 0)",
                   24 in stranger.op_statuses_since(0), str(stranger.op_statuses_since(0)))
 
-            ok, msgs = is_allowed(admin, "/tp 20 80 20", "Teleporte")
+            ok, msgs = is_allowed(admin, "/tp 20 80 20", "Teleported")
             check("b: Admin can /tp", ok, str(msgs[-2:]))
-            ok, msgs = is_allowed(admin, "/gamemode 1", "Gamemode 1")
+            ok, msgs = is_allowed(admin, "/gamemode 1", "Set game mode to 1")
             check("b: Admin can /gamemode 1", ok, str(msgs[-2:]))
-            ok, msgs = is_allowed(admin, "/save-all", "Monde sauvegarde")
+            ok, msgs = is_allowed(admin, "/save-all", "World saved")
             check("b: Admin can /save-all", ok, str(msgs[-2:]))
 
-            ok, msgs = is_allowed(helper, "/gamemode 1", "Gamemode 1")
+            ok, msgs = is_allowed(helper, "/gamemode 1", "Set game mode to 1")
             check("b: Helper (lvl 2) can /gamemode 1", ok, str(msgs[-2:]))
             ok, msgs = is_refused(helper, "/op Helper")
             check("b: Helper (lvl 2) refused /op", ok, str(msgs[-2:]))
@@ -474,11 +474,11 @@ def run_live_tests():
             check("b: Helper (lvl 2) refused /save-all", ok, str(msgs[-2:]))
 
             bob_mark = bob.snapshot()
-            ok, msgs = is_allowed(admin, "/op Bob", "Bob est op")
+            ok, msgs = is_allowed(admin, "/op Bob", "Bob is now an operator")
             check("b: Admin can /op Bob", ok, str(msgs[-2:]))
             bob_promoted = bob.wait_until(lambda: 28 in bob.op_statuses_since(bob_mark), timeout=2.0)
             check("b: Bob receives 0x1A=28 live", bob_promoted, str(bob.op_statuses_since(bob_mark)))
-            ok, msgs = is_allowed(bob, "/gamemode 0", "Gamemode 0")
+            ok, msgs = is_allowed(bob, "/gamemode 0", "Set game mode to 0")
             check("b: promoted Bob can /gamemode 0", ok, str(msgs[-2:]))
 
             ok, msgs = is_refused(stranger, "/op Stranger")
@@ -503,9 +503,9 @@ def run_live_tests():
                   28 in fop.op_statuses_since(0), str(fop.op_statuses_since(0)))
             check("c: LowOp op status 26 (level 2)",
                   26 in lop.op_statuses_since(0), str(lop.op_statuses_since(0)))
-            ok, msgs = is_allowed(fop, "/save-all", "Monde sauvegarde")
+            ok, msgs = is_allowed(fop, "/save-all", "World saved")
             check("c: FileOp can /save-all", ok, str(msgs[-2:]))
-            ok, msgs = is_allowed(lop, "/tp 12 80 12", "Teleporte")
+            ok, msgs = is_allowed(lop, "/tp 12 80 12", "Teleported")
             check("c: LowOp can /tp", ok, str(msgs[-2:]))
             ok, msgs = is_refused(lop, "/save-all")
             check("c: LowOp refused /save-all", ok, str(msgs[-2:]))
@@ -528,7 +528,7 @@ def run_live_tests():
         try:
             check("d: PersistedOp keeps level 4 (0x1A=28)",
                   28 in pop.op_statuses_since(0), str(pop.op_statuses_since(0)))
-            ok, msgs = is_allowed(pop, "/save-all", "Monde sauvegarde")
+            ok, msgs = is_allowed(pop, "/save-all", "World saved")
             check("d: PersistedOp can /save-all", ok, str(msgs[-2:]))
             check("d: MergedOp from ops.txt has level 4 (0x1A=28)",
                   28 in mop.op_statuses_since(0), str(mop.op_statuses_since(0)))
@@ -550,7 +550,7 @@ def run_live_tests():
             got_op = cop.wait_until(lambda: 28 in cop.op_statuses_since(mark), timeout=3.0)
             check("e: stdin `op ConsoleOp` grants 0x1A=28 live",
                   got_op, str(cop.op_statuses_since(mark)))
-            ok, msgs = is_allowed(cop, "/save-all", "Monde sauvegarde")
+            ok, msgs = is_allowed(cop, "/save-all", "World saved")
             check("e: ConsoleOp can /save-all after console op", ok, str(msgs[-2:]))
 
             mark2 = cop.snapshot()

@@ -112,7 +112,7 @@ def idle_kick():
         end = time.monotonic() + 80
         while time.monotonic() < end and not idle.closed_by_server:
             busy.cmd("/list", 4)
-        check(idle.closed_by_server and "Inactif" in idle.closed_by_server, f"Bob: {idle.closed_by_server}")
+        check(idle.closed_by_server and "idle" in idle.closed_by_server, f"Bob: {idle.closed_by_server}")
         check(not busy.closed_by_server, f"Anna was thrown out: {busy.closed_by_server}")
     return "a minute without doing anything ends the idle player's connection; the one typing stays"
 

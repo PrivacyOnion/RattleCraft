@@ -41,9 +41,11 @@ pub fn premium() -> bool {
 /// Prepare la cle du serveur ; une erreur doit empecher le demarrage.
 #[unconfined]
 pub fn enable(session: &str) -> Result<(), String> {
-    let found = Command::new("curl").arg("--version").stdin(Stdio::null()).output();
-    if !found.map(|o| o.status.success()).unwrap_or(false) {
-        return Err("premium=true requires curl".to_string());
+    // Windows builds need a Rattle runtime with process creation support.
+    match Command::new("curl").args(["-q", "--version"]).stdin(Stdio::null()).output() {
+        Ok(o) if o.status.success() => {}
+        Ok(_) => return Err("Premium login requires a working curl executable. Check curl --version.".to_string()),
+        Err(e) => return Err(format!("Cannot start curl for premium login: {}. Check PATH. On Windows, build with Rattle preview.4 or newer.", e)),
     }
     let mut rng = match crate::rng_from_entropy() {
         Some(r) => r,
@@ -195,13 +197,16 @@ pub fn verify(input: &mut Input, tx: &Arc<net::Link>, name: &str, modern: bool)
     let url = format!("{}/session/minecraft/hasJoined?username={}&serverId={}",
         setup.session, crate::url_encode(name), crate::url_encode(&hash));
     let out = Command::new("curl")
-        .args(["-sS", "--max-time", "8", "-w", "\n%{http_code}"])
+        // Ignore user curl settings. HTTP remains available for local session fixtures.
+        .args(["-q", "-sS", "--globoff", "--proto", "=http,https", "--max-time", "8",
+               "--max-filesize", "1048576", "-w", "\n%{http_code}", "--url"])
         .arg(&url)
         .stdin(Stdio::null())
         .output();
     let text = match out {
-        Ok(o) => String::from_utf8_lossy(&o.stdout).to_string(),
-        Err(_) => return refused("Mojang servers are unreachable. Try again later."),
+        // A truncated response can still have HTTP status 200.
+        Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).to_string(),
+        _ => return refused("Mojang servers are unreachable. Try again later."),
     };
     let (answer, code) = match text.rsplit_once('\n') {
         Some((a, c)) => (a, c.trim().parse::<i32>().unwrap_or(0)),

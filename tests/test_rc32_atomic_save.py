@@ -471,12 +471,12 @@ def run_live_tests():
         alice.chat("/setblock 10 70 10 41", 0.35)  # gold block (state 656)
         r1 = alice.chat("/save-all", 0.5)
         s1_text = read_save(tmpdir)
-        check("live(a): first /save-all succeeded", any("Monde sauvegarde" in c for c in r1), str(r1))
+        check("live(a): first /save-all succeeded", any("World saved" in c for c in r1), str(r1))
         check("live(a): save 1 is complete and contains block 1", "E 0 10 70 10 656" in s1_text)
 
         alice.chat("/setblock 11 70 11 42", 0.35)  # iron block (state 672)
         r2 = alice.chat("/save-all", 0.5)
-        check("live(a): second /save-all succeeded", any("Monde sauvegarde" in c for c in r2), str(r2))
+        check("live(a): second /save-all succeeded", any("World saved" in c for c in r2), str(r2))
         s2_text = read_save(tmpdir)
         bak_text = read_save(tmpdir, "save.bak")
         check(
@@ -496,8 +496,8 @@ def run_live_tests():
         r_fail = alice.chat("/save-all", 0.5)
         check(
             "live(b): /save-all reports error when save.tmp cannot be written",
-            any("Erreur" in c or "echec" in c.lower() for c in r_fail)
-            and not any("Monde sauvegarde" in c for c in r_fail),
+            any("Failed to save the world" in c for c in r_fail)
+            and not any("World saved" in c for c in r_fail),
             str(r_fail),
         )
         check("live(b): existing good save untouched byte-for-byte on write failure", snapshot(tmpdir) == good_before)
@@ -547,7 +547,7 @@ def run_live_tests():
             tf = bob.chat("/testforblock 11 70 11 42", 0.6)
             check(
                 "live(c): block 2 restored in-game from the backup",
-                any("reussi" in c and "bloc 42" in c for c in tf),
+                any("Testforblock passed: block 42" in c for c in tf),
                 str(tf),
             )
             bob.close()
@@ -582,7 +582,7 @@ def run_live_tests():
         tf3 = carol.chat("/testforblock 15 70 15 56", 0.6)
         check(
             "live(e): legacy edit restored in-game",
-            any("reussi" in c and "bloc 56" in c for c in tf3),
+            any("Testforblock passed: block 56" in c for c in tf3),
             str(tf3),
         )
         carol.close()
@@ -604,7 +604,7 @@ def run_live_tests():
             msgs = nonop.chat(denied_cmd, 0.5)
             check(
                 f"live(f): non-op denied {denied_cmd}",
-                any("Permission refusee" in m for m in msgs),
+                any("Permission denied" in m for m in msgs),
                 str(msgs),
             )
         check(
@@ -688,7 +688,7 @@ def run_live_tests():
                 f"live(g/h): rejects {label} and falls back to .bak",
                 "damaged or invalid" in clog
                 and "restored from rattlestone-state.txt.bak" in clog
-                and any("reussi" in c and "bloc 41" in c for c in tf),
+                and any("Testforblock passed: block 41" in c for c in tf),
                 f"msgs={tf} log_tail={clog[-200:]!r}",
             )
             cl.close()
@@ -722,7 +722,7 @@ def run_live_tests():
             rsave = cl.chat("/save-all", 0.6)
             check(
                 "live(i): /save-all over a damaged save keeps the backup and sets the damage aside",
-                any("Monde sauvegarde" in c for c in rsave)
+                any("World saved" in c for c in rsave)
                 and snapshot(pdir, "save.bak") == backup
                 and read_save(pdir) != ""
                 and os.path.isdir(os.path.join(pdir, "save.damaged")),
@@ -780,7 +780,7 @@ def run_live_tests():
             check(
                 f"live(j): .tmp fallback when {label}",
                 "rattlestone-state.txt.tmp" in tlog
-                and any("reussi" in c and "bloc 57" in c for c in tf),
+                and any("Testforblock passed: block 57" in c for c in tf),
                 f"msgs={tf} log_tail={tlog[-220:]!r}",
             )
             cl.close()

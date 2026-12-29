@@ -117,10 +117,10 @@ def main():
     t.creative_set(a, 36, 347, 1); time.sleep(0.2)
     mark = a.snapshot(); a.place_block((0, 0, 0), 255, 347); time.sleep(0.5)
     chats = [p.decode("utf-8", "replace") for pid, p in a.events_since(mark) if pid == 2]
-    t.step("horloge lecture heure", any("Heure" in c for c in chats), f"{chats}")
+    t.step("horloge lecture heure", any("Time:" in c for c in chats), f"{chats}")
     mark = a.snapshot(); a.send_chat("/moon"); time.sleep(0.5)
     chats = [p.decode("utf-8", "replace") for pid, p in a.events_since(mark) if pid == 2]
-    t.step("phase de lune /moon", any("lune" in c for c in chats), f"{chats}")
+    t.step("phase de lune /moon", any("Moon phase:" in c for c in chats), f"{chats}")
 
     a.close()
     passed = sum(1 for _, ok, _ in t.RESULTS if ok)

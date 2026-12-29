@@ -20,7 +20,7 @@ Couvre :
   - grottes du Nether : poches d'air dans le solide des chunks
     Nether recus (0 avant v20 : sol/plafond pleins) ;
   - boussole 345 / horloge 347 dans le Nether : lecture serveur
-    "dereglee", aucune heure/coordonnee exacte ; le spin reel de
+    "does not work", aucune heure/coordonnee exacte ; le spin reel de
     l'aiguille est cote client vanilla (dim -1 dans Respawn =
     precondition verifiee ici, rendu non observable en faux client) ;
   - retour par le cadre cree : recherche Overworld rayon 128,
@@ -348,12 +348,12 @@ def main():
         time.sleep(0.15)
     msgs = read_item(a, 345)
     t.step("boussole dereglee dans le Nether",
-           any("dereglee" in m for m in msgs)
+           any("does not work" in m for m in msgs)
            and not any("spawn" in m for m in msgs), f"{msgs}")
     msgs = read_item(a, 347)
     t.step("horloge dereglee dans le Nether (pas d'heure exacte)",
-           any("dereglee" in m for m in msgs)
-           and not any(m.startswith("Heure:") for m in msgs), f"{msgs}")
+           any("does not work" in m for m in msgs)
+           and not any(m.startswith("Time:") for m in msgs), f"{msgs}")
 
     # ---- Retour : recherche Overworld, portail d'origine ----
     dim, back = enter_portal(a, ax, ay, az, want_dim=0)

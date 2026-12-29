@@ -204,6 +204,7 @@ class Mojang(http.server.ThreadingHTTPServer):
         self.profiles = {"Alice": (ALICE, "Alice"), "carol": ("853c80ef3c3749fdaa49938b674adae6", "Carol"),
                          "Mallory": ("61699b2ed3274a019f1e0ea8c3f06bc6", "Dinnerbone")}
         self.broken = False
+        self.truncate = False
         super().__init__(("127.0.0.1", 0), Session)
         threading.Thread(target=self.serve_forever, daemon=True).start()
 
@@ -221,7 +222,7 @@ class Session(http.server.BaseHTTPRequestHandler):
         body = json.dumps({"id": profile[0], "name": profile[1], "properties": [
             {"name": "textures", "value": SKIN, "signature": SIGNATURE}]}).encode()
         self.send_response(200)
-        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Content-Length", str(len(body) + int(self.server.truncate)))
         self.end_headers()
         self.wfile.write(body)
 
@@ -244,6 +245,7 @@ class World:
         for p in self.players: p.close()
         self.srv.stop()
         self.mojang.shutdown()
+        self.mojang.server_close()
 
     def join(self, name, spoil=False):
         p = Premium(self.srv.port, name)
@@ -264,7 +266,7 @@ class World:
         check(False, f"{name} got in")
 
 
-@proof("Comptes premium : chiffrement, session vérifiée auprès de Mojang, skin (1.8.9)")
+@proof("Encrypted login, session verification and skin (1.8.9)")
 def premium_login():
     with World() as w:
         a = w.join("Alice")
@@ -283,7 +285,7 @@ def premium_login():
     return "the client's secret, the server's hash and Mojang's profile agree; uuid, name and skin are Mojang's"
 
 
-@proof("Un compte non premium est refusé, sans expulser le joueur dont il prend le pseudo")
+@proof("Reject invalid and incomplete sessions without ejecting the active player")
 def premium_refusals():
     with World() as w:
         alice = w.join("Alice")
@@ -299,6 +301,9 @@ def premium_refusals():
         w.refused("Alice", "Invalid session")                   # someone taking her name
         alice.send(0x01, enc_str("toujours la"))
         check(alice.wait_until(lambda x: any("toujours la" in str(t) for t in x.chats), 60), "the real Alice was thrown out")
+        w.mojang.truncate = True
+        w.refused("carol", "unreachable")  # HTTP 200 with a valid profile but incomplete transfer
+        w.mojang.truncate = False
         w.mojang.broken = True
         w.refused("carol", "unreachable")
         # an offline client never gets past the encryption request
@@ -311,13 +316,13 @@ def premium_refusals():
         check(pid == 1, f"an offline client was given packet {pid}")
         raw.send(0x00, b"")
         pid, body = raw._read_packet()
-        check(pid == 0 and b"chiffrement" in body, f"an answer in clear was given packet {pid}: {body[:80]}")
+        check(pid == 0 and b"Invalid encryption response" in body, f"an answer in clear was given packet {pid}: {body[:80]}")
         check(s.recv(100) == b"", "the connection stayed open")
         s.close()
     return "no session, another profile, a wrong token and Mojang down are all refused; the player in game stays"
 
 
-@proof("Comptes premium : connexion chiffrée et skin (1.21.1)")
+@proof("Encrypted login and skin (1.21.1)")
 def premium_modern():
     with World() as w:
         m = PremiumModern(w.srv.port, "Alice")
