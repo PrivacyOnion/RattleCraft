@@ -301,7 +301,19 @@ def villages():
             land = Land(a, *at)
             total = land.count()
             crops, doors = ids(total, 59), ids(total, 64)
-            check(crops >= 15 and doors >= 2 and ids(total, wall) >= 40, f"{name}: crops {crops}, doors {doors}, walls {ids(total, wall)}")
+            check(crops >= 36 and doors == 12 and ids(total, wall) >= 40, f"{name}: crops {crops}, doors {doors}, walls {ids(total, wall)}")
+            # Walk from each door to the central road, including chunk seams.
+            cx, cz = at[0] * 16 + 8, at[1] * 16 + 8
+            check(land.find(47) and land.find(61) and land.find(35, 14), f"{name}: missing library, forge or market")
+            check(any(x == cx and z == cz for x, _, z in land.find(9, low=64)), f"{name}: dry well")
+            for x, y, z in land.find(64):
+                if land.state(x, y, z) & 8:
+                    continue
+                check(land.state(x, y + 1, z) == (64 << 4) + 8, f"{name}: incomplete door")
+                step = 1 if z < cz else -1
+                for pz in range(z + step, cz + step, step):
+                    check(land.id(x, y - 1, pz) in (4, 13, 24), f"{name}: missing path at {x},{y-1},{pz}")
+                    check(land.id(x, y, pz) == land.id(x, y + 1, pz) == 0, f"{name}: blocked path at {x},{y},{pz}")
             check(a.wait_until(lambda c: len(residents(c, 120, at)) >= 4, 6), f"{name}: villagers {len(residents(a, 120, at))}")
             out.append(f"{name}: {crops} crops, {doors} door halves, {len(residents(a, 120, at))} villagers")
     return "; ".join(out)

@@ -102,7 +102,7 @@ fn table(out: &mut String, map: &BTreeMap<&'static str, Cost>, of: u64) {
     for (name, c) in rows.iter() {
         let share = if of == 0 { String::new() }
             else { format!("{:6.1} %", c.total as f64 * 100.0 / of as f64) };
-        out.push_str(&format!("  {:<28} {:>10.1} ms {} {:>8} fois, pire {:>8.1} ms\n",
+        out.push_str(&format!("  {:<28} {:>10.1} ms {} {:>8} calls, worst {:>8.1} ms\n",
             name, ms(c.total), share, c.calls, ms(c.worst)));
     }
 }
@@ -121,15 +121,15 @@ pub fn stop(world_state: &str) -> Option<(String, String)> {
     let mean = if count == 0 { 0.0 } else { ms(total) / count as f64 };
     let tps = if lasted > 0.0 { (count as f64 / lasted).min(20.0) } else { 0.0 };
     let mut out = String::new();
-    out.push_str(&format!("Profil Rattlestone : {:.1} s, {} ticks\n", lasted, count));
-    out.push_str(&format!("TPS {:.2}  |  duree d'un tick : moyenne {:.1} ms, mediane {:.1}, p95 {:.1}, p99 {:.1}, max {:.1} (limite : 50 ms)\n\n",
+    out.push_str(&format!("Rattlestone profile: {:.1} s, {} ticks\n", lasted, count));
+    out.push_str(&format!("TPS {:.2}  |  mean tick duration {:.1} ms, median {:.1}, p95 {:.1}, p99 {:.1}, max {:.1} (limit 50 ms)\n\n",
         tps, mean, at(50), at(95), at(99), at(100)));
     out.push_str(world_state);
-    out.push_str("\nEtapes du tick (part du temps de tick)\n");
+    out.push_str("\nTick stages (share of tick time)\n");
     table(&mut out, &r.tick, total);
-    out.push_str("\nFils des joueurs (hors tick)\n");
+    out.push_str("\nPlayer threads (outside tick)\n");
     table(&mut out, &r.other, 0);
-    out.push_str("\nLes pires ticks\n");
+    out.push_str("\nSlowest ticks\n");
     for w in r.worst.iter() {
         let mut parts = w.parts.clone();
         parts.sort_by(|a, b| b.1.cmp(&a.1));
@@ -139,7 +139,7 @@ pub fn stop(world_state: &str) -> Option<(String, String)> {
     let first = r.tick.iter().max_by_key(|(_, c)| c.total)
         .map(|(n, c)| format!("{} {:.0} %", n, c.total as f64 * 100.0 / total.max(1) as f64))
         .unwrap_or_default();
-    let line = format!("TPS {:.1}, tick moyen {:.1} ms, max {:.1} ms, surtout : {}", tps, mean, at(100), first);
+    let line = format!("TPS {:.1}, average tick {:.1} ms, max {:.1} ms, main contributors: {}", tps, mean, at(100), first);
     r.since = None;
     Some((out, line))
 }

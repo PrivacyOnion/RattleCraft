@@ -163,7 +163,7 @@ class IsolatedServer:
                 with open(self.log_path, errors="replace") as f:
                     said = f.read()
                 # Another test took the port between free_port() and the bind.
-                if tries > 1 and f"bind {self.port} impossible" in said:
+                if tries > 1 and f"Cannot bind to port {self.port}" in said:
                     self.move_to(free_port())
                     return self.start(tries - 1)
                 raise RuntimeError(f"Server exited early rc={self.proc.returncode}: {said[-300:]}")

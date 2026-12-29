@@ -169,18 +169,18 @@ pub fn load() -> Option<String> {
     let main = std::fs::metadata(DIR).is_ok();
     if main {
         if let Some(text) = read(DIR, false) { return Some(text); }
-        eprintln!("[save] ATTENTION: {} endommage/invalide, tentative de repli sur {}", DIR, BAK);
+        eprintln!("[save] WARNING: {} damaged or invalid, trying {}", DIR, BAK);
     }
     // Without save/, a finished save.tmp is newer than save.bak: the server
     // stopped between the two renames.
     let order = if main { [(BAK, false), (TMP, true)] } else { [(TMP, true), (BAK, false)] };
     for (dir, whole_only) in order.iter() {
         if let Some(text) = read(dir, *whole_only) {
-            eprintln!("[save] restaure depuis {}", dir);
+            eprintln!("[save] restored from {}", dir);
             return Some(text);
         }
     }
-    if main { eprintln!("[save] ERREUR: aucune sauvegarde valide trouvee"); }
+    if main { eprintln!("[save] ERROR: no valid save found"); }
     None
 }
 
@@ -235,5 +235,5 @@ pub fn retire_single_file() {
         }
         let _ = std::fs::rename(name, &target);
     }
-    println!("[save] le monde est maintenant dans {}/ ; l'ancien fichier est garde dans old-save/", DIR);
+    println!("[save] World moved to {}/. The original file is in old-save/", DIR);
 }

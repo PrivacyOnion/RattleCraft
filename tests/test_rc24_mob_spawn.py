@@ -546,7 +546,7 @@ def run_all(bin_path):
             # Check server log for EntStore authority promotion
             with open(log_path, "r", encoding="utf-8", errors="replace") as lf:
                 log_text = lf.read()
-            ent_auth = "autoritaire" in log_text
+            ent_auth = "authoritative" in log_text
             record(
                 "T2_multiplayer_both_get_spawns",
                 len(a_spawns) >= 5 and len(b_spawns) >= 5 and len(a_live) >= 3 and len(b_live) >= 3,

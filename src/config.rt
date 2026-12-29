@@ -1,5 +1,4 @@
-// server.properties : le fichier complet et commente, et les reglages que le
-// reste du serveur consulte sans verrou.
+// Generated server.properties and lock-free access to server settings.
 
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
 use std::sync::OnceLock;
@@ -12,45 +11,90 @@ static ALLOW_FLIGHT: AtomicBool = AtomicBool::new(false);
 static IDLE_MINUTES: AtomicU64 = AtomicU64::new(0);
 static OP_LEVEL: AtomicI32 = AtomicI32::new(4);
 
-// (cle, valeur ecrite, explication ; "# ..." seul ouvre une rubrique)
+// Key, default value and description. A "#" starts a section.
 const SETTINGS: [(&str, &str, &str); 33] = [
-    ("#", "", "Reseau"),
-    ("server-port", "25565", "port du serveur (25565 : le port par defaut de Minecraft)"),
-    ("server-ip", "", "adresse d'ecoute ; vide : toutes les interfaces"),
-    ("motd", "", "texte affiche dans la liste des serveurs"),
-    ("max-players", "20", "joueurs en meme temps ; les ops entrent toujours"),
-    ("#", "", "Comptes"),
-    ("premium", "false", "true : seuls les comptes Minecraft achetes entrent, avec leur skin"),
-    ("white-list", "", "true ou false ; vide : reglee par /whitelist"),
-    ("op-permission-level", "4", "niveau donne par /op (1 a 4)"),
-    ("#", "", "Jeu"),
-    ("gamemode", "", "survival, creative, adventure ou spectator ; vide : creative"),
-    ("force-gamemode", "false", "true : remet ce mode a chaque connexion"),
-    ("difficulty", "", "peaceful, easy, normal ou hard ; vide : reglee par /difficulty"),
-    ("hardcore", "false", "true : une mort met le joueur en spectateur"),
-    ("pvp", "true", "false : les joueurs ne se blessent pas"),
-    ("allow-flight", "false", "true : ne pas corriger un joueur qui reste en l'air"),
-    ("spawn-protection", "0", "rayon autour du spawn ou seuls les ops construisent ; 0 : aucun"),
-    ("player-idle-timeout", "0", "minutes sans rien faire avant expulsion ; 0 : jamais"),
-    ("enable-command-block", "false", "true : les blocs de commande fonctionnent"),
-    ("#", "", "Monde"),
-    ("level-seed", "", "graine (un nombre) ; a choisir avant la premiere partie"),
-    ("level-type", "", "DEFAULT, FLAT, AMPLIFIED, LARGEBIOMES ou CUSTOMIZED"),
-    ("view-distance", "2", "distance de vue en chunks (2 a 7)"),
-    ("spawn-monsters", "true", "monstres"),
-    ("spawn-animals", "true", "animaux"),
-    ("allow-nether", "true", "portails vers le Nether"),
-    ("#", "", "Pack de ressources"),
-    ("resource-pack", "", "adresse du pack propose aux joueurs"),
-    ("resource-pack-sha1", "", "son empreinte SHA-1"),
-    ("#", "", "Avance"),
-    ("online-mode", "", "autre nom de premium"),
-    ("auth-proxy", "", "ancien reglage, sans effet sur la connexion"),
-    ("session-server", "", "pour les tests : autre serveur de session que Mojang"),
+    ("#", "", "Network"),
+    ("server-port", "25565", "Server port (Minecraft defaults to 25565)"),
+    ("server-ip", "", "Listening address. Leave blank for all interfaces."),
+    ("motd", "", "Message displayed in the server list"),
+    ("max-players", "20", "Maximum concurrent players. Operators can always join."),
+    ("#", "", "Accounts"),
+    ("premium", "false", "Set to true to require a purchased Minecraft account and load player skins."),
+    ("white-list", "", "Set to true or false, or leave blank to use /whitelist."),
+    ("op-permission-level", "4", "Permission level granted by /op (1 to 4)"),
+    ("#", "", "Gameplay"),
+    ("gamemode", "", "Choose survival, creative, adventure or spectator. Defaults to creative."),
+    ("force-gamemode", "false", "Set to true to reset the game mode on each login."),
+    ("difficulty", "", "Choose peaceful, easy, normal or hard. Leave blank to use /difficulty."),
+    ("hardcore", "false", "Set to true to move players to spectator mode when they die."),
+    ("pvp", "true", "Set to false to prevent players from hurting each other."),
+    ("allow-flight", "false", "Set to true to allow players to stay in the air."),
+    ("spawn-protection", "0", "Radius in blocks around spawn where only operators can build. Set to 0 to disable."),
+    ("player-idle-timeout", "0", "Minutes of inactivity before a player is kicked. Set to 0 to disable."),
+    ("enable-command-block", "false", "Set to true to enable command blocks."),
+    ("#", "", "World"),
+    ("level-seed", "", "Numeric seed. Choose it before generating the world."),
+    ("level-type", "", "DEFAULT, FLAT, AMPLIFIED, LARGEBIOMES or CUSTOMIZED"),
+    ("view-distance", "2", "View distance in chunks (2 to 7)"),
+    ("spawn-monsters", "true", "Allow monsters to spawn"),
+    ("spawn-animals", "true", "Allow animals to spawn"),
+    ("allow-nether", "true", "Enable portals to the Nether"),
+    ("#", "", "Resource pack"),
+    ("resource-pack", "", "URL of the resource pack offered to players"),
+    ("resource-pack-sha1", "", "SHA-1 hash of the resource pack"),
+    ("#", "", "Advanced"),
+    ("online-mode", "", "Alias for premium"),
+    ("auth-proxy", "", "Legacy setting with no effect on login"),
+    ("session-server", "", "Alternative session server for testing"),
 ];
 
-/// Cree server.properties, ou y ajoute les cles qui manquent. Les valeurs
-/// ajoutees sont celles que le serveur utilisait deja.
+// Only migrate exact comments generated by the previous version.
+// Keep custom comments, blank lines, property values and line endings intact.
+fn translate_comments(text: &str) -> String {
+    let mut result = String::new();
+    for line in text.split_inclusive('\n') {
+        let body = line.trim_end_matches('\n').trim_end_matches('\r');
+        let english = match body {
+            "# Reglages du serveur Rattlestone. Redemarrer apres un changement." => "# Rattlestone server settings. Restart the server after making changes.",
+            "# Une valeur vide laisse le serveur decider." => "# Leave a value blank to use the server default.",
+            "# --- Reseau ---" => "# --- Network ---",
+            "# port du serveur (25565 : le port par defaut de Minecraft)" => "# Server port (Minecraft defaults to 25565)",
+            "# adresse d'ecoute ; vide : toutes les interfaces" => "# Listening address. Leave blank for all interfaces.",
+            "# texte affiche dans la liste des serveurs" => "# Message displayed in the server list",
+            "# joueurs en meme temps ; les ops entrent toujours" => "# Maximum concurrent players. Operators can always join.",
+            "# --- Comptes ---" => "# --- Accounts ---",
+            "# true : seuls les comptes Minecraft achetes entrent, avec leur skin" => "# Set to true to require a purchased Minecraft account and load player skins.",
+            "# true ou false ; vide : reglee par /whitelist" => "# Set to true or false, or leave blank to use /whitelist.",
+            "# niveau donne par /op (1 a 4)" => "# Permission level granted by /op (1 to 4)",
+            "# --- Jeu ---" => "# --- Gameplay ---",
+            "# survival, creative, adventure ou spectator ; vide : creative" => "# Choose survival, creative, adventure or spectator. Defaults to creative.",
+            "# true : remet ce mode a chaque connexion" => "# Set to true to reset the game mode on each login.",
+            "# peaceful, easy, normal ou hard ; vide : reglee par /difficulty" => "# Choose peaceful, easy, normal or hard. Leave blank to use /difficulty.",
+            "# true : une mort met le joueur en spectateur" => "# Set to true to move players to spectator mode when they die.",
+            "# false : les joueurs ne se blessent pas" => "# Set to false to prevent players from hurting each other.",
+            "# true : ne pas corriger un joueur qui reste en l'air" => "# Set to true to allow players to stay in the air.",
+            "# rayon autour du spawn ou seuls les ops construisent ; 0 : aucun" => "# Radius in blocks around spawn where only operators can build. Set to 0 to disable.",
+            "# minutes sans rien faire avant expulsion ; 0 : jamais" => "# Minutes of inactivity before a player is kicked. Set to 0 to disable.",
+            "# true : les blocs de commande fonctionnent" => "# Set to true to enable command blocks.",
+            "# --- Monde ---" => "# --- World ---",
+            "# graine (un nombre) ; a choisir avant la premiere partie" => "# Numeric seed. Choose it before generating the world.",
+            "# DEFAULT, FLAT, AMPLIFIED, LARGEBIOMES ou CUSTOMIZED" => "# DEFAULT, FLAT, AMPLIFIED, LARGEBIOMES or CUSTOMIZED",
+            "# distance de vue en chunks (2 a 7)" => "# View distance in chunks (2 to 7)",
+            "# monstres" => "# Allow monsters to spawn",
+            "# animaux" => "# Allow animals to spawn",
+            "# portails vers le Nether" => "# Enable portals to the Nether",
+            "# --- Pack de ressources ---" => "# --- Resource pack ---",
+            "# adresse du pack propose aux joueurs" => "# URL of the resource pack offered to players",
+            "# son empreinte SHA-1" => "# SHA-1 hash of the resource pack",
+            _ => body,
+        };
+        result.push_str(english);
+        result.push_str(&line[body.len()..]);
+    }
+    result
+}
+
+/// Add missing keys without overriding existing settings.
 #[unconfined]
 pub fn complete_properties() {
     let text = std::fs::read_to_string("server.properties").unwrap_or_default();
@@ -62,27 +106,28 @@ pub fn complete_properties() {
             heading = why;
             continue;
         }
-        // Les reglages avances ne sont ecrits par personne d'autre que l'admin.
-        if heading == "Avance" || has(key) { continue; }
+        // Only the administrator writes advanced settings.
+        if heading == "Advanced" || has(key) { continue; }
         if !heading.is_empty() {
             added.push_str(&format!("\n# --- {} ---\n", heading));
             heading = "";
         }
         added.push_str(&format!("# {}\n{}={}\n", why, key, value));
     }
-    if added.is_empty() { return; }
+    let translated = translate_comments(&text);
+    if added.is_empty() && translated == text { return; }
     let mut out = if text.is_empty() {
-        "# Reglages du serveur Rattlestone. Redemarrer apres un changement.\n\
-         # Une valeur vide laisse le serveur decider.\n".to_string()
+        "# Rattlestone server settings. Restart the server after making changes.\n\
+         # Leave a value blank to use the server default.\n".to_string()
     } else {
-        text.clone()
+        translated
     };
-    if !out.ends_with('\n') { out.push('\n'); }
+    if !added.is_empty() && !out.ends_with('\n') { out.push('\n'); }
     out.push_str(&added);
     let _ = std::fs::write("server.properties", out);
 }
 
-/// Les cles lues ici plutot que dans le monde.
+/// Keys read here instead of by the world.
 pub fn set(key: &str, value: &str) {
     let number = value.parse::<i64>().unwrap_or(0).max(0);
     let yes = value.eq_ignore_ascii_case("true");

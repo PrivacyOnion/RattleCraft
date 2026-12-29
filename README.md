@@ -68,6 +68,8 @@ Everyone is in one world. A newer block is shown to an older player as its close
 ### World
 Overworld, Nether and End. Biomes, caves, ravines, ores, weather, day and night, propagated light. Deepslate, copper and cherry groves in new worlds. Anvil import and export.
 
+New worlds use [terrain-aware village streets and buildings](docs/VILLAGES.md), plus rolling desert ridges. Existing saves keep their previous terrain generator.
+
 </td>
 <td width="50%" valign="top">
 
@@ -209,7 +211,9 @@ Blocks placed by `//` commands stay as they are: sand does not fall and water do
 
 ### Web panel (optional)
 
-The server does not need it. To run a dedicated Linux machine from a browser, see [docs/PANEL.md](docs/PANEL.md).
+Manage a local Windows server or a dedicated Linux server from your browser. The [web panel](docs/PANEL.md) includes live logs, player controls, a file editor, settings, backups and updates.
+
+![Rattlestone web panel showing an example session with simulated players and resource usage](assets/panel-overview.png)
 
 <br>
 
@@ -228,6 +232,14 @@ Security reports: see [SECURITY.md](SECURITY.md).
 <br>
 
 ## Performance
+
+### 30 bots exploring
+
+![30 bots exploring on one machine. Rattlestone, PaperSpigot 1.8.8 and Vanilla 1.8.9 reached 20, 19.3 and 9.5 TPS respectively. Memory after exploration was 335 MB, 1.3 GB and 1.3 GB. Empty servers used 40 MB, 970 MB and 730 MB.](assets/exploration-30-bots.png)
+
+One reported run per server on the same four-core VM, with view distance 7 and Java heap flags `-Xms1G -Xmx4G`. The chart is a snapshot of that run. Raw logs and the exact Rattlestone revision are unavailable, so these results cannot be verified against the current build.
+
+### Stationary players
 
 | Simulated 1.8.9 players, standing still | 1 | 25 |
 |:--|--:|--:|

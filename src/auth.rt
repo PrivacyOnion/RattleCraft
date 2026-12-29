@@ -43,11 +43,11 @@ pub fn premium() -> bool {
 pub fn enable(session: &str) -> Result<(), String> {
     let found = Command::new("curl").arg("--version").stdin(Stdio::null()).output();
     if !found.map(|o| o.status.success()).unwrap_or(false) {
-        return Err("premium=true demande la commande curl".to_string());
+        return Err("premium=true requires curl".to_string());
     }
     let mut rng = match crate::rng_from_entropy() {
         Some(r) => r,
-        None => return Err("premium=true : pas de generateur aleatoire du systeme".to_string()),
+        None => return Err("premium=true requires a system random number generator".to_string()),
     };
     let key = crate::rsa_keygen_1024(&mut rng);
     let public = crate::spki_der(&key.n, &key.e);
@@ -160,10 +160,10 @@ impl Input {
 pub fn verify(input: &mut Input, tx: &Arc<net::Link>, name: &str, modern: bool)
               -> Result<(String, String), String> {
     let refused = |why: &str| Err(why.to_string());
-    let setup = match SETUP.get() { Some(s) => s, None => return refused("Connexion impossible") };
+    let setup = match SETUP.get() { Some(s) => s, None => return refused("Connection failed") };
     let token = match crate::entropy_bytes(4) {
         Some(t) => t,
-        None => return refused("Connexion impossible"),
+        None => return refused("Connection failed"),
     };
     let mut request = Vec::new();
     crate::write_string(&mut request, "");
@@ -172,23 +172,23 @@ pub fn verify(input: &mut Input, tx: &Arc<net::Link>, name: &str, modern: bool)
     crate::write_varint(&mut request, token.len() as u32);
     request.extend_from_slice(&token);
     if modern { request.push(1); } // 1.20.5+ : "verifie ta session"
-    if !crate::send_frame(tx, false, 1, &request) { return refused("Connexion fermee"); }
+    if !crate::send_frame(tx, false, 1, &request) { return refused("Connection closed"); }
 
     let (status, body) = crate::read_packet(input, false);
-    if status != 0 { return refused("Pas de reponse au chiffrement"); }
+    if status != 0 { return refused("No encryption response"); }
     let (secret_ct, token_ct) = match crate::parse_encryption_response(&body) {
         Some(v) => v,
-        None => return refused("Reponse de chiffrement illisible"),
+        None => return refused("Invalid encryption response"),
     };
     let secret = match crate::verify_encryption_response(&setup.key, &secret_ct, &token_ct, &token) {
         Some(s) => s,
-        None => return refused("Chiffrement refuse"),
+        None => return refused("Encryption rejected"),
     };
     // Le client chiffre des maintenant : tout ce qui suit l'est aussi.
     input.cipher = Cipher::new(&secret);
     match Cipher::new(&secret) {
         Some(c) => net::encrypt(tx, c),
-        None => return refused("Chiffrement refuse"),
+        None => return refused("Encryption rejected"),
     }
 
     let hash = crate::server_hash("", &secret, &setup.public);
@@ -201,14 +201,14 @@ pub fn verify(input: &mut Input, tx: &Arc<net::Link>, name: &str, modern: bool)
         .output();
     let text = match out {
         Ok(o) => String::from_utf8_lossy(&o.stdout).to_string(),
-        Err(_) => return refused("Serveurs de Mojang injoignables, reessaie"),
+        Err(_) => return refused("Mojang servers are unreachable. Try again later."),
     };
     let (answer, code) = match text.rsplit_once('\n') {
         Some((a, c)) => (a, c.trim().parse::<i32>().unwrap_or(0)),
         None => ("", 0),
     };
     if code == 0 || code >= 500 || code == 429 {
-        return refused("Serveurs de Mojang injoignables, reessaie");
+        return refused("Mojang servers are unreachable. Try again later.");
     }
     let profile = crate::parse_profile(answer);
     let matches = match &profile {
@@ -217,9 +217,9 @@ pub fn verify(input: &mut Input, tx: &Arc<net::Link>, name: &str, modern: bool)
         None => false,
     };
     if crate::v20_hasjoined_decision(code, answer.len(), matches) != 1 {
-        return refused("Session invalide : ce serveur demande un compte Minecraft premium (redemarre le jeu)");
+        return refused("Invalid session. This server requires a premium Minecraft account. Restart the game.");
     }
-    let p = match profile { Some(p) => p, None => return refused("Session invalide") };
+    let p = match profile { Some(p) => p, None => return refused("Invalid session") };
     let mut uuid = String::new();
     for (i, c) in p.id.chars().enumerate() {
         if i == 8 || i == 12 || i == 16 || i == 20 { uuid.push('-'); }

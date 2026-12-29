@@ -55,7 +55,7 @@ def main():
     try:
         wait_port(port)
         want = len(glob.glob(os.path.join(REPO_ROOT, "plugins", "*.txt")))
-        found = re.search(r"\[plugins\] (\d+) plugins, (\d+) regles, (\d+) erreurs",
+        found = re.search(r"\[plugins\] (\d+) plugins, (\d+) rules, (\d+) errors",
                           open(log_path, errors="replace").read())
         check(f"the {want} plugins load without error",
               found and int(found[1]) == want and found[3] == "0", found and found[0])

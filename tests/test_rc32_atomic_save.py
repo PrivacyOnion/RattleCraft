@@ -542,8 +542,8 @@ def run_live_tests():
             bob = Proto47Client(srv2.port, "BobRC32").login()
             bob.wait_for_spawn()
             log2 = srv2.read_log()
-            check("live(c): log warns about corrupted main save", "endommage/invalide" in log2, log2[-300:])
-            check("live(c): log reports fallback to save.bak", "restaure depuis save.bak" in log2, log2[-300:])
+            check("live(c): log warns about corrupted main save", "damaged or invalid" in log2, log2[-300:])
+            check("live(c): log reports fallback to save.bak", "restored from save.bak" in log2, log2[-300:])
             tf = bob.chat("/testforblock 11 70 11 42", 0.6)
             check(
                 "live(c): block 2 restored in-game from the backup",
@@ -576,7 +576,7 @@ def run_live_tests():
         log3 = srv3.read_log()
         check(
             "live(e): legacy save loads without corruption warning",
-            "endommage/invalide" not in log3 and "ERREUR" not in log3,
+            "damaged or invalid" not in log3 and "ERROR" not in log3,
             log3[-200:],
         )
         tf3 = carol.chat("/testforblock 15 70 15 56", 0.6)
@@ -636,6 +636,7 @@ def run_live_tests():
         shutil.rmtree(perm_dir, ignore_errors=True)
 
     # ---- (g) Flipped byte / corrupt END_STATE checksum falls back to .bak ----
+    # The checksum includes LF bytes. Write the fixtures without platform newline translation.
     bak_good = make_v4_save([
         "WORLDGEN 3",
         "SAVEFORMAT 4",
@@ -674,9 +675,9 @@ def run_live_tests():
         cdir = tempfile.mkdtemp(prefix="rc32_corrupt_")
         csrv = IsolatedServer(cdir, free_port(), ops=["CheckerRC32:4"])
         try:
-            with open(os.path.join(cdir, STATE_NAME), "w", encoding="utf-8") as f:
+            with open(os.path.join(cdir, STATE_NAME), "w", encoding="utf-8", newline="\n") as f:
                 f.write(bad_main)
-            with open(os.path.join(cdir, BAK_NAME), "w", encoding="utf-8") as f:
+            with open(os.path.join(cdir, BAK_NAME), "w", encoding="utf-8", newline="\n") as f:
                 f.write(bak_good)
             csrv.start()
             cl = Proto47Client(csrv.port, "CheckerRC32").login()
@@ -685,8 +686,8 @@ def run_live_tests():
             tf = cl.chat_wait_for("/testforblock 19 70 19 41", "Testforblock", 4.0)
             check(
                 f"live(g/h): rejects {label} and falls back to .bak",
-                "endommage/invalide" in clog
-                and "restaure depuis rattlestone-state.txt.bak" in clog
+                "damaged or invalid" in clog
+                and "restored from rattlestone-state.txt.bak" in clog
                 and any("reussi" in c and "bloc 41" in c for c in tf),
                 f"msgs={tf} log_tail={clog[-200:]!r}",
             )
@@ -739,7 +740,7 @@ def run_live_tests():
             cl.wait_for_spawn()
             klog = third.read_log()
             check("live(k): a complete save.tmp is loaded when save is missing",
-                  "restaure depuis save.tmp" in klog, klog[-220:])
+                  "restored from save.tmp" in klog, klog[-220:])
             cl.close()
         finally:
             third.stop()
@@ -769,7 +770,7 @@ def run_live_tests():
         tsrv = IsolatedServer(tdir, free_port(), ops=["TmpUserRC32:4"])
         try:
             for fname, content in files.items():
-                with open(os.path.join(tdir, fname), "w", encoding="utf-8") as f:
+                with open(os.path.join(tdir, fname), "w", encoding="utf-8", newline="\n") as f:
                     f.write(content)
             tsrv.start()
             cl = Proto47Client(tsrv.port, "TmpUserRC32").login()

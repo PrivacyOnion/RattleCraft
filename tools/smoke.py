@@ -161,7 +161,7 @@ def main():
         try:
             check(port)
             time.sleep(1)
-            if any("endommage" in line or "restaure" in line for line in log):
+            if any("damaged" in line or "restored" in line for line in log):
                 raise AssertionError("the saved world did not open cleanly")
             console(server, "stop")
             server.wait(timeout=30)

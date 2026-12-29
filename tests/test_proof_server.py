@@ -173,10 +173,10 @@ def monitoring():
         a.cmd("/fill 2 %d 2 4 %d 4 46" % (Y + 8, Y + 10), 0.2)
         a.cmd("/fill 1 %d 2 1 %d 2 152" % (Y + 8, Y + 8), 0.2)
         time.sleep(1); a.tp(900.5, Y + 40, 900.5)  # new terrain to generate
-        check(a.wait_until(lambda c: any("Profil termine" in m for m in c.chats[-60:]), 15), "no report")
+        check(a.wait_until(lambda c: any("Profiling complete" in m for m in c.chats[-60:]), 15), "no report")
         folder = os.path.join(w.srv.tmpdir, "profils")
         report = open(os.path.join(folder, os.listdir(folder)[0])).read()
-        for part in ("TPS", "explosions TNT", "IA des mobs", "generation du terrain", "Les pires ticks"):
+        for part in ("TPS", "TNT explosions", "Mob AI", "Terrain generation", "Slowest ticks"):
             check(part in report, f"'{part}' missing from the report")
     return "60 pigs spawned over several ticks, the TPS bar shows, and the profile names where the time went"
 

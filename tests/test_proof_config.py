@@ -33,11 +33,21 @@ def settings(folder):
 @proof("server.properties complet et commenté, complété sans rien changer")
 def complete_file():
     srv = IsolatedServer({"motd": "chez moi"})
+    path = os.path.join(srv.tmpdir, "server.properties")
+    with open(path, "a") as f:
+        f.write("# --- Reseau ---\n# mon commentaire\n# texte affiche dans la liste des serveurs\n")
     try:
         srv.start()
         first = settings(srv.tmpdir)
+        with open(path) as f:
+            before = f.read()
+        check("# --- Network ---\n# mon commentaire\n# Message displayed in the server list" in before,
+              "only the generated French comments should change")
+        check("# --- Gameplay ---" in before and "# --- World ---" in before, "missing English sections")
         srv.stop_keep(); srv.start()
         second = settings(srv.tmpdir)
+        with open(path) as f:
+            check(f.read() == before, "the second start rewrote comments")
     finally:
         srv.stop()
     wanted = {"server-ip", "premium", "white-list", "gamemode", "force-gamemode", "difficulty", "pvp",

@@ -287,8 +287,8 @@ def premium_login():
 def premium_refusals():
     with World() as w:
         alice = w.join("Alice")
-        w.refused("Bob", "Session invalide")                     # no session
-        w.refused("Mallory", "Session invalide")                 # another account's profile
+        w.refused("Bob", "Invalid session")                     # no session
+        w.refused("Mallory", "Invalid session")                 # another account's profile
         try:                                                     # a wrong verify token: cut
             w.join("Alice", spoil=True)                          # before anything is encrypted
             check(False, "a wrong verify token got in")
@@ -296,11 +296,11 @@ def premium_refusals():
             pass
         check(len(w.mojang.asked) == 3, "Mojang was asked about a wrong token")
         w.mojang.profiles.pop("Alice")
-        w.refused("Alice", "Session invalide")                   # someone taking her name
+        w.refused("Alice", "Invalid session")                   # someone taking her name
         alice.send(0x01, enc_str("toujours la"))
         check(alice.wait_until(lambda x: any("toujours la" in str(t) for t in x.chats), 60), "the real Alice was thrown out")
         w.mojang.broken = True
-        w.refused("carol", "injoignables")
+        w.refused("carol", "unreachable")
         # an offline client never gets past the encryption request
         s = socket.create_connection(("127.0.0.1", w.srv.port), timeout=5)
         raw = base.MCClient(HOST, w.srv.port, "Eve")

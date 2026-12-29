@@ -19,6 +19,7 @@ import http.server
 import json
 import os
 import pathlib
+import re
 import secrets
 import shutil
 import signal
@@ -37,7 +38,7 @@ WORLD = "save"                          # the world folder
 SINGLE_FILE = "rattlestone-state.txt"   # the world of an earlier version
 EDITABLE = ("server.properties", "whitelist.txt", "ops.txt")
 SESSION_SECONDS = 7 * 24 * 3600
-PROGRAM = ("rattlestone", "rattlestone.new", ".version")   # never written from the file page
+PROGRAM = ("rattlestone", "rattlestone.exe", "rattlestone.new", ".version")   # never written from the file page
 MAX_EDIT = 1_000_000
 MAX_UPLOAD = 200_000_000
 MAX_ZIP = 2_000_000_000
@@ -51,7 +52,7 @@ class Files:
 
     def inside(self, relative: str):
         """The real path of `relative`, links followed; None if it leaves the folder."""
-        if "\0" in relative:
+        if "\0" in relative or (os.name == "nt" and ("\\" in relative or ":" in relative)):
             return None
         root = self.root.resolve()
         path = (root / relative.lstrip("/")).resolve()
@@ -61,12 +62,14 @@ class Files:
         """Like inside, but a link at the end stays a link (to rename or delete it)."""
         folder, _, name = relative.strip("/").rpartition("/")
         parent = self.inside(folder)
-        if parent is None or name in ("", ".", ".."):
+        if parent is None or name in ("", ".", "..") or "\0" in name:
+            return None
+        if os.name == "nt" and ("\\" in name or ":" in name or name.endswith((" ", ".")) or pathlib.Path(name).is_reserved()):
             return None
         return parent / name
 
     def protected(self, path: pathlib.Path) -> bool:
-        return path.name in PROGRAM and path.parent == self.root.resolve()
+        return os.path.normcase(path.name) in PROGRAM and path.parent == self.root.resolve()
 
     def listing(self, relative: str):
         folder = self.inside(relative)
@@ -86,16 +89,16 @@ class Files:
     def read(self, relative: str) -> dict:
         path = self.inside(relative)
         if path is None or not path.is_file():
-            return {"error": "Fichier introuvable"}
+            return {"error": "File not found"}
         if path.stat().st_size > MAX_EDIT:
-            return {"error": "Fichier trop gros pour l'éditeur : télécharge-le"}
+            return {"error": "File too large for the editor. Download it instead."}
         data = path.read_bytes()
         try:
             if b"\0" in data:
                 raise ValueError
             return {"text": data.decode("utf-8")}
         except ValueError:
-            return {"error": "Fichier binaire : télécharge-le"}
+            return {"error": "Binary file. Download it to view its contents."}
 
     def zipped(self, relative: str, out) -> bool:
         """The folder as a zip written to `out`; links are left out."""
@@ -120,39 +123,67 @@ class Files:
         relative = str(body.get("path", ""))
         path = self.entry(relative)
         if path is None:
-            raise ValueError("Nom refusé")
+            raise ValueError("Invalid name")
         if self.protected(path):
-            raise ValueError("Le programme du serveur ne se modifie pas d'ici")
+            raise ValueError("The server binary cannot be edited here")
         if action == "write":
             target = self.inside(relative)
             if target is None or target.is_dir() or self.protected(target):
-                raise ValueError("Nom refusé")
+                raise ValueError("Invalid name")
             part = target.with_name(target.name + ".part")
             part.write_bytes(str(body.get("text", "")).replace("\r\n", "\n").encode())
             os.replace(part, target)
-            return "Enregistré"
+            return "Saved"
         if action == "mkdir":
             path.mkdir()
-            return "Dossier créé"
+            return "Folder created"
         if not (path.exists() or path.is_symlink()):
-            raise ValueError("Introuvable")
+            raise ValueError("Not found")
         if action == "rename":
             other = self.entry(str(body.get("to", "")))
             if other is None or self.protected(other):
-                raise ValueError("Nom refusé")
+                raise ValueError("Invalid name")
             if other.exists() or other.is_symlink():
-                raise ValueError("Ce nom existe déjà")
+                raise ValueError("This name is already in use")
             path.rename(other)
-            return "Renommé"
+            return "Renamed"
         if path.is_dir() and not path.is_symlink():
             shutil.rmtree(path)
         else:
             path.unlink()
-        return "Supprimé"
+        return "Deleted"
 
 
 def hash_password(password: str, salt: bytes) -> str:
     return hashlib.pbkdf2_hmac("sha256", password.encode(), salt, 200_000).hex()
+
+
+def windows_usage(pid: int) -> tuple:
+    """Process CPU seconds and working set in bytes on Windows."""
+    import ctypes as ct
+    from ctypes import wintypes as wt
+
+    class Counters(ct.Structure):
+        _fields_ = [("size", wt.DWORD), ("faults", wt.DWORD),
+                    ("peak", ct.c_size_t), ("working_set", ct.c_size_t),
+                    ("pool_and_pagefile", ct.c_size_t * 6)]
+
+    kernel = ct.WinDLL("kernel32", use_last_error=True)
+    kernel.OpenProcess.restype = wt.HANDLE
+    handle = wt.HANDLE(kernel.OpenProcess(0x0400 | 0x0010, False, pid))
+    if not handle:
+        raise ct.WinError(ct.get_last_error())
+    try:
+        times = [ct.c_uint64() for _ in range(4)]
+        if not kernel.GetProcessTimes(handle, *(ct.byref(t) for t in times)):
+            raise ct.WinError(ct.get_last_error())
+        memory = Counters()
+        memory.size = ct.sizeof(Counters)
+        if not kernel.K32GetProcessMemoryInfo(handle, ct.byref(memory), memory.size):
+            raise ct.WinError(ct.get_last_error())
+        return (times[2].value + times[3].value) / 1e7, memory.working_set
+    finally:
+        kernel.CloseHandle(handle)
 
 
 class Server:
@@ -161,13 +192,16 @@ class Server:
     def __init__(self, home: pathlib.Path):
         self.home = home
         self.dir = home / "server"
-        self.binary = self.dir / "rattlestone"
+        self.binary = self.dir / ("rattlestone.exe" if os.name == "nt" else "rattlestone")
         self.lock = threading.RLock()
         self.proc: subprocess.Popen | None = None
         self.started = 0.0
         self.wanted = False          # restart it if it dies while wanted
         self.crashes: list = []
         self.lines: collections.deque = collections.deque(maxlen=2000)
+        self.roster: list = []
+        self.roster_request = 0.0
+        self.roster_pending = False
         self.count = 0               # lines ever logged, so a browser asks only for news
         self.cpu_mark = (0.0, 0.0)
         self.updating = False
@@ -180,13 +214,45 @@ class Server:
 
     def log(self, text: str) -> None:
         with self.lock:
-            self.lines.append(text)
+            self.lines.append((int(time.time()), text))
             self.count += 1
 
     def since(self, seen: int) -> tuple:
         with self.lock:
+            if seen > self.count:
+                seen = 0
             new = min(max(self.count - seen, 0), len(self.lines))
-            return list(self.lines)[len(self.lines) - new:], self.count
+            records = list(self.lines)[len(self.lines) - new:]
+            return [r[1] for r in records], self.count, [r[0] for r in records]
+
+    def player_names(self, count: int) -> list:
+        """The public status ping omits names. Ask the local console asynchronously."""
+        with self.lock:
+            if not count or not self.running():
+                self.roster = []
+                return []
+            now = time.monotonic()
+            if now - self.roster_request >= 5:
+                self.roster_request = now
+                try:
+                    self.proc.stdin.write(b"list\n")
+                    self.proc.stdin.flush()
+                    self.roster_pending = True
+                except (OSError, ValueError):
+                    self.roster = []
+            return self.roster if len(self.roster) == count else []
+
+    def roster_reply(self, proc, line: str) -> bool:
+        with self.lock:
+            if proc is not self.proc or not self.roster_pending:
+                return False
+            match = re.fullmatch(r"\[console\] (?:Players|Joueurs) \(([0-9]{1,6})\): (.*)", line)
+            if not match:
+                return False
+            names = match[2].split(", ") if match[2] else []
+            self.roster_pending = False
+            self.roster = names if len(names) == int(match[1]) else []
+            return True
 
     def running(self) -> bool:
         return self.proc is not None and self.proc.poll() is None
@@ -194,26 +260,32 @@ class Server:
     def start(self) -> str:
         with self.lock:
             if self.running():
-                return "Le serveur tourne déjà"
+                return "The server is already running"
             if not self.binary.is_file():
-                return f"Binaire introuvable : {self.binary}"
+                return f"Server binary not found at {self.binary}"
             self.wanted = True
             self.proc = subprocess.Popen(
                 [str(self.binary)], cwd=self.dir, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT, start_new_session=True)
+            self.roster = []
+            self.roster_pending = False
+            self.cpu_mark = (0.0, 0.0)
+            self.roster_request = -5.0
             self.started = time.time()
-            self.log("[panel] serveur démarré")
+            self.log("[panel] Server started")
             threading.Thread(target=self._follow, args=(self.proc,), daemon=True).start()
-            return "Démarrage"
+            return "Starting"
 
     def _follow(self, proc) -> None:
         for raw in proc.stdout:
-            line = raw.decode("utf-8", "replace").rstrip("\n")
+            line = raw.decode("utf-8", "replace").rstrip("\r\n")
+            if line.startswith("[console] ") and self.roster_reply(proc, line):
+                continue
             # not the panel's own player count, asked every second or two
             if not (line.startswith("[127.0.0.1:") and line.endswith("next_state=1")):
                 self.log(line)
         code = proc.wait()
-        self.log(f"[panel] serveur arrêté (code {code})")
+        self.log(f"[panel] Server stopped (exit code {code})")
         with self.lock:
             if proc is not self.proc:
                 return
@@ -225,9 +297,9 @@ class Server:
             self.crashes = [t for t in self.crashes if now - t < 600] + [now]
             if len(self.crashes) > 3:
                 self.wanted = False
-                self.log("[panel] 4 arrets en 10 minutes : plus de relance automatique")
+                self.log("[panel] Four crashes in 10 minutes. Automatic restarts disabled.")
                 return
-        self.log("[panel] relance dans 5 secondes")
+        self.log("[panel] Restarting in 5 seconds")
         time.sleep(5)
         if self.wanted:
             self.start()
@@ -236,11 +308,14 @@ class Server:
         text = text.strip().replace("\r", " ").replace("\n", " ")
         with self.lock:
             if not text or not self.running():
-                return "Le serveur est arrêté"
+                return "The server is offline"
             self.log("> " + text)
-            self.proc.stdin.write((text + "\n").encode())
-            self.proc.stdin.flush()
-        return "Envoyé"
+            try:
+                self.proc.stdin.write((text + "\n").encode())
+                self.proc.stdin.flush()
+            except (OSError, ValueError):
+                return "Server console unavailable"
+        return "Sent"
 
     def stop(self) -> str:
         """Ask it to save and quit; insist only if it does not."""
@@ -248,21 +323,21 @@ class Server:
             self.wanted = False
             proc = self.proc
         if proc is None or proc.poll() is not None:
-            return "Le serveur est déjà arrêté"
+            return "The server is already offline"
         try:
             proc.stdin.write(b"stop\n")
             proc.stdin.flush()
         except OSError:
             pass
-        for sig in (None, signal.SIGTERM, signal.SIGKILL):
-            if sig is not None:
-                proc.send_signal(sig)
+        for end in (None, proc.terminate, proc.kill):
+            if end is not None:
+                end()
             try:
                 proc.wait(20)
-                return "Arrêté"
+                return "Stopped"
             except subprocess.TimeoutExpired:
                 continue
-        return "Le serveur ne s'arrête pas"
+        return "Server failed to stop"
 
     def restart(self) -> str:
         self.stop()
@@ -272,9 +347,9 @@ class Server:
         with self.lock:
             self.wanted = False
             if not self.running():
-                return "Le serveur est déjà arrêté"
+                return "The server is already offline"
             self.proc.kill()
-        return "Arrêt forcé (sans sauvegarde)"
+        return "Forced shutdown without saving"
 
     def setting(self, name: str) -> str:
         try:
@@ -293,21 +368,25 @@ class Server:
             return 25565              # the server's own default
 
     def usage(self) -> tuple:
-        """(percent of one core, resident MB) of the server, from /proc."""
+        """(percent of one core, resident MB) of the server."""
         if not self.running():
             return 0.0, 0.0
         try:
             pid = self.proc.pid
-            fields = pathlib.Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()
-            cpu = (int(fields[11]) + int(fields[12])) / os.sysconf("SC_CLK_TCK")
-            pages = int(pathlib.Path(f"/proc/{pid}/statm").read_text().split()[1])
+            if os.name == "nt":
+                cpu, resident = windows_usage(pid)
+            else:
+                fields = pathlib.Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()
+                cpu = (int(fields[11]) + int(fields[12])) / os.sysconf("SC_CLK_TCK")
+                pages = int(pathlib.Path(f"/proc/{pid}/statm").read_text().split()[1])
+                resident = pages * os.sysconf("SC_PAGE_SIZE")
         except (OSError, IndexError, ValueError):
             return 0.0, 0.0
         now = time.time()
         then, before = self.cpu_mark
         self.cpu_mark = (now, cpu)
         percent = 100 * (cpu - before) / (now - then) if then and now > then and cpu >= before else 0.0
-        return round(percent, 1), round(pages * os.sysconf("SC_PAGE_SIZE") / 1e6, 1)
+        return round(percent, 1), round(resident / 1e6, 1)
 
     def archive_world(self, prefix: str) -> str | None:
         """Copy the world into backups/; its name, or None when there is none."""
@@ -344,8 +423,8 @@ class Server:
         if self.running():
             self.command("save-all")
             time.sleep(2)
-        name = self.archive_world("monde")
-        return "Sauvegarde " + name if name else "Pas encore de monde à sauvegarder"
+        name = self.archive_world("world")
+        return "Backup " + name if name else "There is no world to back up yet"
 
     def backups(self) -> list:
         folder = self.home / "backups"
@@ -361,16 +440,16 @@ class Server:
     def restore(self, name: str) -> str:
         source = self.backup_path(name)
         if source is None:
-            return "Sauvegarde inconnue"
+            return "Backup not found"
         if self.running():
-            return "Arrête le serveur avant de restaurer"
+            return "Stop the server before restoring"
         if source.suffix == ".zip":
             with zipfile.ZipFile(source) as archive:
                 names = archive.namelist()
                 if f"{WORLD}/level.txt" not in names or any(
                         not n.startswith(WORLD + "/") or ".." in n.split("/") for n in names):
-                    return "Cette archive n'est pas une sauvegarde du monde"
-        self.archive_world("avant-restauration")
+                    return "This archive is not a world backup"
+        self.archive_world("before-restore")
         for folder in (WORLD, WORLD + ".tmp", WORLD + ".bak"):
             shutil.rmtree(self.dir / folder, ignore_errors=True)
         for extra in ("", ".bak", ".tmp"):
@@ -380,17 +459,19 @@ class Server:
                 archive.extractall(self.dir)
         else:
             shutil.copy2(source, self.dir / SINGLE_FILE)   # the server turns it into a folder
-        return "Monde restauré depuis " + name
+        return "World restored from " + name
 
     def update(self) -> str:
+        if os.name == "nt":
+            return "Install the next Windows archive manually."
         with self.lock:
             if self.updating:
-                return "Mise à jour déjà en cours"
+                return "Update already in progress"
             if not (self.home / "source" / ".git").is_dir():
-                return "Pas de dépôt source : relance install.sh"
+                return "Source repository missing. Run install.sh again."
             self.updating = True
         threading.Thread(target=self._update, daemon=True).start()
-        return "Mise à jour lancée (voir la console)"
+        return "Update started. Follow progress in the console."
 
     def _update(self) -> None:
         source = self.home / "source"
@@ -398,12 +479,12 @@ class Server:
         env["PATH"] = os.path.expanduser("~/.rattle/current") + os.pathsep + env.get("PATH", "")
         try:
             for step in (["git", "pull", "--ff-only"], ["cargo-rattle", "build", "--release"]):
-                self.log("[maj] " + " ".join(step))
+                self.log("[update] " + " ".join(step))
                 proc = subprocess.Popen(step, cwd=source, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
                 for raw in proc.stdout:
-                    self.log("[maj] " + raw.decode("utf-8", "replace").rstrip("\n"))
+                    self.log("[update] " + raw.decode("utf-8", "replace").rstrip("\r\n"))
                 if proc.wait():
-                    self.log("[maj] échec : l'ancienne version reste en place")
+                    self.log("[update] Build failed. The previous version is still installed.")
                     return
             fresh = self.dir / "rattlestone.new"
             shutil.copy2(source / "target" / "release" / "rattlestone", fresh)
@@ -414,10 +495,10 @@ class Server:
             os.replace(fresh, self.binary)
             head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=source, stdout=subprocess.PIPE, check=False)
             (self.dir / ".version").write_bytes(head.stdout)      # read by update.sh
-            self.log("[maj] nouvelle version en place")
+            self.log("[update] New version installed")
             if self._code() != self.own_code:
                 # the panel changed too: start again from the new files
-                self.log("[maj] le panneau a changé : il redémarre, reconnecte-toi")
+                self.log("[update] The panel has changed. Sign in again after it restarts.")
                 time.sleep(2)
                 self.stop()
                 os.environ["RATTLESTONE_KEEP_STOPPED"] = "" if was else "1"
@@ -425,7 +506,7 @@ class Server:
             if was:
                 self.start()
         except OSError as err:
-            self.log(f"[maj] erreur : {err}")
+            self.log(f"[update] Error: {err}")
         finally:
             self.updating = False
 
@@ -538,7 +619,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
     def send_file(self, path):
         if path is None or not path.is_file():
-            self.answer({"error": "introuvable"}, 404)
+            self.answer({"error": "Not found"}, 404)
             return
         with path.open("rb") as source:
             self.send_stream(source, path.name)
@@ -564,7 +645,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             size = -1
         if target is None or files.protected(target) or target.is_dir() or not 0 <= size <= MAX_UPLOAD:
             self.close_connection = True
-            self.answer({"error": "Envoi refusé (200 Mo au plus)"}, 400)
+            self.answer({"error": "Upload rejected (200 MB limit)"}, 400)
             return
         part = target.with_name(target.name + ".part")
         try:
@@ -572,17 +653,17 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 while size:
                     chunk = self.rfile.read(min(size, 65536))
                     if not chunk:
-                        raise OSError("envoi interrompu")
+                        raise OSError("Upload interrupted")
                     out.write(chunk)
                     size -= len(chunk)
             os.replace(part, target)
         except OSError as err:
             part.unlink() if part.exists() else None
             self.close_connection = True
-            self.answer({"error": f"Envoi impossible : {err}"}, 400)
+            self.answer({"error": f"Upload failed: {err}"}, 400)
             return
-        self.server.game.log(f"[panel] fichier reçu : {name}")
-        self.answer({"message": "Envoyé : " + name})
+        self.server.game.log(f"[panel] File uploaded: {name}")
+        self.answer({"message": "Uploaded " + name})
 
     def do_GET(self):
         url = urllib.parse.urlparse(self.path)
@@ -591,7 +672,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.reply(200, PAGE, "text/html; charset=utf-8")
             return
         if not self.logged_in():
-            self.answer({"error": "connexion"}, 401)
+            self.answer({"error": "Sign in required"}, 401)
             return
         game = self.server.game
         if url.path == "/api/status":
@@ -603,21 +684,24 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 "uptime": int(time.time() - game.started) if game.running() else 0,
                 "cpu": cpu, "ram": ram, "port": game.port(), "motd": game.setting("motd"),
                 "players": players.get("online", 0), "max": players.get("max", 0),
-                "names": [p.get("name", "?") for p in players.get("sample", [])],
+                "user": self.server.login["user"],
+                "canUpdate": os.name != "nt" and (game.home / "source" / ".git").is_dir(),
+                "names": [p.get("name", "?") for p in players.get("sample", [])]
+                         or game.player_names(players.get("online", 0)),
             })
         elif url.path == "/api/console":
             try:
                 seen = int(query.get("since", 0))
             except ValueError:
                 seen = 0
-            lines, count = game.since(seen)
-            self.answer({"lines": lines, "count": count})
+            lines, count, times = game.since(seen)
+            self.answer({"lines": lines, "count": count, "times": times})
         elif url.path == "/api/file" and query.get("name") in EDITABLE:
             path = game.dir / query["name"]
             self.answer({"text": path.read_text(errors="replace") if path.is_file() else ""})
         elif url.path == "/api/files":
             listing = game.files.listing(query.get("path", ""))
-            self.answer(listing if listing else {"error": "introuvable"}, 200 if listing else 404)
+            self.answer(listing if listing else {"error": "Not found"}, 200 if listing else 404)
         elif url.path == "/api/read":
             found = game.files.read(query.get("path", ""))
             self.answer(found, 400 if "error" in found else 200)
@@ -628,10 +712,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
             # beside the server folder, not in it: an archive never holds itself
             with tempfile.TemporaryFile(dir=game.home) as out:
                 if not game.files.zipped(relative, out):
-                    self.answer({"error": "Dossier introuvable ou trop gros (2 Go au plus)"}, 400)
+                    self.answer({"error": "Folder missing or over the 2 GB limit"}, 400)
                     return
                 out.seek(0)
-                self.send_stream(out, (pathlib.Path(relative.strip("/")).name or "serveur") + ".zip")
+                self.send_stream(out, (pathlib.Path(relative.strip("/")).name or "Server") + ".zip")
         elif url.path == "/api/backups":
             self.answer(game.backups())
         elif url.path == "/api/download" and game.backup_path(query.get("name", "")):
@@ -639,18 +723,18 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.reply(200, path.read_bytes(), "application/octet-stream",
                        [("Content-Disposition", f'attachment; filename="{path.name}"')])
         else:
-            self.answer({"error": "introuvable"}, 404)
+            self.answer({"error": "Not found"}, 404)
 
     def do_POST(self):
         # a custom header a foreign page cannot send without permission
         if self.headers.get("X-Panel") != "1":
-            self.answer({"error": "refuse"}, 403)
+            self.answer({"error": "Access denied"}, 403)
             return
         url = urllib.parse.urlparse(self.path)
         if url.path == "/api/upload":
             if not self.logged_in():
                 self.close_connection = True
-                self.answer({"error": "connexion"}, 401)
+                self.answer({"error": "Sign in required"}, 401)
                 return
             self.upload(dict(urllib.parse.parse_qsl(url.query)))
             return
@@ -662,18 +746,18 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if not isinstance(body, dict):
                 raise ValueError
         except ValueError:
-            self.answer({"error": "requete invalide"}, 400)
+            self.answer({"error": "Invalid request"}, 400)
             return
         if self.path == "/api/login":
             token = self.server.check(self.client_address[0], str(body.get("user", "")), str(body.get("password", "")))
             if token is None:
-                self.answer({"error": "Identifiants refusés (5 essais par minute)"}, 401)
+                self.answer({"error": "Sign-in failed. Limit of five attempts per minute."}, 401)
                 return
             cookie = f"session={token}; HttpOnly; SameSite=Strict; Path=/; Max-Age={SESSION_SECONDS}"
             self.answer({"ok": True}, headers=[("Set-Cookie", cookie)])
             return
         if not self.logged_in():
-            self.answer({"error": "connexion"}, 401)
+            self.answer({"error": "Sign in required"}, 401)
             return
         game = self.server.game
         actions = {"/api/start": game.start, "/api/stop": game.stop, "/api/restart": game.restart,
@@ -690,7 +774,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             fresh = path.with_name(path.name + ".new")
             fresh.write_text(str(body.get("text", "")).replace("\r\n", "\n"))
             os.replace(fresh, path)
-            self.answer({"message": "Enregistré : redémarre le serveur pour l'appliquer"})
+            self.answer({"message": "Saved. Restart the server to apply changes."})
         elif self.path in ("/api/write", "/api/mkdir", "/api/rename", "/api/delete"):
             action = self.path.rsplit("/", 1)[1]
             try:
@@ -699,18 +783,18 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 reason = err.strerror if isinstance(err, OSError) else str(err)
                 self.answer({"error": reason}, 400)
                 return
-            game.log(f"[panel] {message.lower()} : {body.get('path', '')}")
+            game.log(f"[panel] {message}: {body.get('path', '')}")
             self.answer({"message": message})
         elif self.path == "/api/restore":
             self.answer({"message": game.restore(str(body.get("name", "")))})
         else:
-            self.answer({"error": "introuvable"}, 404)
+            self.answer({"error": "Not found"}, 404)
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Web panel for one Rattlestone server")
     parser.add_argument("--dir", default="~/rattlestone")
-    parser.add_argument("--host", default="0.0.0.0")
+    parser.add_argument("--host", default="127.0.0.1" if os.name == "nt" else "0.0.0.0")
     parser.add_argument("--port", type=int, default=8080)
     parser.add_argument("--set-password", action="store_true")
     args = parser.parse_args()
@@ -719,19 +803,19 @@ def main() -> int:
     config = home / "panel.json"
 
     if args.set_password:
-        user = input("Utilisateur du panneau : ").strip()
-        password = getpass.getpass("Mot de passe du panneau : ")
+        user = input("Panel username: ").strip()
+        password = getpass.getpass("Panel password: ")
         if not user or not password:
-            print("Utilisateur et mot de passe obligatoires", file=sys.stderr)
+            print("Username and password are required", file=sys.stderr)
             return 1
         salt = secrets.token_bytes(16)
         config.touch(mode=0o600, exist_ok=True)
         config.write_text(json.dumps({"user": user, "salt": salt.hex(), "hash": hash_password(password, salt)}))
-        print("Identifiants enregistres dans", config)
+        print("Credentials saved in", config)
         return 0
 
     if not config.is_file():
-        print("Aucun identifiant : lance d'abord avec --set-password", file=sys.stderr)
+        print("No credentials found. Run with --set-password first.", file=sys.stderr)
         return 1
     game = Server(home)
     panel = Panel((args.host, args.port), game, json.loads(config.read_text()))
@@ -744,7 +828,7 @@ def main() -> int:
     signal.signal(signal.SIGINT, leave)
     if not os.environ.pop("RATTLESTONE_KEEP_STOPPED", ""):
         game.start()
-    print(f"Panneau sur http://{args.host}:{args.port}", flush=True)
+    print(f"Panel listening at http://{args.host}:{args.port}", flush=True)
     panel.serve_forever()
     return 0
 

@@ -705,6 +705,18 @@ fn chunk_heights(cx: i32, cz: i32) -> Vec<u8> {
             rivers.push(if b == 7 || b == 11 { 1.0 } else { 0.0 });
         }
     }
+    // Use a three-node halo so both sides of a chunk boundary see the
+    // same river banks. Keep the original bed profile within five blocks.
+    let dunes = worldgen::villages_v2() && corners.iter().any(|b| matches!(*b, 2 | 17 | 130 | 145));
+    let mut banks: Vec<(i32,i32)> = Vec::new();
+    if dunes {
+        for j in -3..=7i32 {
+            for i in -3..=7i32 {
+                let b = gl_biome_stage_cached(x0 + i*4, z0 + j*4, seed, 42, &mut layers);
+                if b == 7 || b == 11 { banks.push((i*4,j*4)); }
+            }
+        }
+    }
     let mut out: Vec<u8> = Vec::new();
     for dz in 0..16i32 {
         for dx in 0..16i32 {
@@ -720,7 +732,23 @@ fn chunk_heights(cx: i32, cz: i32) -> Vec<u8> {
             };
             let raw = 54.0 + base * 15.0 + (hills - 0.5) * 8.0 + mountains;
             let land = raw.max(64.0 + hills * 3.0);
+            // Blend long wind-shaped ridges through the same shared biome
+            // corners as the other terrain, including across chunk boundaries.
+            let mut bank = 1.0f32;
+            let desert = if dunes {
+                let mut dist2 = 144;
+                for (i,j) in banks.iter() {
+                    let (u,v) = (dx - i, dz - j);
+                    dist2 = dist2.min(u*u + v*v);
+                }
+                bank = smooth(((dist2-25).max(0) as f32) / 119.0);
+                let warp = value_noise(fx / 74.0, fz / 74.0, seed ^ 601) * 0.6;
+                let sand = fbm(fx / 47.0 + warp, fz / 84.0 + fx / 119.0, seed ^ 602, 3);
+                land + bank * (sand - 0.36).max(0.0) * 12.0
+            } else { land };
             let of = |b: i32| match b {
+                2 | 130 => desert,
+                17 | 145 if dunes => desert + bank * (4.0 + hills * 9.0),
                 0 => (raw - 9.0).min(56.0),
                 24 => 40.0 + hills * 9.0,
                 6 | 134 => if fbm(fx / 9.0, fz / 9.0, 41, 2) > 0.5 { 63.7 } else { 61.6 },
@@ -912,6 +940,12 @@ fn ravine_bottom(x: i32, z: i32, h: i32) -> i32 {
     // Pas contre une riviere ou un ocean : l'eau resterait en l'air.
     if [(3, 0), (-3, 0), (0, 3), (0, -3)].iter().any(|d| overworld_height(x + d.0, z + d.1) <= 63) {
         return i32::MAX;
+    }
+    // Sandstone shelves replace sheer cuts at the edges of desert ravines.
+    if worldgen::villages_v2() && biome_is_desert(biome_at(x,z,h)) {
+        let inset = (n-0.5).abs()/0.012;
+        let depth = (1.0-inset*inset) * (h-29).max(0) as f32;
+        return h - depth as i32;
     }
     22 + (fbm(x as f32 / 70.0, z as f32 / 70.0, 911, 2) * 18.0) as i32
 }
@@ -1141,6 +1175,7 @@ fn generated_block_map(x: i32, y: i32, z: i32, map: Option<&GlBiomeMap>,
     // Biome calcule seulement ici: structure/bedrock/grotte/arbre/air
     // n'en ont pas besoin (evite la requete isolee hors bulk).
     let biome = gl_biome_for_generation(map, x, z, h);
+    if biome_is_desert(biome) && y <= h-4 && y >= h-6 && worldgen::villages_v2() { return 24 << 4; }
     if y < h - 3 {
         let ore = ore_at(x, y, z, biome, pre);
         if ore != 0 {
@@ -1251,7 +1286,7 @@ fn mesa_band(y: i32) -> u16 {
 // Hauteur du cactus de la colonne (0 = aucun). Aucun sol voisin ne depasse le
 // sien et aucun autre cactus ne le touche, sinon il casserait aussitot.
 fn cactus_height(x: i32, z: i32, h: i32) -> i32 {
-    let seeded = |x: i32, z: i32| hash2i(x.wrapping_mul(7), z.wrapping_mul(11), 611) % 1000 < 7;
+    let seeded = |x: i32, z: i32| hash2i(x.wrapping_mul(7), z.wrapping_mul(11), 611) % 1000 < if worldgen::villages_v2() { 5 } else { 7 };
     if !seeded(x, z) { return 0; }
     for d in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
         if seeded(x + d.0, z + d.1) || overworld_height(x + d.0, z + d.1) > h { return 0; }
@@ -1472,7 +1507,7 @@ fn structure_block(x: i32, y: i32, z: i32) -> i32 {
     let lz = z.rem_euclid(512);
     let seed_h = hash2i(rx, rz, 2024);
     // Village au centre de region (128,128), une region sur deux
-    if seed_h % 2 == 0 && (lx - 128).abs() <= 28 && (lz - 128).abs() <= 28 {
+    if !worldgen::villages_v2() && seed_h % 2 == 0 && (lx - 128).abs() <= 28 && (lz - 128).abs() <= 28 {
         let cx = rx * 512 + 128;
         let cz = rz * 512 + 128;
         let gy = overworld_height(cx, cz);
@@ -2125,9 +2160,17 @@ fn base_chunk(world: &World, dim: i32, cx: i32, cz: i32) -> Arc<Vec<u16>> {
         }
     }
     let made = Arc::new(blocks);
-    let residents = if dim == 0 && !matches!(WORLD_TYPE.get(), Some(1)) && (cx.abs() > 1 || cz.abs() > 1) {
-        bridge::world::structure_mobs(world_seed(), cx, cz, structure_site)
+    let mut residents = if dim == 0 && !matches!(WORLD_TYPE.get(), Some(1)) && (cx.abs() > 1 || cz.abs() > 1) {
+        bridge::world::structure_mobs(world_seed(), cx, cz, worldgen::villages_v2(), structure_site)
     } else { Vec::new() };
+    if dim == 0 && !matches!(WORLD_TYPE.get(), Some(1)) && cx.rem_euclid(32) == 8 && cz.rem_euclid(32) == 8 {
+        if let Some((x,z,_)) = legacy_village(cx,cz) {
+            let y = bridge::world::village_base(overworld_height(x,z)) + 1;
+            for (dx,dz) in [(3,0),(-3,0),(0,3),(0,-3)] {
+                residents.push((120,-1,(x+dx) as f64+0.5,y as f64,(z+dz) as f64+0.5));
+            }
+        }
+    }
     let mut g = world.lock();
     if !found.is_empty() { g.gen_spawners.insert(key, found); }
     // Une seule fois par monde : les habitants arrivent quand le chunk est cree.
@@ -2137,7 +2180,7 @@ fn base_chunk(world: &World, dim: i32, cx: i32, cz: i32) -> Arc<Vec<u16>> {
         for k in old.iter() { g.base_chunk_cache.remove(k); }
     }
     g.base_chunk_cache.insert(key, Arc::clone(&made));
-    monitor::since("generation du terrain", began);
+    monitor::since("Terrain generation", began);
     made
 }
 
@@ -2228,6 +2271,18 @@ fn bind_loose(blocks: &mut Vec<u16>) {
     }
 }
 
+// Keep the old 512-block grid where it does not intersect another settlement.
+// Both grids now place their buildings after caves and lakes.
+fn legacy_village(cx: i32, cz: i32) -> Option<(i32,i32,u8)> {
+    if !worldgen::villages_v2() || !(6..=9).contains(&cx.rem_euclid(32)) || !(6..=9).contains(&cz.rem_euclid(32)) { return None; }
+    let (rx,rz) = (cx.div_euclid(32),cz.div_euclid(32));
+    if hash2i(rx,rz,2024) % 2 != 0 || !bridge::world::legacy_site_clear(world_seed(),rx,rz) { return None; }
+    let (x,z) = (rx*512+128,rz*512+128);
+    let (biome,h) = structure_site(x,z);
+    if h < 63 || h > 113 || matches!(biome,0 | 7 | 10 | 11 | 24) { return None; }
+    Some((x,z,biome))
+}
+
 // Grottes et structures : le serveur doit voir ce que le client recoit.
 fn decorate_base(dim: i32, cx: i32, cz: i32, blocks: &mut Vec<u16>) {
     if dim == 0 && matches!(WORLD_TYPE.get(), Some(1)) { return; }
@@ -2240,7 +2295,13 @@ fn decorate_base(dim: i32, cx: i32, cz: i32, blocks: &mut Vec<u16>) {
         bind_loose(blocks);
     }
     let (x0, z0) = (cx.wrapping_mul(16), cz.wrapping_mul(16));
-    for (wx, wy, wz, st) in bridge::world::structure_overrides_for_chunk(world_seed(), cx, cz, dim, structure_site) {
+    let mut overrides = bridge::world::structure_overrides_for_chunk(world_seed(), cx, cz, dim, worldgen::villages_v2(), overworld_height, structure_site);
+    if dim == 0 {
+        if let Some((x,z,biome)) = legacy_village(cx,cz) {
+            bridge::world::emit_village(&mut overrides,x0,z0,x,z,biome,world_seed(),overworld_height);
+        }
+    }
+    for (wx, wy, wz, st) in overrides {
         let (lx, lz) = (wx.wrapping_sub(x0), wz.wrapping_sub(z0));
         if lx >= 0 && lx < 16 && lz >= 0 && lz < 16 && wy >= 0 && wy < 128 {
             if let Some(slot) = blocks.get_mut(((wy * 16 + lz) * 16 + lx) as usize) { *slot = st; }
@@ -2252,7 +2313,7 @@ fn timed_light(world: &World, dim: i32, cx: i32, cz: i32,
                grid: &Vec<u16>) -> (Vec<u8>, Vec<u8>) {
     let began = std::time::Instant::now();
     let lit = compute_light_halo(world, dim, cx, cz, grid);
-    monitor::since("lumiere des chunks", began);
+    monitor::since("Chunk lighting", began);
     lit
 }
 
@@ -6320,6 +6381,7 @@ fn save_state(world: &World) -> bool {
         // d'un state v1 restent charges mais le terrain genere change.
         s.push_str("WORLDGEN 3\nSAVEFORMAT 5\nMOBSAVED 1\n");
         if worldgen::enabled() { s.push_str("GEN 121\n"); }
+        if worldgen::villages_v2() { s.push_str("GEN villages-v2\n"); }
         s.push_str(&format!("WSPAWN {} {} {}\n", g.world_spawn.0, g.world_spawn.1, g.world_spawn.2));
         if g.dragon_defeated { s.push_str("DRAGON 1\n"); }
         for n in g.seen_credits.iter() { s.push_str(&format!("CREDITS {}\n", n)); }
@@ -6438,7 +6500,7 @@ fn save_state(world: &World) -> bool {
         (s, seq)
     };
     if let Err(e) = savedir::store(&text) {
-        eprintln!("[save] ERREUR ecriture sauvegarde: {}", e);
+        eprintln!("[save] ERROR writing save: {}", e);
         return false;
     }
     if FROM_SINGLE_FILE.swap(false, std::sync::atomic::Ordering::SeqCst) {
@@ -6513,9 +6575,9 @@ fn load_state(world: &World) {
     };
     // Un monde neuf a le terrain de la 1.21 ; un monde d'avant garde le sien.
     let has_folder = savedir::exists();
-    if !has_folder && !has_new && !has_craft && !has_aura { worldgen::enable(); }
+    if !has_folder && !has_new && !has_craft && !has_aura { worldgen::enable(); worldgen::enable_villages_v2(); }
     if !has_folder && !has_new && (has_craft || has_aura) {
-        println!("[save] ancienne sauvegarde {} lue, la prochaine sera dans {}/", main_path, savedir::DIR);
+        println!("[save] Loaded legacy save {}. Future saves will use {}/", main_path, savedir::DIR);
     }
     let mut loaded_text: Option<String> = None;
     let main_exists = !has_folder && std::fs::metadata(main_path).is_ok();
@@ -6527,23 +6589,23 @@ fn load_state(world: &World) {
                 loaded_text = Some(t);
             }
             _ => {
-                eprintln!("[save] ATTENTION: {} endommage/invalide, tentative de repli sur backup", main_path);
+                eprintln!("[save] WARNING: {} damaged or invalid, trying backup", main_path);
                 if let Ok(t) = std::fs::read_to_string(bak_path) {
                     if save_is_valid(&t) {
-                        eprintln!("[save] restaure depuis {}", bak_path);
+                        eprintln!("[save] restored from {}", bak_path);
                         loaded_text = Some(t);
                     }
                 }
                 if loaded_text.is_none() {
                     if let Ok(t) = std::fs::read_to_string(tmp_path) {
                         if save_is_valid(&t) {
-                            eprintln!("[save] restaure depuis {}", tmp_path);
+                            eprintln!("[save] restored from {}", tmp_path);
                             loaded_text = Some(t);
                         }
                     }
                 }
                 if loaded_text.is_none() {
-                    eprintln!("[save] ERREUR: aucun fichier de sauvegarde valide trouve");
+                    eprintln!("[save] ERROR: no valid save file found");
                     return;
                 }
             }
@@ -6551,14 +6613,14 @@ fn load_state(world: &World) {
     } else {
         if let Ok(t) = std::fs::read_to_string(bak_path) {
             if save_is_valid(&t) {
-                eprintln!("[save] ATTENTION: {} absent, restaure depuis {}", main_path, bak_path);
+                eprintln!("[save] WARNING: {} absent, restored from {}", main_path, bak_path);
                 loaded_text = Some(t);
             }
         }
         if loaded_text.is_none() {
             if let Ok(t) = std::fs::read_to_string(tmp_path) {
                 if save_is_valid(&t) {
-                    eprintln!("[save] ATTENTION: {} absent, restaure depuis {}", main_path, tmp_path);
+                    eprintln!("[save] WARNING: {} absent, restored from {}", main_path, tmp_path);
                     loaded_text = Some(t);
                 }
             }
@@ -6588,6 +6650,8 @@ fn load_state(world: &World) {
             if let Some(key) = parts.get(1) { g.achievements.push(key.to_string()); }
         } else if kind == "CREDITS" {
             if let Some(nm) = parts.get(1) { g.seen_credits.push(nm.to_string()); }
+        } else if kind == "GEN" && parts.get(1) == Some(&"villages-v2") {
+            worldgen::enable_villages_v2();
         } else if kind == "GEN" && parts.get(1) == Some(&"121") {
             worldgen::enable();
         } else if kind == "WORLDGEN" || kind == "SAVEFORMAT" || kind == "END_STATE" {
@@ -10366,8 +10430,8 @@ fn profile_world_state(world: &World) -> String {
     let mut top: Vec<(usize, i32)> = kinds.iter().map(|(k, n)| (*n, *k)).collect();
     top.sort_by(|a, b| b.0.cmp(&a.0));
     let listed: Vec<String> = top.iter().take(10)
-        .map(|(n, k)| format!("{} {}", n, MOB_NAMES.iter().find(|name| ent_kind_from_lower_name(name).0 == *k).copied().unwrap_or("autre"))).collect();
-    format!("Joueurs : {}\nMobs : {} ({})\nObjets au sol : {}  |  orbes : {}  |  TNT amorcees : {}\nEvenements en attente : {} (redstone, fluides) + {} (physique)\nChunks de terrain en memoire : {}  |  blocs modifies : {}\n",
+        .map(|(n, k)| format!("{} {}", n, MOB_NAMES.iter().find(|name| ent_kind_from_lower_name(name).0 == *k).copied().unwrap_or("other"))).collect();
+    format!("Players: {}\nMobs: {} ({})\nDropped items: {}  |  orbs: {}  |  primed TNT: {}\nPending events: {} (redstone, fluids) + {} (physics)\nCached terrain chunks: {}  |  modified blocks: {}\n",
         g.players.len(), g.mobs.len(), listed.join(", "), g.drops.len(), g.orbs.len(), g.primed_tnt.len(),
         g.mech_pending.len(), g.pending.len(), g.base_chunk_cache.len(),
         g.edits.len() + g.edits_nether.len() + g.edits_end.len())
@@ -10383,8 +10447,8 @@ fn finish_profile(world: &World, queue: &LogQueue) {
     let (report, line) = match monitor::stop(&state) { Some(v) => v, None => return };
     let name = format!("profils/profil-{}.txt", v20_now_ms() / 1000);
     let saved = std::fs::create_dir_all("profils").is_ok() && std::fs::write(&name, report.as_bytes()).is_ok();
-    let told = if saved { format!("Profil termine ({}). Rapport : {}", line, name) }
-        else { format!("Profil termine ({}). Rapport non enregistre", line) };
+    let told = if saved { format!("Profiling complete ({}). Report: {}", line, name) }
+        else { format!("Profiling complete ({}). Report not saved", line) };
     log(queue, told.clone());
     let ops: Vec<(Arc<net::Link>, String)> = world.lock().players.iter()
         .map(|p| (Arc::clone(&p.tx), p.name.clone())).collect();
@@ -10458,7 +10522,7 @@ fn world_tick(world: World, queue: LogQueue) {
         for (x, y, z, dim) in due.iter() {
             physics_step(&world, *dim, *x, *y, *z);
         }
-        lap.mark("physique planifiee");
+        lap.mark("Scheduled physics");
         // v13: evenements MechSim types (delais repeteur/torche/
         // comparateur/bouton/lampe, fluides, feu, explosions differees)
         let mech_due: Vec<(u8, i32, i32, i32, i32)> = {
@@ -10476,13 +10540,13 @@ fn world_tick(world: World, queue: LogQueue) {
             due2
         };
         for (mkind, x, y, z, dim) in mech_due.iter() {
-            if *mkind == 2 { v19_try_start_falling(&world, *dim, *x, *y, *z); lap.mark("sable et gravier qui tombent"); }
+            if *mkind == 2 { v19_try_start_falling(&world, *dim, *x, *y, *z); lap.mark("Falling sand and gravel"); }
             else if *mkind == 4 {
                 drop_primed_tnt(&world, *dim, *x, *y, *z);
                 explode(&world, *dim, *x, *y, *z);
-                lap.mark("explosions TNT");
+                lap.mark("TNT explosions");
             }
-            else { mech_bridge(&world, *dim, *x, *y, *z, 1, *mkind); lap.mark("redstone, fluides, feu"); }
+            else { mech_bridge(&world, *dim, *x, *y, *z, 1, *mkind); lap.mark("Redstone, fluids and fire"); }
         }
         // v26: lampes redstone extinction 4t
         let lamp_offs: Vec<(i32, i32, i32)> = {
@@ -10496,25 +10560,25 @@ fn world_tick(world: World, queue: LogQueue) {
                 set_block_dim(&world, 0, *lx, *ly, *lz, 123 << 4);
             }
         }
-        lap.mark("lampes");
+        lap.mark("Lamps");
         machines::furnace_tick(&world);
         stations::tick(&world);
         if counter % 8 == 0 { machines::hopper_tick(&world); }
         machines::brewing_tick(&world);
-        lap.mark("fours, hoppers, alambics");
+        lap.mark("Furnaces, hoppers and brewing");
         crystal_projectile_check(&world);
         survival::projectile_tick(&world);
         survival::orb_tick(&world);
-        lap.mark("projectiles et XP");
+        lap.mark("Projectiles and XP");
         v19_physics_tick(&world, counter);
         v19_effects_world_tick(&world);
-        lap.mark("physique des objets et entites");
+        lap.mark("Item and entity physics");
         boss_vehicle_tick(&world, counter);
-        lap.mark("boss et vehicules");
+        lap.mark("Bosses and vehicles");
         v17_random_tick(&world, counter);
-        lap.mark("random tick (plantes)");
+        lap.mark("Plant ticks");
         v17_player_environment(&world, counter);
-        lap.mark("environnement des joueurs");
+        lap.mark("Player environment");
         v18_spawner_tick(&world, counter);
         lap.mark("spawners");
         machines::beacon_tick(&world, counter);
@@ -10523,21 +10587,21 @@ fn world_tick(world: World, queue: LogQueue) {
         survival::bobber_tick(&world, counter);
         survival::eye_tick(&world, counter);
         if counter % 20 == 0 { daylight_tick(&world); }
-        lap.mark("capteurs, village, divers");
+        lap.mark("Sensors and villages");
         if counter % 400 == 200 { passive_spawn_tick(&world); }
         if counter % 4 == 0 { snow_golem_trail(&world); }
         if counter % 40 == 7 { fortress_spawn_tick(&world); }
-        lap.mark("apparitions");
+        lap.mark("Spawning");
         enderman_tick(&world);
         if counter % 2 == 0 { enderman_stare(&world); }
         v26_elder_guardian_tick(&world, counter);
-        lap.mark("endermen et gardiens");
+        lap.mark("Endermen and guardians");
         if counter % 2 == 0 { mobs::tick(&world, counter); }
-        lap.mark("IA des mobs");
+        lap.mark("Mob AI");
         if counter % 4 == 0 { raids::march(&world); }
         if counter % 20 == 0 { raids::tick(&world); advancements::tick(&world); }
         mob_voice_tick(&world, counter);
-        lap.mark("raids, succes, voix");
+        lap.mark("Raids, advancements and voice");
         let arrivals: Vec<(i32, i32, f64, f64, f64)> = { let mut g = world.lock(); g.arrivals.drain(..).collect() };
         for (kind, variant, x, y, z) in arrivals {
             let eid = if variant < 0 { spawn_mob(&world, kind, x, y, z, 0) }
@@ -10853,11 +10917,11 @@ fn world_tick(world: World, queue: LogQueue) {
                 if g.ent_shadow_struct == 0 {
                     g.ent_authority = true;
                     ent_log = Some(format!(
-                        "[entstore] ombre {} ticks, {} divergences decision, 0 structurelle -> IA EntStore autoritaire (29 kinds, boss/cheval main)",
+                        "[entstore] Shadow run for {} ticks, {} decision differences, no structural differences. EntStore AI is authoritative for 29 types",
                         g.ent_shadow_ticks, g.ent_shadow_div));
                 } else {
                     ent_log = Some(format!(
-                        "[entstore] ombre {} ticks, {} divergences decision, {} structurelles -> ombre prolongee",
+                        "[entstore] Shadow run for {} ticks, {} decision differences, {} structural differences. Extending shadow run",
                         g.ent_shadow_ticks, g.ent_shadow_div,
                         g.ent_shadow_struct));
                     g.ent_shadow_ticks = 0;
@@ -10987,13 +11051,13 @@ fn world_tick(world: World, queue: LogQueue) {
             let _ = weather;
             if counter % 200 == 0 && dirty && autosave_on {
                 if save_state(&world) {
-                    log(&queue, "[save] etat sauvegarde".to_string());
+                    log(&queue, "[save] World saved".to_string());
                 } else {
-                    log(&queue, "[save] echec sauvegarde, nouvelle tentative au prochain cycle".to_string());
+                    log(&queue, "[save] Save failed. Retrying next cycle".to_string());
                 }
             }
         }
-        lap.mark("envoi des positions et fin de tick");
+        lap.mark("Position updates and tick end");
         let spent = tick_start.elapsed();
         monitor_tick(&world, &queue, counter, spent.as_micros() as u64);
         if bench_ticks {
@@ -11012,7 +11076,7 @@ fn world_tick(world: World, queue: LogQueue) {
         if next_tick > now {
             thread::sleep(next_tick - now);
         } else if now - next_tick > Duration::from_millis(2000) {
-            log(&queue, format!("Le serveur ne suit pas : {} ms de retard abandonnes", (now - next_tick).as_millis()));
+            log(&queue, format!("Server falling behind. Skipping {} ms", (now - next_tick).as_millis()));
             next_tick = now;
         }
     }
@@ -13494,7 +13558,7 @@ fn admin_cmd_moderation(world: &World, ctx: &CmdCtx, cmd: &str,
             }
             admin_chat_to(world, target_eid, "Vous etes maintenant op");
         }
-        return (1, format!("{} est op niveau {}", target, level));
+        return (1, format!("{} is now an operator at level {}", target, level));
     }
     if cmd == "deop" && !arg(1).is_empty() {
         let target = arg(1);
@@ -13519,7 +13583,7 @@ fn admin_cmd_moderation(world: &World, ctx: &CmdCtx, cmd: &str,
             }
         }
         return (if removed { 1 } else { 0 },
-            format!("{} n'est plus op", target));
+            format!("{} is no longer an operator", target));
     }
     if cmd == "whitelist" {
         let sub = admin_lower(&arg(1));
@@ -15625,14 +15689,14 @@ fn parse_plugin(name_hint: &str, path: &str, text: &str,
     for raw in text.lines() {
         lineno += 1;
         if lineno > MAX_LINES {
-            p.errors.push(format!("ligne {}: fichier tronque (max {} lignes)",
+            p.errors.push(format!("line {}: file truncated (max {} lines)",
                                   lineno, MAX_LINES));
             break;
         }
         let line = raw.trim();
         if line.is_empty() || line.starts_with('#') { continue; }
         if line.len() > MAX_LINE_CHARS {
-            p.errors.push(format!("ligne {}: trop longue", lineno));
+            p.errors.push(format!("line {}: line too long", lineno));
             continue;
         }
         let words: Vec<&str> = line.split_whitespace().collect();
@@ -15642,13 +15706,13 @@ fn parse_plugin(name_hint: &str, path: &str, text: &str,
                 Some(n) if valid_name(n) && words.len() == 2 => {
                     p.name = n.to_string();
                 }
-                _ => p.errors.push(format!("ligne {}: nom de plugin invalide", lineno)),
+                _ => p.errors.push(format!("line {}: invalid plugin name", lineno)),
             }
             continue;
         }
         if w0 == "requires" {
             if words.len() < 2 {
-                p.errors.push(format!("ligne {}: requires vide", lineno));
+                p.errors.push(format!("line {}: empty requires clause", lineno));
                 continue;
             }
             for cap in words[1..].iter() {
@@ -15657,19 +15721,19 @@ fn parse_plugin(name_hint: &str, path: &str, text: &str,
                         p.caps.push(cap.to_string());
                     }
                 } else {
-                    p.errors.push(format!("ligne {}: capacite inconnue {}", lineno, cap));
+                    p.errors.push(format!("line {}: unknown capability {}", lineno, cap));
                 }
             }
             continue;
         }
         if p.rules.len() >= MAX_RULES_PER_PLUGIN {
-            p.errors.push(format!("ligne {}: trop de regles (max {})",
+            p.errors.push(format!("line {}: too many rules (max {})",
                                   lineno, MAX_RULES_PER_PLUGIN));
             break;
         }
         match parse_rule_line(line, lineno) {
             Some(r) => p.rules.push(r),
-            None => p.errors.push(format!("ligne {}: regle invalide: {}",
+            None => p.errors.push(format!("line {}: invalid rule: {}",
                                           lineno, line)),
         }
     }
@@ -15873,7 +15937,7 @@ fn plugin_dispatch(host: &mut PlHost, e: &PlEvent) -> PlOutcome {
                     && (!plugin.caps.iter().any(|c| c == cap)
                         || !granted.iter().any(|c| c == cap)) {
                     out.errors.push(format!(
-                        "{} ligne {}: capacite {} non declaree/accordee, action {} ignoree",
+                        "{} line {}: capability {} not declared or granted, skipping action {}",
                         plugin.name, rule.line, cap, action.kind));
                     continue;
                 }
@@ -15891,7 +15955,7 @@ fn plugin_dispatch(host: &mut PlHost, e: &PlEvent) -> PlOutcome {
                         if map.len() >= MAX_VARS_PER_PLUGIN * 16
                             && !map.contains_key(&key) {
                             out.errors.push(format!(
-                                "{}: trop de variables", plugin.name));
+                                "{}: too many variables", plugin.name));
                             continue;
                         }
                         let cur = match map.get(&key) { Some(v) => *v, None => 0 };
@@ -15985,7 +16049,7 @@ fn plugin_dispatch(host: &mut PlHost, e: &PlEvent) -> PlOutcome {
                     _ => {
                         if out.actions.len() >= max_actions {
                             out.errors.push(format!(
-                                "{}: plafond global {} actions/evenement atteint",
+                                "{}: global limit of {} actions per event reached",
                                 plugin.name, max_actions));
                             plugin_stop = true;
                             break;
@@ -16010,7 +16074,7 @@ fn plugin_dispatch(host: &mut PlHost, e: &PlEvent) -> PlOutcome {
                                 oa.c = resolve(action.c, action.rz, e.z);
                                 if !(0..=255).contains(&oa.b) {
                                     out.errors.push(format!(
-                                        "{} ligne {}: setblock y={} hors limites",
+                                        "{} line {}: setblock y={} out of range",
                                         plugin.name, rule.line, oa.b));
                                     continue;
                                 }
@@ -16031,12 +16095,12 @@ fn plugin_dispatch(host: &mut PlHost, e: &PlEvent) -> PlOutcome {
         if blew_budget {
             plugin.strikes = plugin.strikes.saturating_add(1);
             out.errors.push(format!(
-                "{}: budget {} instructions depasse (strike {}/{})",
+                "{}: exceeded budget of {} instructions (strike {}/{})",
                 plugin.name, budget, plugin.strikes, MAX_STRIKES));
             if plugin.strikes >= MAX_STRIKES {
                 plugin.disabled = true;
                 out.errors.push(format!(
-                    "{}: plugin desactive (circuit breaker)", plugin.name));
+                    "{}: plugin disabled (circuit breaker)", plugin.name));
             }
         }
     }
@@ -16091,7 +16155,7 @@ fn plugin_reload(host: &mut PlHost) -> PlReload {
     }
     paths.sort();
     if paths.len() > MAX_FILES {
-        report.errors.push(format!("trop de fichiers plugins (max {}), surplus ignore",
+        report.errors.push(format!("too many plugin files (max {}), ignoring extra files",
                                    MAX_FILES));
         paths.truncate(MAX_FILES);
     }
@@ -16100,7 +16164,7 @@ fn plugin_reload(host: &mut PlHost) -> PlReload {
         let fp = match file_fingerprint(path) {
             Some(v) => v,
             None => {
-                report.errors.push(format!("{}: illisible ou trop gros (max {} o)",
+                report.errors.push(format!("{}: unreadable or too large (max {} bytes)",
                                            path, MAX_FILE_BYTES));
                 continue;
             }
@@ -16133,7 +16197,7 @@ fn plugin_reload(host: &mut PlHost) -> PlReload {
         let text = match std::fs::read_to_string(path) {
             Ok(t) => t,
             Err(_) => {
-                report.errors.push(format!("{}: lecture impossible (UTF-8 ?)", path));
+                report.errors.push(format!("{}: failed to read UTF-8 text", path));
                 continue;
             }
         };
@@ -16162,7 +16226,7 @@ fn load_plugins(world: &World) -> usize {
     let rep = plugin_reload(&mut host);
     let n: usize = host.plugins.iter().map(|p| p.rules.len()).sum();
     for e in rep.errors.iter() { println!("[plugins] {}", e); }
-    println!("[plugins] {} plugins, {} regles, {} erreurs", host.plugins.len(), n, rep.errors.len());
+    println!("[plugins] {} plugins, {} rules, {} errors", host.plugins.len(), n, rep.errors.len());
     let mut g = world.lock();
     g.plugins = host;
     n
@@ -17174,6 +17238,8 @@ fn gl_carve_ellipsoid(blocks: &mut Vec<u16>, tcx: i32, tcz: i32,
             }
         }
     }
+    // Keep a sandstone cap over shallow caves in most sandy areas. The
+    // opening mask is continuous in world coordinates, not rerolled per chunk.
     let mut y = y0;
     while y <= y1 {
         if y > 0 && y < 128 { // chunk v10: 128, pas 256
@@ -17202,8 +17268,12 @@ fn gl_carve_ellipsoid(blocks: &mut Vec<u16>, tcx: i32, tcz: i32,
                                 // ATTENTION: gres 24 = aussi temple.
                                 if matches!(id, 1 | 2 | 3 | 12 | 14 | 15 | 16 | 21
                                     | 24 | 56 | 73 | 74 | 82 | 110 | 129 | 159) {
-                                    if let Some(slot) = blocks.get_mut(idx) {
-                                        *slot = if y < 10 { 11 << 4 } else { 0 };
+                                    let capped = (id == 12 || id == 24) && y >= 58 && worldgen::villages_v2()
+                                        && value_noise(x as f32 / 32.0,z as f32 / 32.0,world_seed() ^ 603) < 0.78;
+                                    if !capped {
+                                        if let Some(slot) = blocks.get_mut(idx) {
+                                            *slot = if y < 10 { 11 << 4 } else { 0 };
+                                        }
                                     }
                                 }
                             }
@@ -24544,7 +24614,7 @@ fn handle_client(stream: TcpStream, queue: LogQueue, world: World) {
         Some(v) => v,
         None => return,
     };
-    log(&queue, format!("[{}] handshake protocole={} next_state={}", peer, protocol, next_state));
+    log(&queue, format!("[{}] handshake protocol={} next_state={}", peer, protocol, next_state));
 
     if next_state == 1 {
         for _ in 0..2 {
@@ -24640,7 +24710,7 @@ fn handle_client(stream: TcpStream, queue: LogQueue, world: World) {
         match auth::verify(&mut input, &tx, &name, modern_client) {
             Ok(official) => official,
             Err(reason) => {
-                log(&queue, format!("[{}] login premium refuse: {} ({})", peer, name, reason));
+                log(&queue, format!("[{}] premium login denied: {} ({})", peer, name, reason));
                 let mut payload = Vec::new();
                 write_string(&mut payload, &admin_disconnect_json(&reason));
                 let _ = send_packet(&tx, false, 0, &payload);
@@ -24979,7 +25049,7 @@ fn handle_client(stream: TcpStream, queue: LogQueue, world: World) {
         sent_chunks.insert((cx, cz));
         sent = sent.wrapping_add(1);
     }
-    log(&queue, format!("[{}] {} chunks envoyes a {}", peer, sent, name));
+    log(&queue, format!("[{}] {} chunks sent to {}", peer, sent, name));
 
     // Boucle de jeu
     let _ = input.stream.set_read_timeout(Some(Duration::from_secs(5)));
@@ -25525,13 +25595,13 @@ fn handle_client(stream: TcpStream, queue: LogQueue, world: World) {
                         let _ = send_packet(&tx, true, 0x02, &chat_payload(if shown { "Barre de TPS affichee" } else { "Barre de TPS masquee" }));
                     } else if cmd == "/profiler" || cmd == "/spark" {
                         let answer = match arg(1) {
-                            "stop" => { if monitor::on() { finish_profile(&world, &queue); String::new() } else { "Aucun profil en cours".to_string() } }
+                            "stop" => { if monitor::on() { finish_profile(&world, &queue); String::new() } else { "No profile is running".to_string() } }
                             "start" | "" => {
                                 let seconds = arg(2).parse::<u64>().unwrap_or(60).clamp(5, 600);
-                                if monitor::start(seconds) { format!("Profil demarre pour {} s : joue ce qui lague (/profiler stop pour finir avant)", seconds) }
-                                else { "Un profil est deja en cours (/profiler stop)".to_string() }
+                                if monitor::start(seconds) { format!("Profiling for {} s. Reproduce the lag now. Use /profiler stop to finish early.", seconds) }
+                                else { "A profile is already running (/profiler stop)".to_string() }
                             }
-                            _ => "Usage: /profiler [start [secondes]|stop]".to_string(),
+                            _ => "Usage: /profiler [start [seconds]|stop]".to_string(),
                         };
                         if !answer.is_empty() { let _ = send_packet(&tx, true, 0x02, &chat_payload(&answer)); }
                     } else if cmd == "/loopspawn" {
@@ -25965,7 +26035,7 @@ fn handle_client(stream: TcpStream, queue: LogQueue, world: World) {
                                 msg_out = format!("{} est op", target);
                             } else if cmd == "/deop" {
                                 g.ops.retain(|n| n != &target);
-                                msg_out = format!("{} n'est plus op", target);
+                                msg_out = format!("{} is no longer an operator", target);
                             } else if cmd == "/whitelist" {
                                 if arg(1) == "on" { g.whitelist_on = true; msg_out = "Whitelist activee".to_string(); }
                                 else if arg(1) == "off" { g.whitelist_on = false; msg_out = "Whitelist desactivee".to_string(); }
@@ -26244,10 +26314,10 @@ fn handle_client(stream: TcpStream, queue: LogQueue, world: World) {
                             let ok = save_state(&world);
                             if ok {
                                 let _ = send_packet(&tx, true, 0x02, &chat_payload("Arret du serveur (monde sauvegarde)"));
-                                println!("[stop] monde sauvegarde, arret propre");
+                                println!("[stop] World saved. Clean shutdown");
                             } else {
                                 let _ = send_packet(&tx, true, 0x02, &chat_payload("Arret du serveur (ATTENTION: echec de la sauvegarde)"));
-                                eprintln!("[stop] ATTENTION: echec de la sauvegarde lors de l'arret");
+                                eprintln!("[stop] WARNING: failed to save during shutdown");
                             }
                             net::drain(&tx);
                             let _ = std::io::stdout().flush();
@@ -29907,7 +29977,7 @@ fn cleanup(world: &World, eid: i32, uuid: &str, queue: &LogQueue, name: &str) {
         newer_same_name
     };
     if newer_same_name {
-        log(queue, format!("[{}] ancienne session remplacee", name));
+        log(queue, format!("[{}] previous session replaced", name));
         return;
     }
     let mut payload = Vec::new();
@@ -29916,7 +29986,7 @@ fn cleanup(world: &World, eid: i32, uuid: &str, queue: &LogQueue, name: &str) {
     broadcast(world, -1, 0x13, &payload);
     broadcast(world, -1, 0x38, &player_list_remove_payload(uuid));
     broadcast(world, -1, 0x02, &chat_payload(&format!("{} a quitte le jeu", name)));
-    log(queue, format!("[{}] deconnecte", name));
+    log(queue, format!("[{}] disconnected", name));
 }
 
 #[unconfined]
@@ -30030,7 +30100,7 @@ fn load_server_properties(world: &World) -> Option<u16> {
                 "auth-proxy" => {
                     let ap_cfg = bridge::entities::auth_proxy_parse_setting(value);
                     if ap_cfg.enabled {
-                        eprintln!("[config] sidecar auth-proxy configure sur {}:{} (loopback uniquement)", ap_cfg.host, ap_cfg.port);
+                        eprintln!("[config] auth proxy configured at {}:{} (loopback only)", ap_cfg.host, ap_cfg.port);
                     }
                 }
                 // v27 server.properties : cles cablees au runtime.
@@ -30049,7 +30119,7 @@ fn load_server_properties(world: &World) -> Option<u16> {
                             g.props_has_gamemode = true;
                         }
                         None => {
-                            eprintln!("[config] gamemode invalide ignore: {}", value);
+                            eprintln!("[config] ignoring invalid game mode: {}", value);
                         }
                     }
                 }
@@ -30069,7 +30139,7 @@ fn load_server_properties(world: &World) -> Option<u16> {
                     match d {
                         Some(d) => { g.difficulty = d; }
                         None => {
-                            eprintln!("[config] difficulty invalide ignoree: {}", value);
+                            eprintln!("[config] ignoring invalid difficulty: {}", value);
                         }
                     }
                 }
@@ -30190,7 +30260,7 @@ fn load_ops_file(world: &World) {
             }
         }
         if added > 0 {
-            println!("[ops] {} operateur(s) charge(s) depuis ops.txt", added);
+            println!("[ops] {} operator(s) loaded from ops.txt", added);
         }
     }
 }
@@ -30247,18 +30317,18 @@ fn console_loop(world: World) {
                 let g = world.lock();
                 g.players.iter().map(|p| p.name.clone()).collect()
             };
-            println!("[console] Joueurs ({}): {}", names.len(), names.join(", "));
+            println!("[console] Players ({}): {}", names.len(), names.join(", "));
         } else if cmd == "save-all" {
             save_state(&world);
-            println!("[console] Monde sauvegarde");
+            println!("[console] World saved");
         } else if cmd == "stop" {
             save_state(&world);
-            println!("[console] Arret du serveur (monde sauvegarde)");
+            println!("[console] Stopping server (world saved)");
             std::process::exit(0);
         } else if cmd == "help" {
-            println!("[console] Commandes: op <name> [level] | deop <name> | list | save-all | stop | help");
+            println!("[console] Commands: op <name> [level] | deop <name> | list | save-all | stop | help");
         } else {
-            println!("[console] Commande inconnue: {} (tapez help)", cmd);
+            println!("[console] Unknown command: {} (type help)", cmd);
         }
         let _ = std::io::stdout().flush();
     }
@@ -30299,18 +30369,18 @@ fn main() {
                 if let Some(parsed) = parse_op_spec(spec, 4) {
                     cli_ops.push(parsed);
                 } else {
-                    eprintln!("[ops] specification --op invalide: {}", spec);
+                    eprintln!("[ops] Invalid --op specification: {}", spec);
                 }
                 i += 2;
                 continue;
             } else {
-                eprintln!("[ops] --op requiert <name[:level]>");
+                eprintln!("[ops] --op requires <name[:level]>");
             }
         } else if let Some(spec) = a.strip_prefix("--op=") {
             if let Some(parsed) = parse_op_spec(spec, 4) {
                 cli_ops.push(parsed);
             } else {
-                eprintln!("[ops] specification --op invalide: {}", spec);
+                eprintln!("[ops] Invalid --op specification: {}", spec);
             }
         } else if cli_port.is_none() {
             if let Ok(p) = a.parse::<u16>() {
@@ -30433,11 +30503,11 @@ fn main() {
     let listener = match TcpListener::bind((address.as_str(), port)) {
         Ok(l) => l,
         Err(e) => {
-            eprintln!("bind {} impossible: {:?}", port, e);
+            eprintln!("Cannot bind to port {}: {:?}", port, e);
             return;
         }
     };
-    println!("Rattlestone v26 ecoute sur {}:{} (1.8 a 1.12.2 et 1.20.5 a 1.21.1, {}, seed {})", address, port, if auth::premium() { "premium" } else { "offline" }, world_seed());
+    println!("Rattlestone v26 listening on {}:{} (1.8 to 1.12.2 and 1.20.5 to 1.21.1, {}, seed {})", address, port, if auth::premium() { "premium" } else { "offline" }, world_seed());
     load_state(&world);
     if bench_tick_config().0 {
         let g = world.lock();
@@ -30450,7 +30520,7 @@ fn main() {
         for (name, level) in cli_ops.iter() {
             g.ops.retain(|e| !admin_eq_ci(&admin_op_entry_name(e), name));
             g.ops.push(format!("{}:{}", name, level));
-            println!("[ops] --op {} (niveau {})", name, level);
+            println!("[ops] --op {} (level {})", name, level);
         }
     }
     let _ = load_plugins(&world);
@@ -30529,7 +30599,7 @@ fn main() {
                 });
             }
             Err(e) => {
-                eprintln!("accept erreur: {:?}", e);
+                eprintln!("accept error: {:?}", e);
             }
         }
     }

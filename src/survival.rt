@@ -1015,12 +1015,12 @@ pub fn is_consumed(item: i16, meta: i16) -> bool {
 pub fn watch_signals(signals: std::signal::Signals, world: World) {
     thread::spawn(move || {
         if signals.wait().is_err() { return; }
-        println!("[stop] signal recu, sauvegarde du monde");
+        println!("[stop] Signal received. Saving world");
         broadcast(&world, -1, 0x40, &chat_payload("Serveur arrete"));
         { let mut g = world.lock(); g.autosave_on = false; }
         let ok = save_state(&world);
-        if ok { println!("[stop] monde sauvegarde, arret propre"); }
-        else { eprintln!("[stop] ATTENTION: echec de la sauvegarde lors de l'arret"); }
+        if ok { println!("[stop] World saved. Clean shutdown"); }
+        else { eprintln!("[stop] WARNING: failed to save during shutdown"); }
         let _ = std::io::stdout().flush();
         std::process::exit(if ok { 0 } else { 1 });
     });

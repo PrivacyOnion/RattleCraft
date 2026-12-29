@@ -9,6 +9,12 @@ use std::sync::OnceLock;
 
 use crate::newer::block_id;
 
+// Terrain is regenerated from the seed, then the saved edits are applied.
+// Existing worlds must keep both previous village algorithms and desert heights.
+static VILLAGES_V2: AtomicBool = AtomicBool::new(false);
+pub fn enable_villages_v2() { VILLAGES_V2.store(true, Ordering::Relaxed); }
+pub fn villages_v2() -> bool { VILLAGES_V2.load(Ordering::Relaxed) }
+
 static MODERN: AtomicBool = AtomicBool::new(false);
 pub fn enable() { MODERN.store(true, Ordering::Relaxed); }
 pub fn enabled() -> bool { MODERN.load(Ordering::Relaxed) }

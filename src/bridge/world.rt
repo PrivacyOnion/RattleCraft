@@ -467,6 +467,175 @@ fn v25_emit_village(out: &mut Vec<(i32, i32, i32, u16)>, x0: i32, z0: i32, ox: i
     }
 }
 
+// Both placement grids share this layout. A chunk derives the same plan from the
+// center and seed, regardless of which neighboring chunks have already loaded.
+pub fn village_base(ground: i32) -> i32 { ground.clamp(64, 114) }
+
+pub fn legacy_site_clear(seed: u64, rx: i32, rz: i32) -> bool {
+    let h = v25_hash2i(rx, rz, seed ^ 0x5720);
+    let dx = 16 * (4 + (h % 20) as i32) + 8 - 128;
+    let dz = 16 * (4 + ((h >> 12) % 20) as i32) + 8 - 128;
+    dx.abs() > 52 || dz.abs() > 52
+}
+
+// Grade a plot before placing the building. A cut into a hill has headroom,
+// while columns above a hollow have a continuous stone footing.
+fn village_pad(out: &mut Vec<(i32, i32, i32, u16)>, x0: i32, z0: i32,
+               x: i32, y: i32, z: i32, ground: fn(i32, i32) -> i32, base: u16, top: u16) {
+    if x < x0 || z < z0 || x >= x0 + 16 || z >= z0 + 16 { return; }
+    let h = ground(x, z);
+    for fy in (h.min(y) - 3).max(5)..y { v25_push_ov(out, x0, z0, x, fy, z, base); }
+    v25_push_ov(out, x0, z0, x, y, z, top);
+    for fy in y + 1..=(h.max(y) + 14).min(127) { v25_push_ov(out, x0, z0, x, fy, z, 0); }
+}
+
+// Building coordinates are relative to the front door. The porch faces the road.
+fn village_house(out: &mut Vec<(i32, i32, i32, u16)>, x0: i32, z0: i32,
+                 x: i32, y: i32, z: i32, side: i32, kind: i32,
+                 biome: u8, ground: fn(i32, i32) -> i32) {
+    let desert = biome == 2;
+    let base = if desert { 24 << 4 } else { 4 << 4 };
+    let wall = if desert { v25_bstate(24, 2) } else { v25_bstate(5, if biome == 35 { 4 } else { 0 }) };
+    let post = if desert { v25_bstate(24, 1) } else if biome == 35 { 162 << 4 } else { 17 << 4 };
+    let stair = if biome == 35 { 163 } else if kind == 1 { 67 } else { 53 };
+    let half = if kind == 2 { 2 } else { 3 };
+    let depth = if kind == 2 { 4 } else if kind == 3 { 7 } else { 5 };
+    let eaves = if kind == 2 { 7 } else { 4 };
+    for u in -half-1..=half+1 {
+        for v in -1..=depth+1 {
+            let (wx, wz) = (x + u, z + v * side);
+            let edge = u.abs() == half || v == 0 || v == depth;
+            let inside = u.abs() <= half && v >= 0 && v <= depth;
+            let floor = if !inside && u == 0 && v == -1 { base }
+                else if inside && kind == 1 && desert && !edge { 4 << 4 }
+                else if inside && (edge || kind == 1) { base }
+                else if inside { wall } else if desert { 12 << 4 } else { 2 << 4 };
+            village_pad(out,x0,z0,wx,y,wz,ground,base,floor);
+            let mut put = |dy: i32, block: u16| v25_push_ov(out,x0,z0,wx,y+dy,wz,block);
+            if edge && inside {
+                for dy in 1..=eaves {
+                    let corner = u.abs() == half && (v == 0 || v == depth);
+                    let window = (dy == 2 || dy == 5) && (if u.abs() == half { v == depth / 2 } else { u.abs() == half - 1 });
+                    let st = if corner { post }
+                        else if v == 0 && u == 0 && dy == 1 { v25_bstate(64, if side > 0 { 3 } else { 1 }) }
+                        else if v == 0 && u == 0 && dy == 2 { v25_bstate(64, 8) }
+                        else if window { 20 << 4 }
+                        else if dy == 1 || kind == 2 { base }
+                        else if dy == eaves { post } else { wall };
+                    put(dy,st);
+                }
+            }
+            if desert || kind == 2 {
+                if inside {
+                    put(eaves+1,base);
+                    if edge && (u + v) % 2 == 0 { put(eaves+2,post); }
+                    if desert && v == 0 && u.abs() == 1 { put(3,v25_bstate(159,1)); }
+                }
+            } else {
+                let peak = eaves + half + 1 - u.abs();
+                if v == 0 || v == depth {
+                    for dy in eaves+1..peak { put(dy,if u == 0 && dy == eaves+1 { 20 << 4 } else { wall }); }
+                }
+                put(peak, if u == 0 { post } else { v25_bstate(stair, if u < 0 { 0 } else { 1 }) });
+            }
+            if !inside || edge { continue; }
+            if u == 1-half && v == 1 { put(1,v25_bstate(50,5)); }
+            if v == depth-1 {
+                if kind == 1 && u == half-1 {
+                    put(1,v25_bstate(61,if side > 0 { 2 } else { 3 }));
+                    for dy in 2..=eaves+3 { put(dy,base); }
+                } else if kind == 1 && u == 1-half { put(1,v25_bstate(54,if side > 0 { 2 } else { 3 })); }
+                else if kind == 3 { put(1,47 << 4); put(2,47 << 4); }
+                else if kind == 2 && u == 0 {
+                    for dy in 1..=eaves { put(dy,v25_bstate(65,if side > 0 { 2 } else { 3 })); }
+                } else if u == 0 { put(1,58 << 4); }
+            }
+            if kind == 2 && (v != depth-1 || u != 0) { put(4,wall); }
+        }
+    }
+}
+
+pub fn emit_village(out: &mut Vec<(i32, i32, i32, u16)>, x0: i32, z0: i32,
+                    ox: i32, oz: i32, biome: u8, seed: u64, ground: fn(i32, i32) -> i32) {
+    let y = village_base(ground(ox,oz));
+    let h = v25_hash2i(ox,oz,seed ^ 0x56494c);
+    let desert = biome == 2 || biome == 17;
+    let base = if desert { 24 << 4 } else { 4 << 4 };
+    let path = if desert { v25_bstate(24,2) } else { 13 << 4 };
+    let beam = if desert { v25_bstate(24,1) } else { 17 << 4 };
+    // Two graded streets. Each lot shares its elevation with its own junction.
+    for sign in [-1i32,1] {
+        let rise = (ground(ox + sign * 18,oz) - y).clamp(-3,3);
+        let grade = |d: i32| (y + rise * (d-4).clamp(0,14) / 14).max(64);
+        for d in 4..=21i32 {
+            for w in -1..=1 {
+                village_pad(out,x0,z0,ox+sign*d,grade(d),oz+w,ground,base,path);
+            }
+        }
+        for lot in 0..2i32 {
+            let d = 8 + lot*10;
+            let x = ox + sign*d;
+            let level = grade(d);
+            for side in [-1i32,1] {
+                let slot = (if sign < 0 { 0 } else { 4 }) + lot*2 + (if side < 0 { 0 } else { 1 });
+                let choice = (slot + (h % 8) as i32) % 8;
+                let setback = 5 + ((h >> (slot*3 + 8)) % 5) as i32;
+                let z = oz + side*setback;
+                for v in 2..setback { village_pad(out,x0,z0,x,level,oz+side*v,ground,base,path); }
+                if choice == 0 {
+                    // Enclosed irrigation channel, with log or sandstone edging.
+                    for u in -4i32..=4 {
+                        for v in 0..=7 {
+                            let (wx,wz) = (x+u,z+side*v);
+                            let border = u.abs()==4 || v==0 || v==7;
+                            let top = if border { beam } else if u==0 { 9 << 4 } else { v25_bstate(60,7) };
+                            village_pad(out,x0,z0,wx,level,wz,ground,base,top);
+                            if !border && u != 0 { v25_push_ov(out,x0,z0,wx,level+1,wz,v25_bstate(59,7)); }
+                        }
+                    }
+                } else if choice == 4 {
+                    // Open market with a striped canopy.
+                    for u in -3i32..=3 {
+                        for v in 0..=4 {
+                            let (wx,wz) = (x+u,z+side*v);
+                            village_pad(out,x0,z0,wx,level,wz,ground,base,path);
+                            if u.abs()==2 && (v==1 || v==3) {
+                                for dy in 1..=3 { v25_push_ov(out,x0,z0,wx,level+dy,wz,85 << 4); }
+                            }
+                            if u.abs()<2 && v==1 { v25_push_ov(out,x0,z0,wx,level+1,wz,5 << 4); }
+                            v25_push_ov(out,x0,z0,wx,level+4,wz,v25_bstate(35,if u%2==0 { 0 } else { 14 }));
+                        }
+                    }
+                } else {
+                    let kind = if choice <= 3 { choice } else { 0 };
+                    village_house(out,x0,z0,x,level,z,side,kind,if desert { 2 } else { biome },ground);
+                }
+            }
+            for side in [-1i32,1] {
+                let (wx,wz) = (x + 2,oz + side*2);
+                village_pad(out,x0,z0,wx,level,wz,ground,base,base);
+                for dy in 1..=2 { v25_push_ov(out,x0,z0,wx,level+dy,wz,85 << 4); }
+                v25_push_ov(out,x0,z0,wx,level+3,wz,v25_bstate(50,5));
+            }
+        }
+    }
+    // A covered well inside a walkable square. Keep all four spawn points clear.
+    for u in -3i32..=3 {
+        for v in -3i32..=3 {
+            let (x,z) = (ox+u,oz+v);
+            let r = u.abs().max(v.abs());
+            village_pad(out,x0,z0,x,y,z,ground,base,if r <= 1 { base } else { path });
+            if r <= 1 {
+                v25_push_ov(out,x0,z0,x,y+1,z,if r==0 { 9 << 4 } else { base });
+                if u.abs()==1 && v.abs()==1 {
+                    for dy in 2..=3 { v25_push_ov(out,x0,z0,x,y+dy,z,85 << 4); }
+                }
+                v25_push_ov(out,x0,z0,x,y+4,z,beam);
+            }
+        }
+    }
+}
+
 fn v25_emit_desert_temple(out: &mut Vec<(i32, i32, i32, u16)>, x0: i32, z0: i32, ox: i32, oy: i32, oz: i32) {
     let ss = v25_bstate(24, 0);
     let ss_ch = v25_bstate(24, 1);
@@ -892,7 +1061,7 @@ fn v25_emit_end_structures(out: &mut Vec<(i32, i32, i32, u16)>, x0: i32, z0: i32
 
 // Habitants des structures dont le centre tombe dans ce chunk :
 // (type, variante, x, y, z). Meme placement que les blocs ci-dessous.
-pub fn structure_mobs(seed: u64, cx: i32, cz: i32,
+pub fn structure_mobs(seed: u64, cx: i32, cz: i32, villages_v2: bool,
                       site: fn(i32, i32) -> (u8, i32)) -> Vec<(i32, i32, f64, f64, f64)> {
     let mut out: Vec<(i32, i32, f64, f64, f64)> = Vec::new();
     let rx = v25_floor_div(cx, 32);
@@ -905,6 +1074,7 @@ pub fn structure_mobs(seed: u64, cx: i32, cz: i32,
     let (x, y, z) = (ox as f64 + 0.5, (ground + 1) as f64, oz as f64 + 0.5);
     let village = matches!(biome, 1 | 35 | 129) || (matches!(biome, 2 | 17) && ((h >> 24) & 1) != 0);
     if village {
+        let y = if villages_v2 { (village_base(ground) + 1) as f64 } else { y };
         for (dx, dz) in [(3.0, 0.0), (-3.0, 0.0), (0.0, 3.0), (0.0, -3.0)].iter() {
             out.push((120, -1, x + dx, y, z + dz));
         }
@@ -924,7 +1094,7 @@ pub fn structure_mobs(seed: u64, cx: i32, cz: i32,
 
 // `site` donne le biome et la hauteur du terrain tel qu'il est genere.
 pub fn structure_overrides_for_chunk(seed: u64, cx: i32, cz: i32, dim: i32,
-                                     site: fn(i32, i32) -> (u8, i32)) -> Vec<(i32, i32, i32, u16)> {
+                                     villages_v2: bool, height: fn(i32, i32) -> i32, site: fn(i32, i32) -> (u8, i32)) -> Vec<(i32, i32, i32, u16)> {
     let mut out: Vec<(i32, i32, i32, u16)> = Vec::new();
     let x0 = cx * 16;
     let z0 = cz * 16;
@@ -972,12 +1142,15 @@ pub fn structure_overrides_for_chunk(seed: u64, cx: i32, cz: i32, dim: i32,
                 let (biome, ground) = site(ox, oz);
                 let oy = ground + 1;
                 match biome {
-                    1 | 35 | 129 => v25_emit_village(&mut out, x0, z0, ox, oy, oz, biome),
+                    1 | 35 | 129 if !villages_v2 => v25_emit_village(&mut out,x0,z0,ox,oy,oz,biome),
+                    1 | 35 | 129 => emit_village(&mut out, x0, z0, ox, oz, biome, seed, height),
                     2 | 17 => {
                         if ((h >> 24) & 1) == 0 {
                             v25_emit_desert_temple(&mut out, x0, z0, ox, oy, oz);
+                        } else if !villages_v2 {
+                            v25_emit_village(&mut out,x0,z0,ox,oy,oz,2);
                         } else {
-                            v25_emit_village(&mut out, x0, z0, ox, oy, oz, 2);
+                            emit_village(&mut out, x0, z0, ox, oz, 2, seed, height);
                         }
                     }
                     21 | 22 => v25_emit_jungle_temple(&mut out, x0, z0, ox, oy, oz),
@@ -1163,7 +1336,7 @@ pub fn chunk_256_grid_fill(seed: u64, level_type: &str, cx: i32, cz: i32, dim: i
 
     // Apply deterministic structure overrides (skip on FLAT overworld)
     if !(dim == 0 && lt_code == 1) {
-        let ov = structure_overrides_for_chunk(seed, cx, cz, dim, |_, _| (1, 64));
+        let ov = structure_overrides_for_chunk(seed, cx, cz, dim, true, |_, _| 64, |_, _| (1, 64));
         for item in ov.iter() {
             let (wx, wy, wz, st) = *item;
             v25_grid_set(&mut grid, wx - x0, wy, wz - z0, st);

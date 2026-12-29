@@ -1,108 +1,158 @@
 <!DOCTYPE html>
-<html lang="fr">
+<html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#0b0f14">
 <title>Rattlestone</title>
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cpath d='M16 2l13 7-13 7L3 9z' fill='%235ee6a8'/%3E%3Cpath d='M3 9l13 7v14L3 23z' fill='%232a8f68'/%3E%3Cpath d='M29 9l-13 7v14l13-7z' fill='%231d6b4e'/%3E%3C/svg%3E">
+<link rel="icon" href="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSI1MTIiIGhlaWdodD0iNTEyIiB2aWV3Qm94PSIwIDAgMjAgMjAiIHJvbGU9ImltZyIgYXJpYS1sYWJlbD0iUmF0dGxlc3RvbmUiIHNoYXBlLXJlbmRlcmluZz0iZ2VvbWV0cmljUHJlY2lzaW9uIj48dGl0bGU+UmF0dGxlc3RvbmU8L3RpdGxlPjxyZWN0IHdpZHRoPSIyMCIgaGVpZ2h0PSIyMCIgcng9IjMiIGZpbGw9IiNGRkI4MUMiLz48ZyB0cmFuc2Zvcm09InRyYW5zbGF0ZSgzLjUgMikgc2NhbGUoMSkiPjxwYXRoIGZpbGw9IiMwRTNCNDMiIHNoYXBlLXJlbmRlcmluZz0iY3Jpc3BFZGdlcyIgZD0iTTIgMGg4djFoLTh6TTEgMWgxMHYxaC0xMHpNMSAyaDExdjFoLTExek0xIDNoNHYxaC00ek04IDNoNHYxaC00ek0xIDRoNHYxaC00ek04IDRoNHYxaC00ek0xIDVoNHYxaC00ek04IDVoNHYxaC00ek0xIDZoMTF2MWgtMTF6TTEgN2gxMHYxaC0xMHpNMSA4aDl2MWgtOXpNMSA5aDR2MWgtNHpNNiA5aDR2MWgtNHpNMSAxMGg0djFoLTR6TTcgMTBoNHYxaC00ek0wIDExaDZ2MWgtNnpNMCAxMmg2djFoLTZ6TTAgMTNoNnYxaC02ek0wIDE0aDZ2MWgtNnpNMSAxNWg0djFoLTR6Ii8+PHJlY3QgeD0iMSIgeT0iMTMiIHdpZHRoPSIxIiBoZWlnaHQ9IjEiIGZpbGw9IiNGRkI4MUMiLz48cmVjdCB4PSI0IiB5PSIxMyIgd2lkdGg9IjEiIGhlaWdodD0iMSIgZmlsbD0iI0ZGQjgxQyIvPjxyZWN0IHg9IjcuNSIgeT0iMTEuNSIgd2lkdGg9IjQuNSIgaGVpZ2h0PSIxLjI1IiBmaWxsPSIjRkY0RjY0Ii8+PHJlY3QgeD0iOC43NSIgeT0iMTMuMjUiIHdpZHRoPSIzLjc1IiBoZWlnaHQ9IjEuMjUiIGZpbGw9IiNGRjRGNjQiLz48cmVjdCB4PSIxMCIgeT0iMTUiIHdpZHRoPSIzIiBoZWlnaHQ9IjEiIGZpbGw9IiNGRjRGNjQiLz48L2c+PC9zdmc+">
 <style>
 :root {
-  --bg:#0b0f14; --panel:#111821; --card:#141c26; --card2:#19232f; --line:#223040;
-  --text:#e8eef6; --dim:#8a9bb0; --faint:#56677b;
-  --accent:#5ee6a8; --accent2:#31c48d; --blue:#62a8ff; --violet:#a78bfa; --amber:#f5b851; --red:#ff6b7a;
-  --radius:16px;
+  color-scheme:dark;
+  --bg:#101114; --panel:#191a1f; --side:#15161a; --card2:#23252b; --field:#111216;
+  --line:#2c2e35; --text:#f6f6f7; --dim:#b3b5c1; --faint:#979ba9;
+  --gold:#ffb81c; --accent:#ffc047; --tint:#362d1b; --blue:#79b4ff; --green:#51d6a0;
+  --violet:#ba99ff; --red:#ff808a; --amber:var(--accent); --accent2:var(--accent);
+  --mono:ui-monospace,"Cascadia Mono",Consolas,monospace; --gap:20px;
 }
-* { box-sizing:border-box; margin:0; padding:0; }
-[hidden] { display:none !important; }
-html, body { min-height:100%; }
-body { background:radial-gradient(1200px 600px at 80% -10%, #12302a 0%, transparent 60%), radial-gradient(900px 500px at -10% 110%, #131f3a 0%, transparent 60%), var(--bg);
-  background-attachment:fixed; color:var(--text); font:14px/1.5 Inter,ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif; -webkit-font-smoothing:antialiased; }
-svg { display:block; flex:none; }
-.icon { width:18px; height:18px; fill:none; stroke:currentColor; stroke-width:1.8; stroke-linecap:round; stroke-linejoin:round; }
-
-button, input, select, textarea { font:inherit; color:inherit; }
-.btn { display:inline-flex; align-items:center; justify-content:center; gap:8px; border:1px solid var(--line); background:var(--card2); border-radius:11px; padding:9px 15px; cursor:pointer; font-weight:600; transition:transform .08s, border-color .15s, background .15s, opacity .15s; white-space:nowrap; }
-.btn:hover { border-color:#34495f; background:#1f2b39; }
-.btn:active { transform:translateY(1px); }
-.btn:disabled { opacity:.38; cursor:default; transform:none; }
-.btn.go { background:linear-gradient(180deg,var(--accent),var(--accent2)); border-color:transparent; color:#05261a; }
-.btn.blue { background:linear-gradient(180deg,#77b6ff,#4a8ff0); border-color:transparent; color:#041530; }
-.btn.danger { color:var(--red); }
-.btn.danger:hover { background:#2b1820; border-color:#5a2a35; }
-.btn.small { padding:6px 11px; border-radius:9px; font-size:13px; }
-input, select, textarea { width:100%; background:#0c121a; border:1px solid var(--line); border-radius:11px; padding:10px 13px; outline:none; transition:border-color .15s, box-shadow .15s; }
-input:focus, select:focus, textarea:focus { border-color:var(--accent2); box-shadow:0 0 0 3px #31c48d26; }
-.btn:focus-visible, .nav button:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
-
-/* ---- login ---- */
-#login { min-height:100vh; display:grid; place-items:center; padding:24px; }
-.login-box { width:100%; max-width:360px; background:linear-gradient(180deg,#16212e,#111821); border:1px solid var(--line); border-radius:22px; padding:34px 28px; box-shadow:0 30px 80px #0009; display:grid; gap:13px; }
-.login-box .logo { width:64px; height:64px; margin:0 auto 2px; filter:drop-shadow(0 10px 22px #31c48d55); }
-.login-box h1 { text-align:center; font-size:23px; letter-spacing:-.02em; }
-.login-box p { text-align:center; color:var(--dim); margin-bottom:8px; }
-#refused { color:var(--red); text-align:center; min-height:21px; font-size:13px; }
-
-/* ---- shell ---- */
-.shell { display:grid; grid-template-columns:240px minmax(0,1fr); min-height:100vh; }
-aside { border-right:1px solid var(--line); background:#0e141ccc; backdrop-filter:blur(10px); padding:22px 14px; display:flex; flex-direction:column; gap:22px; position:sticky; top:0; height:100vh; }
-.brand { display:flex; align-items:center; gap:11px; padding:0 8px; font-weight:800; font-size:17px; letter-spacing:-.01em; }
-.brand svg { width:32px; height:32px; }
-.brand small { display:block; font-weight:500; font-size:12px; color:var(--faint); letter-spacing:0; }
-.nav { display:grid; gap:4px; }
-.nav button { display:flex; align-items:center; gap:12px; border:0; background:none; text-align:left; padding:11px 12px; border-radius:11px; color:var(--dim); cursor:pointer; font-weight:600; }
-.nav button:hover { background:#ffffff08; color:var(--text); }
-.nav button.on { background:linear-gradient(90deg,#5ee6a81f,#5ee6a808); color:var(--accent); box-shadow:inset 3px 0 0 var(--accent); }
-aside .foot { margin-top:auto; }
-.content { padding:26px 30px 40px; max-width:1180px; width:100%; margin:0 auto; }
-.top { display:flex; align-items:center; gap:14px; flex-wrap:wrap; margin-bottom:22px; }
-.top h2 { font-size:25px; letter-spacing:-.025em; margin-right:auto; }
-.actions { display:flex; gap:8px; flex-wrap:wrap; }
-
-.pill { display:inline-flex; align-items:center; gap:9px; padding:7px 14px; border-radius:99px; background:var(--card); border:1px solid var(--line); font-weight:700; font-size:13px; }
-#state::first-letter { text-transform:uppercase; }
-#state { display:inline-block; }
-.dot { width:9px; height:9px; border-radius:50%; background:var(--red); box-shadow:0 0 0 4px #ff6b7a22; }
-.on .dot, .dot.on { background:var(--accent); box-shadow:0 0 0 4px #5ee6a822; animation:pulse 2.2s infinite; }
-.wait .dot, .dot.wait { background:var(--amber); box-shadow:0 0 0 4px #f5b85122; animation:pulse 1s infinite; }
-@keyframes pulse { 50% { box-shadow:0 0 0 8px transparent; } }
-@media (prefers-reduced-motion:reduce) { * { animation:none !important; transition:none !important; } }
-
-.card { background:linear-gradient(180deg,#151e29,#121a24); border:1px solid var(--line); border-radius:var(--radius); padding:20px; min-width:0; }
-.card h3 { font-size:14px; font-weight:700; display:flex; align-items:center; gap:9px; margin-bottom:14px; }
-.card h3 .more { margin-left:auto; }
-.stack { display:grid; gap:16px; }
-
-.hero { display:flex; align-items:center; gap:20px; flex-wrap:wrap; position:relative; overflow:hidden; }
-.hero .block { width:72px; height:72px; filter:drop-shadow(0 12px 24px #31c48d40); }
-.hero .info { min-width:0; margin-right:auto; }
-.hero .motd { font-size:21px; font-weight:800; letter-spacing:-.02em; overflow:hidden; text-overflow:ellipsis; }
-.hero .sub { color:var(--dim); }
-.address { display:flex; align-items:center; gap:10px; background:#0c121a; border:1px solid var(--line); border-radius:12px; padding:8px 8px 8px 15px; font:600 15px ui-monospace,Menlo,Consolas,monospace; }
-
-.stats { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:16px; }
-.stat { padding:17px 18px 0; overflow:hidden; display:flex; flex-direction:column; }
-.stat .label { display:flex; align-items:center; gap:8px; color:var(--dim); font-weight:600; font-size:13px; }
-.stat .value { font-size:28px; font-weight:800; letter-spacing:-.03em; margin:6px 0 4px; font-variant-numeric:tabular-nums; white-space:nowrap; }
-.stat svg.spark { width:calc(100% + 36px); margin:auto -18px 0; height:46px; }
-
-.two { display:grid; grid-template-columns:1fr 1.5fr; gap:16px; }
-.players { display:grid; gap:8px; }
-.player { display:flex; align-items:center; gap:11px; background:var(--card2); border-radius:11px; padding:8px 10px; font-weight:600; }
-.player span { margin-right:auto; overflow:hidden; text-overflow:ellipsis; }
-.avatar { width:30px; height:30px; border-radius:7px; display:grid; place-items:center; font-weight:800; color:#06131b; }
-.empty { color:var(--faint); text-align:center; padding:28px 10px; }
-
-.log { background:#080c11; border:1px solid var(--line); border-radius:12px; padding:13px 15px; overflow:auto; font:12.5px/1.65 ui-monospace,"JetBrains Mono",Menlo,Consolas,monospace; white-space:pre-wrap; word-break:break-word; color:#b7c6d8; }
-.log div.panel { color:var(--blue); } .log div.build { color:var(--violet); } .log div.typed { color:var(--amber); font-weight:700; }
-.log div.answer { color:var(--accent); } .log div.bad { color:var(--red); }
-#tail { height:220px; overflow:hidden; display:flex; flex-direction:column; justify-content:flex-end; }
-#console { height:calc(100vh - 290px); min-height:320px; }
-.chips { display:flex; gap:8px; flex-wrap:wrap; margin:12px 0; }
-.chips button { border:1px solid var(--line); background:none; border-radius:99px; padding:4px 13px; cursor:pointer; color:var(--dim); font:600 12.5px ui-monospace,Menlo,monospace; }
-.chips button:hover { color:var(--accent); border-color:var(--accent2); }
-.send { display:flex; gap:10px; }
-
+:root.light {
+  color-scheme:light;
+  --bg:#f4f5f8; --panel:white; --side:#fff; --card2:#f0f1f5; --field:#f8f9fb;
+  --line:#dde0e7; --text:#1b202c; --dim:#495369; --faint:#5d687c;
+  --tint:#fff2cf; --accent:#895200; --blue:#175cb9; --green:#057457; --violet:#7137bc; --red:#b72f44;
+}
+* { box-sizing:border-box; margin:0; padding:0; scrollbar-width:thin; scrollbar-color:var(--line) transparent }
+[hidden] { display:none!important }
+body { background:var(--bg); color:var(--text); font:14px/1.5 "Segoe UI",system-ui,sans-serif; -webkit-font-smoothing:antialiased }
+svg { display:block; flex:none }
+.icon { width:19px; height:19px; fill:none; stroke:currentColor; stroke-width:1.75; stroke-linecap:round; stroke-linejoin:round }
+button,input,textarea,select { color:inherit; font:inherit; border:0; background:none; min-width:0 }
+button,a { cursor:pointer; transition:background .15s,color .15s,border-color .15s }
+button:disabled { opacity:.48; cursor:default }
+:focus-visible { outline:2px solid var(--accent); outline-offset:2px }
+input,select,textarea { width:100%; padding:10px 12px; background:var(--field); border-radius:8px; border:1px solid var(--line) }
+input::placeholder { color:var(--faint) }
+.btn,.tool,.link,.chips button { display:inline-flex; align-items:center; justify-content:center; gap:9px; font-size:14px; font-weight:600; padding:9px 16px; border:1px solid var(--line); background:var(--card2); border-radius:8px; white-space:nowrap; text-decoration:none }
+.btn:hover:not(:disabled),.chips button:hover:not(:disabled) { border-color:var(--faint) }
+.btn.go { background:var(--gold); border-color:transparent; color:#211700 }
+.btn.go:hover:not(:disabled) { background:#ffcb54; border-color:transparent }
+.btn.small,.chips button { padding:7px 12px; font-size:13px }
+.btn .icon,.tool .icon { width:17px; height:17px }
+.tool { width:36px; height:36px; padding:0; background:none; color:var(--dim); border-color:transparent; flex:none }
+.tool:hover:not(:disabled) { color:var(--text); background:var(--card2) }
+.danger,.tool.danger:hover { color:var(--red) }
+.actions { display:flex; gap:10px; align-items:center; justify-content:flex-end; position:relative }
+.shell { display:grid; grid-template-columns:234px minmax(0,1fr); min-height:100vh }
+aside { position:sticky; top:0; height:100dvh; overflow-y:auto; background:var(--side); border-right:1px solid var(--line); display:flex; flex-direction:column; padding:0 16px }
+.brand { display:flex; align-items:center; gap:11px; font-size:21px; font-weight:730; letter-spacing:-.7px }
+.brand svg { width:35px; height:35px }
+aside .brand { padding:28px 9px 34px }
+.nav { display:grid; gap:5px }
+.nav small { text-transform:uppercase; font-weight:650; letter-spacing:1.4px; font-size:10.5px; color:var(--faint); margin:24px 14px 6px }
+.nav small:first-child { margin-top:0 }
+.nav button { display:flex; align-items:center; gap:13px; color:var(--dim); font-size:14.5px; font-weight:500; text-align:left; padding:12px 14px; border-radius:8px }
+.nav button:hover { color:var(--text); background:var(--card2) }
+.nav button.on { background:var(--tint); color:var(--accent); font-weight:650 }
+.foot { margin-top:auto; padding-top:40px }
+.profile,.versions { display:flex; gap:11px; padding:22px 6px; align-items:center; font-size:13px }
+.versions { color:var(--dim); align-items:start; font-weight:550; padding-left:12px }
+.versions .icon { margin-top:1px }
+.foot small { display:block; font-size:12px; font-weight:400; color:var(--faint); line-height:1.65 }
+.versions small { margin-top:5px; font-variant-numeric:tabular-nums }
+.profile { border-top:1px solid var(--line) }
+.profile div,.profile strong { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; display:block }
+.profile b { display:grid; place-items:center; width:36px; height:36px; border-radius:50%; background:var(--tint); color:var(--accent); font-size:16px; flex:none }
+#logout { margin-left:auto }
+.content { max-width:1420px; width:100%; margin:0 auto; padding:0 clamp(24px,3vw,54px) 36px }
+header { display:flex; align-items:center; min-height:94px; gap:9px }
+header .brand,#leavemobile { display:none }
+h1 { margin-right:auto; font-size:27px; letter-spacing:-.85px; font-weight:680; outline:none!important }
+.sync { display:flex; align-items:center; gap:8px; font-size:12.5px; color:var(--faint); margin-right:6px; font-variant-numeric:tabular-nums }
+.sync i,.dot,.player i { width:7px; height:7px; background:currentColor; border-radius:50%; flex:none }
+.sync i { color:var(--green) }
+.sync.off i { color:var(--red) }
+header .tool { background:var(--panel); border-color:var(--line) }
+.hero { position:relative; z-index:1; isolation:isolate; display:flex; flex-direction:column; align-items:flex-start; justify-content:center; gap:21px; border-radius:16px; margin-bottom:var(--gap); padding:26px 31px; min-height:224px; background:#1a1a31; color:white }
+#landscape,.hero::after { position:absolute; inset:0; width:100%; height:100%; border-radius:inherit; z-index:-1; image-rendering:pixelated }
+.hero::after { content:""; background:linear-gradient(90deg,#141524f7,#18182be8 18%,#16172eb0 32%,#17132e00 60%); border:1px solid #ffffff15 }
+.info { min-width:0; max-width:85% }
+.pill { display:inline-flex; align-items:center; gap:8px; background:#3c2332; color:#ffb1b8; border:1px solid #ff8c9a40; padding:3px 10px; border-radius:20px; font-size:12.5px; font-weight:600 }
+.pill.on { color:#6ee6ac; background:#123534; border-color:#53d59845 }
+.pill.wait { color:#ffdc91; background:#483725; border-color:#ffd59245 }
+h2 { font-size:clamp(27px,2.4vw,36px); letter-spacing:-1px; line-height:1.25; margin:9px 0 4px; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; text-shadow:0 1px 5px #15122888 }
+#copy { display:flex; align-items:center; gap:9px; color:#d5d4e5; font:14px/1.65 var(--mono); max-width:100% }
+#address { overflow:hidden; text-overflow:ellipsis }
+#copy:hover { color:#fff }
+#copy .icon { width:15px; height:15px }
+.hero .btn:not(.go) { background:#29293bee; border-color:#ffffff29; color:white }
+.hero .btn:not(.go):hover:not(:disabled) { background:#39374c }
+.hero .btn { height:39px }
+.hero .btn.danger { color:#ff9ea9; background:#2e202a }
+#more { padding:0 11px }
+#extra { position:absolute; top:calc(100% + 6px); right:0; z-index:2 }
+.hero.compact { flex-direction:row; justify-content:space-between; align-items:center; min-height:0; padding:15px 20px; background:var(--panel); border:1px solid var(--line); color:var(--text); flex-wrap:wrap; gap:12px }
+.compact canvas,.compact::after,.compact #copy { display:none }
+.compact .info { display:flex; align-items:center; gap:12px }
+.compact h2 { font-size:16px; letter-spacing:0; margin:0; text-shadow:none }
+.compact .pill { white-space:nowrap }
+.stack { display:grid; grid-template-columns:minmax(0,1fr); gap:var(--gap) }
+.card { background:var(--panel); border:1px solid var(--line); border-radius:14px; padding:23px; min-width:0 }
+.stats,.two { display:grid; gap:var(--gap); grid-template-columns:repeat(4,minmax(0,1fr)) }
+.stat { display:flex; flex-direction:column; position:relative; gap:15px; padding:20px 21px; overflow:hidden }
+.label { display:flex; align-items:center; gap:9px; color:var(--dim); font-weight:550 }
+.label .icon { color:var(--series); width:18px; height:18px }
+.value { font-size:27px; font-weight:650; line-height:1.2; letter-spacing:-.75px; font-variant-numeric:tabular-nums; align-self:start }
+.value small { font-size:16px; color:var(--dim); font-weight:500; letter-spacing:0 }
+.spark { width:39%; height:40px; position:absolute; right:14px; bottom:17px; color:var(--series) }
+.two { grid-template-columns:minmax(0,1.82fr) minmax(310px,1fr) }
+h3 { display:flex; align-items:center; gap:10px; font-size:16px; font-weight:630; letter-spacing:-.25px; margin-bottom:19px; flex-wrap:wrap }
+h3>.icon { color:var(--dim); width:20px; height:20px }
+.more { margin-left:auto }
+.terminal,.roster { padding:0; overflow:hidden; display:flex; flex-direction:column }
+.terminal h3,.roster h3 { min-height:61px; padding:10px 20px; border-bottom:1px solid var(--line); margin:0 }
+.terminal h3 button { margin-right:-7px }
+.log { padding:12px 20px; background:var(--field); overflow:auto; overflow-wrap:anywhere; font:13px/1.85 var(--mono); white-space:pre-wrap; flex:1 0 auto; outline-offset:-2px }
+.two .log,.roster .players { height:clamp(202px,calc(100dvh - 650px),380px); overflow:auto }
+#console { height:calc(100dvh - 433px); min-height:240px }
+.log>div { display:flex; align-items:baseline; gap:13px; min-height:22px }
+.log time { color:var(--faint); font-size:12px; flex:none }
+.log b { color:var(--blue); font-weight:500 }
+.log .bad,.log .bad b { color:var(--red) }
+.log .typed,.log .build b { color:var(--accent) }
+.log .answer b,.log .panel b { color:var(--green) }
+.log:empty::after { content:"No events yet."; color:var(--faint) }
+.log.filtered:empty::after { content:"No matching events." }
+.chips,.send { display:flex; align-items:center; gap:9px; padding:12px 18px; border-top:1px solid var(--line) }
+.chips { flex-wrap:wrap }
+.chips button { font:13px var(--mono) }
+.send::before { content:"›"; color:var(--accent); font:24px var(--mono) }
+.send input { border:0; background:transparent; padding:7px 3px; font:14px/1.5 var(--mono) }
+.send input:focus { outline:none }
+.send:focus-within { box-shadow:inset 0 -2px var(--accent) }
+.send .tool { color:var(--accent) }
+.count { font-size:12px; color:var(--dim); padding:2px 8px; background:var(--card2); border-radius:6px; letter-spacing:0 }
+.players { padding:0 20px; flex:1 }
+.player { display:flex; align-items:center; gap:12px; padding:12px 0; min-height:58px; font-weight:550 }
+.player+.player { border-top:1px solid var(--line) }
+.player canvas { width:32px; height:32px; image-rendering:pixelated; border-radius:6px; flex:none }
+.player span { overflow:hidden; white-space:nowrap; text-overflow:ellipsis; margin-right:auto }
+.player i { color:var(--green) }
+.player .tool { width:30px }
+.link { color:var(--accent); background:none; border:0; border-top:1px solid var(--line); border-radius:0; min-height:61px; font-size:13px }
+.link:hover { background:var(--card2) }
+.link .icon { width:16px }
+.empty { padding:32px 0; text-align:center; color:var(--faint); overflow-wrap:anywhere }
+.players .empty { display:grid; place-content:center; height:100%; min-height:110px }
+.note { color:var(--dim); line-height:1.7; margin:15px 0; max-width:80ch }
+#roster { padding:0 }
+#login { display:grid; min-height:100dvh; place-items:center; padding:20px }
+.login-box { width:min(430px,100%); display:grid; gap:17px; padding:30px; overflow:hidden; position:relative }
+.login-box canvas { width:calc(100% + 60px); margin:-30px -30px 6px; height:135px; object-fit:cover; object-position:88%; image-rendering:pixelated }
+.login-box h1 { font-size:23px; font-weight:600 }
+.login-box label { color:var(--dim); font-weight:550 }
+.login-box input { margin-top:6px; color:var(--text) }
+#refused { color:var(--red) }
+#refused:empty { display:none }
 .fields { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:14px 18px; }
 .field label { display:block; font-weight:600; font-size:13px; margin-bottom:6px; }
 .field small { display:block; color:var(--faint); margin-top:4px; }
@@ -144,7 +194,7 @@ textarea { min-height:220px; resize:vertical; font:12.5px/1.6 ui-monospace,Menlo
 .file .open:hover:not(:disabled) { color:var(--accent); }
 .file .open:disabled { cursor:default; color:var(--dim); }
 .file small { color:var(--faint); white-space:nowrap; font-variant-numeric:tabular-nums; }
-.tools { display:flex; justify-content:flex-end; gap:2px; opacity:.45; transition:opacity .12s; }
+.tools { display:flex; justify-content:flex-end; gap:2px; opacity:1; transition:opacity .12s; }
 .file:hover .tools, .file:focus-within .tools { opacity:1; }
 .tool { width:35px; height:32px; display:grid; place-items:center; border:0; background:none; border-radius:8px; color:var(--dim); cursor:pointer; }
 .tool:hover { background:#ffffff10; color:var(--text); }
@@ -154,14 +204,14 @@ textarea { min-height:220px; resize:vertical; font:12.5px/1.6 ui-monospace,Menlo
 .progress { margin:0 0 12px; font-size:13px; font-weight:600; color:var(--dim); }
 .progress div { height:6px; border-radius:99px; background:#0c121a; overflow:hidden; margin-top:6px; }
 .progress i { display:block; height:100%; width:0; background:linear-gradient(90deg,var(--accent2),var(--accent)); transition:width .2s; }
-.code { display:grid; grid-template-columns:auto minmax(0,1fr); background:#080c11; border:1px solid var(--line); border-radius:12px; overflow:hidden; height:64vh; }
+.code { display:grid; grid-template-columns:auto minmax(0,1fr); background:var(--field); border:1px solid var(--line); border-radius:12px; overflow:hidden; height:64vh; }
 .code:focus-within { border-color:var(--accent2); }
 .code pre, .code textarea { font:12.5px/20px ui-monospace,"JetBrains Mono",Menlo,Consolas,monospace; padding:10px 0; }
 .code pre { overflow:hidden; text-align:right; padding-left:14px; padding-right:12px; color:var(--faint); border-right:1px solid var(--line); user-select:none; }
 .code textarea { height:100%; min-height:0; resize:none; border:0; border-radius:0; background:none; box-shadow:none; padding-left:12px; white-space:pre; overflow:auto; tab-size:4; }
 .code textarea:focus { box-shadow:none; }
 #editing { overflow:hidden; text-overflow:ellipsis; }
-#editing.dirty::after { content:" ● non enregistré"; color:var(--amber); font-weight:700; }
+#editing.dirty::after { content:" ● unsaved"; color:var(--amber); font-weight:700; }
 .backup { display:flex; align-items:center; gap:14px; padding:12px 0; border-top:1px solid var(--line); flex-wrap:wrap; }
 .backup:first-child { border-top:0; }
 .backup .ic { width:40px; height:40px; border-radius:11px; background:#62a8ff18; color:var(--blue); display:grid; place-items:center; }
@@ -169,176 +219,473 @@ textarea { min-height:220px; resize:vertical; font:12.5px/1.6 ui-monospace,Menlo
 .backup .what small { display:block; color:var(--faint); font-weight:500; }
 a.btn { text-decoration:none; color:inherit; }
 
-#toasts { position:fixed; right:20px; bottom:20px; display:grid; gap:10px; z-index:30; }
-.toast { background:#1b2735; border:1px solid #31445a; border-left:3px solid var(--accent); border-radius:11px; padding:12px 17px; box-shadow:0 14px 40px #0008; max-width:340px; font-weight:600; animation:in .25s ease-out; }
-.toast.bad { border-left-color:var(--red); }
-@keyframes in { from { opacity:0; transform:translateY(10px); } }
-dialog { margin:auto; background:var(--card); color:var(--text); border:1px solid var(--line); border-radius:18px; padding:24px; max-width:380px; width:calc(100% - 40px); box-shadow:0 30px 90px #000c; }
-dialog::backdrop { background:#05080bb0; backdrop-filter:blur(3px); }
-dialog p { margin-bottom:20px; font-weight:600; font-size:15px; }
-dialog .actions { justify-content:flex-end; }
-
-@media (max-width:900px) {
-  .stats { grid-template-columns:repeat(2,minmax(0,1fr)); }
-  .two, .fields, .switches { grid-template-columns:minmax(0,1fr); }
-  .shell { grid-template-columns:minmax(0,1fr); }
-  aside { position:fixed; inset:auto 0 0 0; height:auto; z-index:20; border-right:0; border-top:1px solid var(--line); padding:6px 6px calc(6px + env(safe-area-inset-bottom)); }
-  aside .brand, aside .foot { display:none; }
-  .nav { grid-template-columns:repeat(5,1fr); }
-  .nav button { flex-direction:column; gap:3px; font-size:11px; padding:7px 2px; }
-  .nav button.on { box-shadow:none; }
-  .content { padding:18px 14px 96px; }
-  .grid { grid-template-columns:34px minmax(0,1fr) auto; }
-  .grid > small, .head { display:none; }
-  .tools { opacity:1; }
-  .tool { width:32px; }
-  .find { width:100%; order:5; }
-  .actions .btn span { display:none; }
-  #console { height:calc(100vh - 380px); }
-  #toasts { left:14px; right:14px; bottom:86px; }
+#form>.savebar { z-index:2; position:sticky; bottom:12px; background:var(--panel); padding:14px; border:1px solid var(--line); border-radius:12px }
+#form h3 { color:var(--accent) }
+#form .switch input { background:#687281 }
+#form .switch input:checked { background:var(--gold) }
+#form .switch input:checked::after { background:#2c2006 }
+#form .switch small { color:var(--dim) }
+.switch div,.what,.crumbs button,dialog { overflow-wrap:anywhere }
+.find { max-width:100% }
+.crumbs { width:100% }
+#browser .savebar { justify-content:flex-start; gap:8px }
+#browser .find { margin-right:auto }
+.file { border-bottom:1px solid var(--line); border-radius:0; padding-block:10px }
+.file:hover,.tool:hover,.crumbs button:hover { background:var(--card2) }
+.file .tools { opacity:1 }
+.file .tool { width:34px }
+.code { background:var(--field) }
+#browser.drop { background:var(--tint) }
+#toasts { position:fixed; right:20px; bottom:22px; display:grid; gap:8px; z-index:20; pointer-events:none; max-width:calc(100vw - 40px) }
+.toast { background:var(--panel); border:1px solid var(--line); border-left:3px solid var(--accent); padding:14px 18px; border-radius:10px; box-shadow:0 6px 20px #0003; max-width:360px; overflow-wrap:anywhere }
+.toast.bad { border-left-color:var(--red) }
+dialog { width:min(420px,92vw); margin:auto; padding:24px; color:var(--text); background:var(--panel); border:1px solid var(--line); border-radius:14px }
+dialog::backdrop { background:#030411a6 }
+dialog p { font-size:16px; margin-bottom:22px }
+@media(max-width:1220px) {
+  :root { --gap:15px }
+  .shell { grid-template-columns:211px minmax(0,1fr) }
+  aside { padding:0 10px }
+  .content { padding-inline:23px }
+  .stat { padding:17px }
+  .spark { width:31% }
+  .value { font-size:24px }
+  .value small { font-size:14px }
+  .two { grid-template-columns:minmax(0,1.65fr) minmax(285px,1fr) }
+  .stats .stat:last-child .spark { display:none }
 }
-@media (min-width:901px) { #leavemobile { display:none; } }
+@media(max-width:1040px) {
+  .shell { display:block }
+  aside { height:auto; z-index:10; padding:0; border-right:0; border-bottom:1px solid var(--line); position:static }
+  .nav { display:flex; padding:10px 18px; overflow-x:auto; gap:4px }
+  .nav button { white-space:nowrap; padding:10px 12px; gap:8px; font-size:14px }
+  aside .brand,.nav small,.foot { display:none }
+  header { min-height:0; padding:20px 0; flex-wrap:wrap }
+  header .brand { display:flex; margin-right:auto }
+  header h1 { width:100%; order:1; margin-top:10px; font-size:24px }
+  #leavemobile { display:flex }
+  .compact .info { max-width:45% }
+  .hero:not(.compact) { min-height:212px; padding:22px 24px }
+  .hero::after { background:linear-gradient(90deg,#141524f7,#17162dde 26%,transparent 65%) }
+  .grid { grid-template-columns:34px minmax(0,1fr) 80px 120px 145px }
+}
+@media(max-width:800px) {
+  .stats { grid-template-columns:repeat(2,minmax(0,1fr)) }
+  .stats .stat:last-child .spark { display:block }
+  .two { grid-template-columns:minmax(0,1fr) }
+  .hero:not(.compact) { overflow:visible }
+  #landscape { object-fit:cover; object-position:72% center }
+  .hero::after { background:linear-gradient(90deg,#121326eb,#20172b99 37%,transparent 75%),linear-gradient(0deg,#121423cc,transparent 55%) }
+  .compact .info { max-width:100% }
+  .nav { padding-inline:12px }
+  .nav button { font-size:12px; flex-direction:column; gap:4px }
+  .fields,.switches { grid-template-columns:minmax(0,1fr) }
+  .grid { grid-template-columns:32px minmax(0,1fr) 72px 144px }
+  .grid>:nth-child(4) { display:none }
+  .roster .players { height:auto; max-height:320px }
+  .sync { display:none }
+  .sync.off { display:flex; order:2; width:100% }
+  .file .tools { gap:0 }
+  .file .tool { width:36px }
+}
+@media(max-width:600px) {
+  :root { --gap:12px }
+  aside { position:sticky; top:0 }
+  .nav { padding:6px 9px; gap:2px }
+  .nav button { padding:7px 10px }
+  .content { padding:0 14px 22px }
+  header { padding:15px 0; gap:5px }
+  header .brand { font-size:18px; gap:8px }
+  header .brand svg { width:30px; height:30px }
+  header h1 { font-size:22px }
+  .card:not(.terminal,.roster,.stat) { padding:16px }
+  .hero:not(.compact) { min-height:210px; padding:19px 16px; justify-content:space-between; gap:28px }
+  #landscape { object-position:66% center }
+  .hero::after { background:linear-gradient(90deg,#131226dc,transparent 95%),linear-gradient(0deg,#121423db,transparent 70%) }
+  .hero.compact { padding:13px }
+  .info { max-width:98% }
+  #copy { font-size:13px }
+  .hero .actions { width:100%; justify-content:start; gap:7px }
+  .hero .btn { font-size:13px; padding:8px 11px; gap:6px }
+  #more { margin-left:auto }
+  .stat { padding:15px; gap:12px }
+  .stat .label { font-size:13px; gap:7px }
+  .value { font-size:22px }
+  .spark { width:31%; height:27px; right:10px; bottom:13px }
+  .stats .stat:last-child .spark { display:none }
+  .terminal h3,.roster h3 { padding:9px 15px; min-height:53px }
+  .log { padding:10px 13px; font-size:12px }
+  .log>div { gap:8px }
+  .log time { font-size:11px }
+  .send,.chips { padding:10px 12px; gap:6px }
+  .chips button { padding:6px 9px }
+  .link { min-height:49px }
+  .find,h3 .more.btn { width:100% }
+  .savebar { gap:8px }
+  #browser .savebar .btn { flex:1; padding-inline:9px }
+  .grid { grid-template-columns:30px minmax(0,1fr) auto; gap:8px; padding-inline:0 }
+  .file .ic { width:29px; height:30px }
+  .file .tools { grid-column:2/-1; justify-content:end; gap:6px }
+  .file .tool { background:var(--field) }
+  .head>:last-child { display:none }
+  .backup .what { width:calc(100% - 58px) }
+  .backup .btn { flex:1 }
+  #roster .player { flex-wrap:wrap; gap:8px }
+  #roster .player span { min-width:calc(100% - 48px) }
+  #roster .player button { flex:1 }
+  .login-box { padding:22px }
+  .login-box canvas { width:calc(100% + 44px); margin:-22px -22px 6px }
+}
+@media(max-width:400px) {
+  .hero .btn { padding-inline:9px; font-size:12.5px }
+  .hero .btn .icon { width:15px }
+  .hero { border-radius:12px }
+  .spark { width:23% }
+  .stat { padding:12px }
+  .value { font-size:20px }
+  .value small { font-size:13px }
+  header .tool { width:31px; height:33px }
+  .btn.small { padding-inline:9px }
+}
+@media(max-width:355px) {
+  .hero .btn:not(#more) .icon,.spark { display:none }
+  .hero .btn { padding-inline:7px }
+  #more { padding-inline:8px }
+  header .brand { font-size:16px }
+  .stat .label { font-size:12px }
+  .content { padding-inline:10px }
+}
 </style>
 </head>
 <body>
-
 <div id="login" hidden>
-  <form class="login-box" id="loginform">
-    <svg class="logo" viewBox="0 0 32 32" data-block></svg>
-    <h1>Rattlestone</h1>
-    <p>Panneau du serveur</p>
-    <input id="user" placeholder="Utilisateur" autocomplete="username" required>
-    <input id="password" type="password" placeholder="Mot de passe" autocomplete="current-password" required>
-    <button class="btn go">Se connecter</button>
-    <div id="refused"></div>
+  <form class="card login-box" id="loginform">
+    <canvas id="loginArt" width="560" height="130" aria-hidden="true"></canvas>
+    <div class="brand"><svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 20 20" aria-hidden="true" shape-rendering="geometricPrecision"><title>Rattlestone</title><rect width="20" height="20" rx="3" fill="#FFB81C"/><g transform="translate(3.5 2) scale(1)"><path fill="#0E3B43" shape-rendering="crispEdges" d="M2 0h8v1h-8zM1 1h10v1h-10zM1 2h11v1h-11zM1 3h4v1h-4zM8 3h4v1h-4zM1 4h4v1h-4zM8 4h4v1h-4zM1 5h4v1h-4zM8 5h4v1h-4zM1 6h11v1h-11zM1 7h10v1h-10zM1 8h9v1h-9zM1 9h4v1h-4zM6 9h4v1h-4zM1 10h4v1h-4zM7 10h4v1h-4zM0 11h6v1h-6zM0 12h6v1h-6zM0 13h6v1h-6zM0 14h6v1h-6zM1 15h4v1h-4z"/><rect x="1" y="13" width="1" height="1" fill="#FFB81C"/><rect x="4" y="13" width="1" height="1" fill="#FFB81C"/><rect x="7.5" y="11.5" width="4.5" height="1.25" fill="#FF4F64"/><rect x="8.75" y="13.25" width="3.75" height="1.25" fill="#FF4F64"/><rect x="10" y="15" width="3" height="1" fill="#FF4F64"/></g></svg> Rattlestone</div>
+    <h1>Sign in to your server</h1>
+    <label>Username<input id="user" autocomplete="username" required></label>
+    <label>Password<input id="password" type="password" autocomplete="current-password" required></label>
+    <button class="btn go">Sign in</button>
+    <div id="refused" role="alert"></div>
   </form>
 </div>
 
 <div id="app" class="shell" hidden>
   <aside>
-    <div class="brand"><svg viewBox="0 0 32 32" data-block></svg><div>Rattlestone<small>1.8 → 1.12.2 · 1.20.5 → 1.21.1</small></div></div>
-    <nav class="nav">
-      <button data-view="home" data-icon="home">Accueil</button>
+    <div class="brand"><svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 20 20" aria-hidden="true" shape-rendering="geometricPrecision"><title>Rattlestone</title><rect width="20" height="20" rx="3" fill="#FFB81C"/><g transform="translate(3.5 2) scale(1)"><path fill="#0E3B43" shape-rendering="crispEdges" d="M2 0h8v1h-8zM1 1h10v1h-10zM1 2h11v1h-11zM1 3h4v1h-4zM8 3h4v1h-4zM1 4h4v1h-4zM8 4h4v1h-4zM1 5h4v1h-4zM8 5h4v1h-4zM1 6h11v1h-11zM1 7h10v1h-10zM1 8h9v1h-9zM1 9h4v1h-4zM6 9h4v1h-4zM1 10h4v1h-4zM7 10h4v1h-4zM0 11h6v1h-6zM0 12h6v1h-6zM0 13h6v1h-6zM0 14h6v1h-6zM1 15h4v1h-4z"/><rect x="1" y="13" width="1" height="1" fill="#FFB81C"/><rect x="4" y="13" width="1" height="1" fill="#FFB81C"/><rect x="7.5" y="11.5" width="4.5" height="1.25" fill="#FF4F64"/><rect x="8.75" y="13.25" width="3.75" height="1.25" fill="#FF4F64"/><rect x="10" y="15" width="3" height="1" fill="#FF4F64"/></g></svg> Rattlestone</div>
+    <nav class="nav" aria-label="Main navigation">
+      <small>Server</small>
+      <button data-view="home" data-icon="grid">Overview</button>
       <button data-view="consoleview" data-icon="terminal">Console</button>
-      <button data-view="files" data-icon="folder">Fichiers</button>
-      <button data-view="settings" data-icon="sliders">Réglages</button>
-      <button data-view="saves" data-icon="archive">Sauvegardes</button>
+      <button data-view="playersview" data-icon="users">Players</button>
+      <small>Management</small>
+      <button data-view="files" data-icon="folder">Files</button>
+      <button data-view="saves" data-icon="archive">Backups</button>
+      <button data-view="settings" data-icon="gear">Settings</button>
+      <button data-view="update" data-icon="download">Update</button>
     </nav>
-    <div class="foot"><button class="btn small" id="logout" data-icon="exit">Se déconnecter</button></div>
-  </aside>
-
-  <main class="content">
-    <div class="top">
-      <h2 id="title">Accueil</h2>
-      <div class="pill" id="pill"><i class="dot"></i><span id="state">…</span></div>
-      <div class="actions">
-        <button class="btn go" data-act="start" data-icon="play"><span>Démarrer</span></button>
-        <button class="btn" data-act="restart" data-icon="refresh" title="Redémarrer"><span>Redémarrer</span></button>
-        <button class="btn danger" data-act="stop" data-icon="stop" title="Arrêter"><span>Arrêter</span></button>
-        <button class="btn danger" data-act="kill" data-icon="bolt" title="Forcer l'arrêt" data-ask="Forcer l'arrêt sans sauvegarder ? Les derniers changements du monde seront perdus."><span>Forcer</span></button>
+    <div class="foot">
+      <div class="versions" data-icon="cube"><div>Supported versions<small>1.8 – 1.12.2<br>1.20.5 – 1.21.1</small></div></div>
+      <div class="profile">
+        <b id="initial">R</b><div><strong id="account">Admin</strong><small>Administrator</small></div>
+        <button class="tool" id="logout" data-icon="exit" title="Sign out" aria-label="Sign out"></button>
       </div>
     </div>
-
-    <section class="stack" data-page="home">
-      <div class="card hero">
-        <svg class="block" viewBox="0 0 32 32" data-block></svg>
-        <div class="info"><div class="motd" id="motd">Rattlestone</div><div class="sub" id="summary">…</div></div>
-        <div class="address"><span id="address">–</span><button class="btn small" id="copy" data-icon="copy">Copier</button></div>
+  </aside>
+  <main class="content">
+    <header>
+      <div class="brand"><svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 20 20" aria-hidden="true" shape-rendering="geometricPrecision"><title>Rattlestone</title><rect width="20" height="20" rx="3" fill="#FFB81C"/><g transform="translate(3.5 2) scale(1)"><path fill="#0E3B43" shape-rendering="crispEdges" d="M2 0h8v1h-8zM1 1h10v1h-10zM1 2h11v1h-11zM1 3h4v1h-4zM8 3h4v1h-4zM1 4h4v1h-4zM8 4h4v1h-4zM1 5h4v1h-4zM8 5h4v1h-4zM1 6h11v1h-11zM1 7h10v1h-10zM1 8h9v1h-9zM1 9h4v1h-4zM6 9h4v1h-4zM1 10h4v1h-4zM7 10h4v1h-4zM0 11h6v1h-6zM0 12h6v1h-6zM0 13h6v1h-6zM0 14h6v1h-6zM1 15h4v1h-4z"/><rect x="1" y="13" width="1" height="1" fill="#FFB81C"/><rect x="4" y="13" width="1" height="1" fill="#FFB81C"/><rect x="7.5" y="11.5" width="4.5" height="1.25" fill="#FF4F64"/><rect x="8.75" y="13.25" width="3.75" height="1.25" fill="#FF4F64"/><rect x="10" y="15" width="3" height="1" fill="#FF4F64"/></g></svg> Rattlestone</div>
+      <h1 id="title" tabindex="-1">Overview</h1>
+      <div class="sync"><i></i><span id="sync">Connecting…</span></div>
+      <button class="tool" id="refresh" data-icon="refresh" title="Refresh" aria-label="Refresh"></button>
+      <button class="tool" id="theme" data-icon="sun" aria-label="Switch theme"></button>
+      <button class="tool" id="leavemobile" data-icon="exit" title="Sign out" aria-label="Sign out"></button>
+    </header>
+    <div class="hero" id="hero">
+      <canvas id="landscape" width="560" height="130" aria-hidden="true"></canvas>
+      <div class="info">
+        <div class="pill" id="pill" role="status"><i class="dot"></i><span id="state">Connecting…</span></div>
+        <h2 id="motd">Rattlestone</h2>
+        <button id="copy" title="Copy server address" aria-label="Copy server address" disabled><span id="address">…</span><span data-icon="copy"></span></button>
       </div>
+      <div class="actions">
+        <button class="btn go" data-act="start" data-icon="play" disabled>Start</button>
+        <button class="btn go" data-act="restart" data-icon="refresh" hidden data-ask="Restart the server? All players will be disconnected.">Restart</button>
+        <button class="btn" data-act="stop" data-icon="stop" disabled data-ask="Save the world and stop the server? All players will be disconnected.">Stop</button>
+        <button class="btn" id="more" data-icon="more" disabled aria-label="More actions" aria-expanded="false" aria-controls="extra"></button>
+        <div id="extra" hidden><button class="btn danger" data-act="kill" data-icon="bolt" data-ask="Force the server to stop? Unsaved world changes will be lost.">Force stop</button></div>
+      </div>
+    </div>
+    <section class="stack" data-page="home">
       <div class="stats">
-        <div class="card stat"><div class="label" data-icon="users">Joueurs</div><div class="value" id="players">–</div><svg class="spark" id="s-players" viewBox="0 0 100 40" preserveAspectRatio="none"></svg></div>
-        <div class="card stat"><div class="label" data-icon="cpu">Processeur</div><div class="value" id="cpu">–</div><svg class="spark" id="s-cpu" viewBox="0 0 100 40" preserveAspectRatio="none"></svg></div>
-        <div class="card stat"><div class="label" data-icon="memory">Mémoire</div><div class="value" id="ram">–</div><svg class="spark" id="s-ram" viewBox="0 0 100 40" preserveAspectRatio="none"></svg></div>
-        <div class="card stat"><div class="label" data-icon="clock">En ligne depuis</div><div class="value" id="uptime">–</div></div>
+        <div class="card stat" style="--series:var(--green)">
+          <div class="label" data-icon="users">Players</div><div class="value" id="players">–</div>
+          <svg class="spark" id="s-players" viewBox="0 0 100 40" preserveAspectRatio="none" aria-hidden="true"></svg>
+        </div>
+        <div class="card stat" style="--series:var(--blue)">
+          <div class="label" data-icon="cpu">CPU usage</div><div class="value" id="cpu">–</div>
+          <svg class="spark" id="s-cpu" viewBox="0 0 100 40" preserveAspectRatio="none" aria-hidden="true"></svg>
+        </div>
+        <div class="card stat" style="--series:var(--violet)">
+          <div class="label" data-icon="memory">Memory</div><div class="value" id="ram">–</div>
+          <svg class="spark" id="s-ram" viewBox="0 0 100 40" preserveAspectRatio="none" aria-hidden="true"></svg>
+        </div>
+        <div class="card stat" style="--series:var(--accent)">
+          <div class="label" data-icon="clock">Uptime</div><div class="value" id="uptime">–</div>
+          <svg class="spark" id="s-uptime" viewBox="0 0 100 40" preserveAspectRatio="none" aria-hidden="true"></svg>
+        </div>
       </div>
       <div class="two">
-        <div class="card"><h3 data-icon="users">Connectés</h3><div class="players" id="names"></div></div>
-        <div class="card"><h3 data-icon="terminal">Dernières lignes<button class="btn small more" data-go="consoleview">Ouvrir la console</button></h3><div class="log" id="tail"></div></div>
+        <div class="card terminal">
+          <h3 data-icon="terminal">Console<button class="tool more" data-go="consoleview" data-icon="expand" title="Open console" aria-label="Open console"></button></h3>
+          <div class="log" id="tail" tabindex="0" role="region" aria-label="Recent events"></div>
+          <form class="send" id="quick"><input id="quickCommand" placeholder="Enter a command…" aria-label="Quick command" autocomplete="off" spellcheck="false"><button class="tool" data-icon="send" aria-label="Send"></button></form>
+        </div>
+        <div class="card roster">
+          <h3 data-icon="users">Online players<span class="count" id="count">–</span></h3>
+          <div class="players" id="names"></div>
+          <button class="link" data-go="playersview">Manage players<span data-icon="arrow"></span></button>
+        </div>
       </div>
     </section>
-
-    <section class="card" data-page="consoleview" hidden>
-      <div class="log" id="console"></div>
+    <section class="card terminal" data-page="consoleview" hidden>
+      <h3 data-icon="terminal">Server log<label class="find more" data-icon="search"><input type="search" id="filter" placeholder="Filter logs" aria-label="Filter logs"></label></h3>
+      <div class="log" id="console" tabindex="0" role="region" aria-label="Server log"></div>
       <div class="chips"><button>list</button><button>save-all</button><button>help</button><button data-fill="op ">op …</button><button data-fill="deop ">deop …</button></div>
       <form class="send" id="send">
-        <input id="command" placeholder="Tape une commande puis Entrée" autocomplete="off" spellcheck="false">
-        <button class="btn blue" data-icon="send">Envoyer</button>
+        <input id="command" placeholder="Enter a command…" aria-label="Command" autocomplete="off" spellcheck="false">
+        <button class="btn go" data-icon="send">Send</button>
       </form>
     </section>
-
+    <section class="card" data-page="playersview" hidden>
+      <h3 data-icon="users">Online players<span class="count" id="fullCount">–</span><label class="find more" data-icon="search"><input id="playerFilter" type="search" placeholder="Search players" aria-label="Search players"></label></h3>
+      <div class="players" id="roster"></div>
+      <p class="note">Operators can use admin commands. To set the default permission level, open Accounts in Settings.</p>
+    </section>
     <section class="stack" data-page="files" hidden>
       <div class="card" id="browser">
         <div class="savebar" style="margin-bottom:14px">
           <div class="crumbs" id="crumbs"></div>
-          <label class="find" data-icon="search"><input id="search" type="search" placeholder="Chercher ici" autocomplete="off" aria-label="Chercher dans ce dossier"></label>
-          <button class="btn small" id="newfolder" data-icon="folder">Dossier</button>
-          <button class="btn small" id="newfile" data-icon="file">Fichier</button>
-          <a class="btn small" id="zip" data-icon="download">Zip</a>
-          <button class="btn blue small" id="upload" data-icon="upload">Envoyer</button>
+          <label class="find" data-icon="search"><input id="search" type="search" placeholder="Search folder" autocomplete="off" aria-label="Search this folder"></label>
+          <button class="btn small" id="newfolder" data-icon="folder">Folder</button>
+          <button class="btn small" id="newfile" data-icon="file">File</button>
+          <a class="btn small" id="zip" data-icon="download">ZIP</a>
+          <button class="btn go small" id="upload" data-icon="upload">Upload</button>
           <input type="file" id="picked" multiple hidden>
         </div>
         <div class="progress" id="progress" hidden><span id="sending"></span><div><i id="bar"></i></div></div>
-        <div class="grid head"><span></span><button type="button" data-sort="name">Nom</button><button type="button" data-sort="size">Taille</button><button type="button" data-sort="time">Modifié</button><span></span></div>
+        <div class="grid head"><span></span><button type="button" data-sort="name">Name</button><button type="button" data-sort="size">Size</button><button type="button" data-sort="time">Modified</button><span></span></div>
         <div id="files"></div>
         <div class="foot-line" id="totals"></div>
       </div>
       <div class="card" id="editor" hidden>
         <div class="savebar" style="margin-bottom:12px">
           <span id="editing"></span>
-          <button class="btn small" id="closefile">Fermer</button>
-          <button class="btn go small" id="savefile" data-icon="check" title="Ctrl+S">Enregistrer</button>
+          <button class="btn small" id="closefile">Close</button>
+          <button class="btn go small" id="savefile" data-icon="check" title="Ctrl+S">Save</button>
         </div>
-        <div class="code"><pre id="numbers" aria-hidden="true">1</pre><textarea id="text" spellcheck="false" wrap="off" aria-label="Contenu du fichier"></textarea></div>
+        <div class="code"><pre id="numbers" aria-hidden="true">1</pre><textarea id="text" spellcheck="false" wrap="off" aria-label="File contents"></textarea></div>
       </div>
     </section>
 
     <section class="stack" data-page="settings" hidden>
       <form class="stack" id="form">
         <div id="groups" class="stack"></div>
-        <div class="savebar"><span>Les changements s'appliquent au prochain redémarrage.</span><button class="btn go" data-icon="check">Enregistrer</button></div>
+        <div class="savebar"><span>Changes take effect on the next server restart.</span><button class="btn go" data-icon="check">Save</button></div>
       </form>
     </section>
-
-    <section class="stack" data-page="saves" hidden>
-      <div class="card"><h3 data-icon="archive">Sauvegardes du monde<button class="btn blue small more" data-act="backup">Sauvegarder maintenant</button></h3><div id="backups"></div></div>
-      <div class="card"><h3 data-icon="download">Mise à jour</h3>
-        <div class="savebar"><span>Télécharge la dernière version, la compile, puis redémarre le serveur. Le monde est sauvegardé avant.</span>
-          <button class="btn" data-act="update" data-icon="refresh" data-ask="Télécharger la dernière version, compiler et redémarrer le serveur ?">Mettre à jour</button></div>
-      </div>
-      <button class="btn" id="leavemobile">Se déconnecter</button>
+    <section class="card" data-page="saves" hidden>
+      <h3 data-icon="archive">World backups<button class="btn go small more" data-act="backup" data-icon="plus">Create backup</button></h3>
+      <p class="note" id="restoreHint">Stop the server to restore a backup.</p>
+      <div id="backups"></div>
+    </section>
+    <section class="card" data-page="update" hidden>
+      <h3 data-icon="download">Update Rattlestone</h3>
+      <p class="note" id="manual" hidden>Manual installation. Back up the world and stop the server. Replace the server binary and panel files with the new release, then restart the panel. Keep your save folder, settings and login.</p>
+      <p class="note" id="automatic">The panel downloads and builds the latest source code. If the server is running, it backs up the world and restarts the server. Follow progress in the console.</p>
+      <div class="savebar"><button class="btn go" data-act="update" data-icon="refresh" data-ask="Download and build the latest version? If the server is running, players will be disconnected on restart.">Update now</button></div>
     </section>
   </main>
 </div>
-
-<dialog id="name"><p id="namelabel"></p><form method="dialog"><input id="namevalue" autocomplete="off" spellcheck="false"><div class="actions" style="margin-top:16px"><button class="btn" value="no" formnovalidate>Annuler</button><button class="btn go" value="yes">Valider</button></div></form></dialog>
-<dialog id="ask"><p id="question"></p><form method="dialog" class="actions"><button class="btn" value="no">Annuler</button><button class="btn go" value="yes">Confirmer</button></form></dialog>
+<dialog id="name" aria-labelledby="namelabel"><p id="namelabel"></p><form method="dialog"><input id="namevalue" aria-labelledby="namelabel" autocomplete="off" spellcheck="false"><div class="actions" style="margin-top:16px"><button class="btn" value="no" formnovalidate>Cancel</button><button class="btn go" value="yes">Apply</button></div></form></dialog>
+<dialog id="ask" aria-labelledby="question"><p id="question"></p><form method="dialog" class="actions"><button class="btn" value="no">Cancel</button><button class="btn go" value="yes">Confirm</button></form></dialog>
 <div id="toasts" aria-live="polite"></div>
 
 <script>
 const $ = id => document.getElementById(id);
 const all = sel => [...document.querySelectorAll(sel)];
 let seen = 0, timer = null, lines = [], typed = [], at = 0, loaded = {};
-const history = {players: [], cpu: [], ram: []};
-
 // ---- icons and logo: fixed strings of this page, never data ----
 const ICONS = {
+  grid:'M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z',
+  gear:'M10 3l.5-1h3L14 4l2 .8 2-1 2.2 2.3-1 2 .8 2 2 .5v3l-2 .5-.8 2 1 2-2.2 2.2-2-1-2 .8-.5 2h-3l-.5-2-2-.8-2 1-2.2-2.2 1-2-.8-2-2-.5v-3l2-.5.8-2-1-2L6 3.8l2 1L10 4zM15.5 12a3.5 3.5 0 1 1-7 0 3.5 3.5 0 1 1 7 0',
+  more:'M6 12a1 1 0 1 1-2 0 1 1 0 1 1 2 0M13 12a1 1 0 1 1-2 0 1 1 0 1 1 2 0M20 12a1 1 0 1 1-2 0 1 1 0 1 1 2 0',
+  cube:'M12 2l9 5v10l-9 5-9-5V7zM3 7l9 5 9-5M12 12v10',
+  moon:'M21 13A9 9 0 0 1 11 3a9 9 0 1 0 10 10z',
+  sun:'M17 12a5 5 0 1 1-10 0 5 5 0 1 1 10 0M12 2v2M12 20v2M2 12h2M20 12h2M5 5l1 1M18 18l1 1M5 19l1-1M18 6l1-1',
+  expand:'M14 4h6v6M20 4l-7 7M10 20H4v-6M4 20l7-7',
+  arrow:'M4 12h15m-6-6 6 6-6 6', plus:'M12 4v16M4 12h16',
   home:'M3 11l9-8 9 8M5 10v10h14V10M10 20v-6h4v6', terminal:'M4 5h16v14H4zM7 9l3 3-3 3M13 15h4',
   sliders:'M4 7h10M18 7h2M4 17h2M10 17h10M16 5v4M8 15v4', archive:'M3 4h18v5H3zM5 9v11h14V9M10 13h4',
-  exit:'M15 4h4v16h-4M10 8l-4 4 4 4M6 12h10', play:'M7 5l12 7-12 7z', stop:'M7 7h10v10H7z',
-  refresh:'M20 11a8 8 0 1 0-2 6M20 5v6h-6', bolt:'M13 3L5 14h7l-1 7 8-11h-7z', copy:'M9 9h11v11H9zM5 15H4V4h11v1',
+  exit:'M15 4h4v16h-4M10 8l-4 4 4 4M6 12h10', play:'M7 5l12 7-12 7z', stop:'M6 6h12v12H6z',
+  refresh:'M20 10a8 8 0 0 0-14-4L3 9m0-5v5h5M4 14a8 8 0 0 0 14 4l3-3m0 5v-5h-5', bolt:'M13 3L5 14h7l-1 7 8-11h-7z', copy:'M9 9h11v11H9zM5 15H4V4h11v1',
   users:'M9 11a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7zM3 20c0-3.5 2.7-6 6-6s6 2.5 6 6M16 4.5a3.5 3.5 0 0 1 0 6.5M18 14c2 .8 3 2.800 3 6',
-  cpu:'M7 7h10v10H7zM10 2v3M14 2v3M10 19v3M14 19v3M2 10h3M2 14h3M19 10h3M19 14h3', memory:'M3 7h18v10H3zM7 11v2M11 11v2M15 11v2M6 17v3M18 17v3',
-  clock:'M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM12 7v5l3 2', send:'M4 12l16-8-6 16-3-7z', check:'M5 12l5 5L20 7',
+  cpu:'M5 5h14v14H5zM9 9h6v6H9zM10 2v3M14 2v3M10 19v3M14 19v3M2 10h3M2 14h3M19 10h3M19 14h3', memory:'M3 7h18v10H3zM7 11v2M11 11v2M15 11v2M6 17v3M18 17v3',
+  clock:'M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM12 7v5l3 2', send:'M3 3l18 9-18 9 3-9zM6 12h15', check:'M5 12l5 5L20 7',
   folder:'M3 6h6l2 2h10v11H3z', upload:'M12 16V4M7 9l5-5 5 5M5 21h14',
   shield:'M12 3l8 3v6c0 5-3.500 8-8 9-4.500-1-8-4-8-9V6z', file:'M6 3h8l4 4v14H6zM14 3v4h4', download:'M12 3v12M7 11l5 5 5-5M5 21h14',
   search:'M11 18a7 7 0 1 0 0-14 7 7 0 0 0 0 14zM16 16l5 5', pencil:'M4 20h4L19 9l-4-4L4 16zM13.500 6.500l4 4',
   move:'M3 6h6l2 2h10v11H3zM9 14h7M13 11l3 3-3 3', trash:'M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v5M14 11v5',
   up:'M12 19V5M6 11l6-6 6 6'
 };
-const iconMarkup = name => '<svg class="icon" viewBox="0 0 24 24"><path d="' + ICONS[name] + '"/></svg>';
+const iconMarkup = name => '<svg aria-hidden="true" class="icon" viewBox="0 0 24 24"><path d="' + ICONS[name] + '"/></svg>';
 all('[data-icon]').forEach(node => node.insertAdjacentHTML('afterbegin', iconMarkup(node.dataset.icon)));
-all('[data-block]').forEach(node => node.innerHTML = '<path d="M16 2l13 7-13 7L3 9z" fill="#5ee6a8"/><path d="M3 9l13 7v14L3 23z" fill="#2a8f68"/><path d="M29 9l-13 7v14l13-7z" fill="#1d6b4e"/><path d="M11 8.500l4 2 4-2-4-2zM6 15l3 1.600v3.400L6 18.400zM22 17l3-1.600v3.400L22 20.400z" fill="#ff6b7a" opacity=".9"/>');
-
+// A deterministic pixel landscape. Draw once, at native pixel resolution.
+function landscape() {
+  const canvas = $("landscape"), g = canvas.getContext("2d");
+  let seed = 121;
+  function rand(n) {
+    seed = (seed * 16807) % 2147483647;
+    return Math.floor(seed / 2147483647 * n);
+  }
+  function rect(x,y,w,h,c) {
+    g.fillStyle = c;
+    g.fillRect(Math.floor(x),Math.floor(y),Math.ceil(w),Math.ceil(h));
+  }
+  const sky = g.createLinearGradient(0,0,0,91);
+  ["#37336d","#795095","#cf6c8c","#ffac69","#ffdf89"].forEach((c,i) => sky.addColorStop(i/4,c));
+  rect(0,0,560,130,sky);
+  const glow = g.createRadialGradient(347,65,10,347,65,102);
+  glow.addColorStop(0,"#ffcc6d");
+  glow.addColorStop(1,"#ff997000");
+  rect(235,0,225,95,glow);
+  for (let i=0;i<115;i++) {
+    const x=rand(560), y=rand(44);
+    if(i%14===0) { rect(x-1,y,3,1,"#fff4d888"); rect(x,y-1,1,3,"#fff4d888"); }
+    rect(x,y,1,1,"#fff9e0bb");
+  }
+  for(let i=0;i<40;i++) {
+    const x=rand(560), y=rand(69)-5;
+    const c=y<24?"#4d3b77":"#b45d85";
+    for(let k=0;k<6;k++) {
+      const w=4+rand(32), h=1+rand(7), left=x+rand(34);
+      rect(left,y-h,w,h,c);
+      rect(left,y,w,1,y<24?"#b16998":"#ff9b7c");
+    }
+    rect(x-8,y+3,rand(32),1,"#ffbd9577");
+  }
+  for(let i=-14;i<=14;i++){
+    const r=Math.round(Math.sqrt(210-i*i));
+    rect(347-r,57+i,r*2,1,i<6?"#fff9c1":"#ffec99");
+  }
+  rect(310,63,29,1,"#ffbf6f");
+  rect(351,66,34,2,"#ffb96a");
+  function ridge(points, shade, light, trees) {
+    for(let i=1;i<points.length;i++){
+      const [x0,y0]=points[i-1], [x1,y1]=points[i];
+      let noise=0;
+      for(let x=x0;x<x1;x+=2) {
+        noise=Math.max(-3,Math.min(3,noise+rand(3)-1));
+        const y=Math.floor(y0+(y1-y0)*(x-x0)/(x1-x0))+noise;
+        rect(x,y,2,112-y,shade);
+        if((x<347)===(y1>y0)) rect(x,y,2,1+rand(5),light);
+        if(trees) {
+          const h=rand(trees);
+          rect(x,y-h,1,h+3,shade);
+          rect(x-1,y-h/2,3,h/2+2,shade);
+        }
+      }
+    }
+  }
+  ridge([[0,44],[146,25],[212,68],[247,42],[282,70],[306,57],[346,82],[394,48],[418,69],[497,28],[560,48]],"#99557e","#e98078",0);
+  ridge([[0,34],[163,68],[207,46],[263,83],[290,72],[328,91],[376,77],[406,61],[466,72],[524,35],[560,60]],"#60427a","#b96581",3);
+  ridge([[0,74],[181,52],[242,76],[302,93],[347,97],[390,87],[470,56],[560,75]],"#39315d","#67436c",7);
+  for(let y=97;y<130;y++){
+    rect(0,y,560,1,y<101?"#b76d98":y<110?"#7c5789":"#493f78");
+    const spread=y-92;
+    for(let i=0;i<39;i++) rect(rand(560),y,2+rand(18),1,rand(2)?"#29265355":"#ee95a455");
+    for(let i=0;i<4;i++) rect(347+rand(spread*2)-spread,y,1+rand(12),1,rand(2)?"#ffbd78":"#ff817e");
+  }
+  function pine(x,y,h,c,edge) {
+    rect(x-1,y-h,2,h,c);
+    for(let i=3;i<h-4;i+=2){
+      const w=Math.ceil(i*.21*(i%8<3?.65:1));
+      rect(x-w,y-h+i,w*2+1,3,c);
+      rect(x-w-rand(2),y-h+i,1+rand(3),2,edge);
+    }
+  }
+  for(let i=0;i<70;i++){
+    const x=rand(550), y=x<347?89+(x-200)*.1:101-(x-374)*.22;
+    if(x>286 && x<387) continue;
+    rect(x,y,13,Math.max(1,102-y), "#282549");
+    pine(x,y,8+rand(25),"#282549","#643c61");
+  }
+  function rock(x,y,w) {
+    rect(x,y,w,132-y,"#1b1b36");
+    for(let i=x;i<x+w;i+=4) {
+      rect(i,y,4,rand(22)+4,["#3a2948","#49324a","#28223c"][rand(3)]);
+      rect(i,y,4,rand(5)+3,"#683649");
+      rect(i,y,4,2,rand(3)?"#b85644":"#f99746");
+    }
+    rect(x,y,2,9,"#ed7044");
+  }
+  for(let i=0;i<10;i++) rock(348+i*9,128-i*4,11);
+  rock(414,83,146);
+  for(let i=0;i<12;i++) pine(491+rand(70),84,32+rand(48),"#191a32","#553053");
+  pine(420,85,36,"#29213a","#9b4544");
+  pine(429,85,48,"#251e39","#ae4e4c");
+  // Timber lodge with a pitched roof, lanterns and a smoking chimney.
+  const wood="#532e37", ink="#211932", gold="#ffb632";
+  rect(440,55,50,28,wood);
+  rect(465,55,25,28,"#362036");
+  for(let i=58;i<83;i+=4) rect(440,i,50,1,ink);
+  for(const x of [440,463,477,489]) rect(x,56,3,27,ink);
+  rect(475,29,6,20,ink);
+  rect(474,28,8,2,"#81414c");
+  for(let i=0;i<6;i++) rect(476+i*2,24-i*4,3+rand(5),3,"#fbd0c166");
+  for(let i=0;i<15;i++){
+    rect(451-i,32+i*2,31+i*2,2,ink);
+    rect(454+i,32+i*2,27,2,i%3?"#452637":"#653038");
+    rect(451-i,32+i*2,2,2,"#ff8742");
+    if(i>4) rect(452-i,33+i*2,2*i-5,2,wood);
+  }
+  function windowAt(x,y,w,h) {
+    rect(x-1,y-1,w+2,h+2,ink);
+    rect(x,y,w,h,gold);
+    rect(x,y,w,h/2,"#fff494");
+    rect(x+w/2,y,1,h,wood);
+    rect(x,y+h/2,w,1,wood);
+    rect(x-2,y+h+1,w+4,1,"#a34c31");
+  }
+  windowAt(449,50,5,7);
+  windowAt(445,66,5,8);
+  windowAt(467,66,7,8);
+  windowAt(481,66,5,8);
+  rect(454,65,7,18,ink);
+  rect(455,66,5,15,"#a34c31");
+  rect(456,67,3,6,gold);
+  for(let i=0;i<6;i++) rect(451-i*2,82+i*3,12,2,"#995045");
+  for(const x of [408,432,496]) {
+    const y=x===408?100:83;
+    rect(x,y-12,2,12,ink);
+    rect(x-3,y-13,5,2,ink);
+    rect(x-3,y-11,3,4,"#fff387");
+  }
+  for(const [x,y,h] of [[504,91,60],[528,97,88],[550,110,66],[255,110,51],[232,106,82],[208,121,63],[272,114,42]]) pine(x,y,h,"#15172b","#542846");
+  for(let i=0;i<47;i++){
+    const x=rand(560);
+    if(x>306 && x<413) continue;
+    const y=120-(x>408?(x-408)*.22:(305-x)*.27)+rand(10);
+    rect(x,y,26,130-y,"#121527");
+    pine(x,y+5,9+rand(20),"#121527","#272040");
+  }
+  for(let i=0;i<105;i++) {
+    const x=rand(550),y=rand(35)+95;
+    if(x<256 || x>410) rect(x,y,1,1,rand(2)?"#ffb23e":"#d15243");
+  }
+  $("loginArt").getContext("2d").drawImage(canvas,0,0);
+}
+landscape();
 // Player names, chat and file names come from outside: only ever textContent.
 function el(tag, props = {}, ...children) {
   const node = Object.assign(document.createElement(tag), props);
@@ -349,10 +696,13 @@ function el(tag, props = {}, ...children) {
 async function api(path, body) {
   const options = body === undefined ? {} :
     {method: "POST", headers: {"X-Panel": "1", "Content-Type": "application/json"}, body: JSON.stringify(body)};
-  const reply = await fetch(path, options);
-  const data = await reply.json();
-  if (reply.status === 401 && path !== "/api/login") { show(false); throw new Error("connexion"); }
-  if (!reply.ok) throw new Error(data.error);
+  const startSession = session;
+  if (body === undefined && typeof AbortSignal.timeout === "function") options.signal = AbortSignal.timeout(10000);
+  const reply = await fetch(path, options).catch(() => { throw new Error("Could not reach the panel"); });
+  if (startSession !== session) throw new Error("Sign in required");
+  const data = await reply.json().catch(() => { throw new Error("Invalid response from the panel"); });
+  if (reply.status === 401 && path !== "/api/login") { show(false); throw new Error("Sign in required"); }
+  if (!reply.ok) throw new Error(data.error || "Request failed");
   return data;
 }
 
@@ -371,150 +721,298 @@ function confirmed(question) {
   });
 }
 
-function view(name) {
-  all("[data-page]").forEach(p => p.hidden = p.dataset.page !== name);
-  all("[data-view]").forEach(b => b.classList.toggle("on", b.dataset.view === name));
-  $("title").textContent = document.querySelector('[data-view="' + name + '"]').textContent;
-  window.scrollTo(0, 0);
-  if (name === "consoleview") { $("console").scrollTop = $("console").scrollHeight; }
-  if (name === "settings") settings();
-  if (name === "saves") backups();
-  if (name === "files") browse(folder);
+let current = "home", session = 0, snapshot = null, polling = false, again = false;
+let rosterKey = "", busy = false, settingsReady = false;
+const historyData = {players: [], cpu: [], ram: [], uptime: []};
+const clock = new Intl.DateTimeFormat("en-GB", {timeStyle:"medium",hour12:false});
+function theme(light) {
+  document.documentElement.classList.toggle("light",light);
+  $("theme").innerHTML = iconMarkup(light ? "moon" : "sun");
+  $("theme").title = light ? "Switch to dark mode" : "Switch to light mode";
+  $("theme").setAttribute("aria-label",$("theme").title);
+  document.querySelector('meta[name="theme-color"]').content = light ? "#f4f5f8" : "#101114";
 }
-
+try { theme(localStorage.getItem("panel-theme") === "light"); } catch { theme(false); }
+$("theme").onclick = () => {
+  const light = !document.documentElement.classList.contains("light");
+  theme(light);
+  try { localStorage.setItem("panel-theme", light ? "light" : "dark"); } catch {}
+};
+function menu(open) {
+  $("extra").hidden = !open;
+  $("more").setAttribute("aria-expanded",String(open));
+}
+$("more").onclick = () => menu($("extra").hidden);
+document.addEventListener("click",e => { if (!e.target.closest("#more")) menu(false); });
+document.addEventListener("keydown",e => {
+  if (e.key === "Escape" && !$("extra").hidden) { menu(false); $("more").focus(); }
+});
+function view(name) {
+  current = name;
+  all("[data-page]").forEach(p => p.hidden = p.dataset.page !== name);
+  all("[data-view]").forEach(b => {
+    const active = b.dataset.view === name;
+    b.classList.toggle("on",active);
+    if (active) b.setAttribute("aria-current","page"); else b.removeAttribute("aria-current");
+  });
+  const button = document.querySelector('[data-view="' + name + '"]');
+  $("title").textContent = button.textContent;
+  document.title = button.textContent + " · Rattlestone";
+  $("hero").classList.toggle("compact",name !== "home");
+  menu(false);
+  if (button.parentNode.scrollWidth > button.parentNode.clientWidth) button.scrollIntoView({block:"nearest",inline:"center"});
+  window.scrollTo(0,0);
+  if (name === "consoleview") $("console").scrollTop = $("console").scrollHeight;
+  if (name === "home") $("tail").scrollTop = $("tail").scrollHeight;
+  if (name === "settings") attempt(settings);
+  if (name === "saves") attempt(backups);
+  if (name === "files") attempt(() => browse(folder));
+}
 function show(inside) {
+  session++;
+  clearTimeout(timer);
   $("app").hidden = !inside;
   $("login").hidden = inside;
-  clearTimeout(timer);
-  if (inside) { seen = 0; lines = []; $("console").replaceChildren(); view("home"); refresh(); }
+  if (!inside) {
+    snapshot = null;
+    $("toasts").replaceChildren();
+    document.title = "Sign in · Rattlestone";
+    for (const d of all("dialog[open]")) d.close("no");
+    $("user").focus();
+    return;
+  }
+  seen = at = 0;
+  lines = []; typed = []; snapshot = null; rosterKey = ""; folder = ""; loaded = {};
+  settingsReady = false;
+  closeEditor();
+  for (const key of Object.keys(historyData)) historyData[key] = [];
+  for (const id of ["console","tail","names","roster","files","backups","crumbs"]) $(id).replaceChildren();
+  for (const id of ["command","quickCommand","filter","playerFilter","search","text"]) $(id).value = "";
+  $("form").reset();
+  $("console").classList.remove("filtered");
+  controls();
+  view("home");
+  refresh();
 }
-
 function duration(s) {
-  if (!s) return "–";
-  const d = Math.floor(s / 86400), h = Math.floor(s % 86400 / 3600), m = Math.floor(s % 3600 / 60);
-  return d ? d + " j " + h + " h" : h ? h + " h " + m + " min" : m ? m + " min" : s + " s";
+  const d = Math.floor(s/86400), h = Math.floor(s%86400/3600), m = Math.floor(s%3600/60);
+  return d ? [d,"d "+h+" h"] : h ? [h,"h "+m+" min"] : m ? [m,"min"] : [s,"s"];
 }
-
-function spark(id, values, top, colour) {
-  const max = Math.max(top, ...values, 1), n = 60;
-  const points = values.map((v, i) => [100 * (n - values.length + i) / (n - 1), 38 - 34 * v / max]);
-  if (points.length < 2) { $(id).replaceChildren(); return; }
-  const line = points.map(p => p[0].toFixed(1) + "," + p[1].toFixed(1)).join(" L");
-  $(id).innerHTML = '<path d="M' + points[0][0].toFixed(1) + ',40 L' + line + ' L100,40Z" fill="' + colour + '" opacity=".14"/>' +
-    '<path d="M' + line + '" fill="none" stroke="' + colour + '" stroke-width="2" vector-effect="non-scaling-stroke"/>';
+function metric(key,value,unit) {
+  const node = $(key);
+  node.replaceChildren(document.createTextNode(value ?? "–"));
+  if (unit && value != null) node.append(el("small",{textContent:" "+unit}));
+  const svg = $("s-"+key), values = historyData[key];
+  if (values.length < 2 || value == null) { svg.replaceChildren(); return; }
+  const hi = Math.max(...values), lo = Math.min(...values);
+  const range = Math.max(hi-lo,1,key === "uptime" ? 0 : hi*.1);
+  const line = values.map((v,i) => (i*100/(values.length-1)).toFixed(1)+","+(31-25*(v-lo)/range).toFixed(1)).join(" L");
+  svg.innerHTML = '<defs><linearGradient id="g-'+key+'" x2="0" y2="1"><stop stop-color="currentColor" stop-opacity=".3"/><stop offset="1" stop-color="currentColor" stop-opacity="0"/></linearGradient></defs>'+
+    '<path d="M0,40 L'+line+' L100,40Z" fill="url(#g-'+key+')"/><path d="M'+line+'" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" vector-effect="non-scaling-stroke"/>';
 }
-
-function kind(line) {
-  if (/panic|\berreur\b|\bechec\b|échec|\berror\b|introuvable/i.test(line)) return "bad";
-  if (line.startsWith("> ")) return "typed";
-  if (line.startsWith("[panel]")) return "panel";
-  if (line.startsWith("[maj]")) return "build";
-  if (line.startsWith("[console]")) return "answer";
-  return "";
+function row({line,time}) {
+  const kind = /panic|\berreur\b|\bechec\b|échec|\berror\b|introuvable/i.test(line) ? "bad" :
+    line.startsWith("> ") ? "typed" : line.startsWith("[panel]") ? "panel" :
+    line.startsWith("[update]") ? "build" : line.startsWith("[console]") ? "answer" : "";
+  const msg = el("span"), tag = line.match(/^\[[^\]]{1,24}\]/);
+  if (tag) msg.append(el("b",{textContent:tag[0]}));
+  msg.append(line.slice(tag ? tag[0].length : 0));
+  const result = el("div",{className:kind},msg);
+  if (time) result.prepend(el("time",{textContent:clock.format(time*1000),title:new Date(time*1000).toLocaleString("en-US")}));
+  return result;
 }
-const row = line => el("div", {className: kind(line), textContent: line});
-
-function append(fresh) {
-  const box = $("console");
+const matches = item => item.line.toLowerCase().includes($("filter").value.trim().toLowerCase());
+$("filter").oninput = () => {
+  $("console").classList.toggle("filtered",Boolean($("filter").value.trim()));
+  $("console").replaceChildren(...lines.filter(matches).map(row));
+};
+function append(c) {
+  const box = $("console"), tail = $("tail");
   const bottom = box.scrollHeight - box.scrollTop - box.clientHeight < 40;
-  box.append(...fresh.map(row));
-  while (box.childElementCount > 2000) box.firstChild.remove();
+  const fresh = c.lines.map((line,i) => ({line,time:c.times?.[i]}));
+  if (c.count < seen) { lines = []; box.replaceChildren(); }
+  lines.push(...fresh);
+  box.append(...fresh.filter(matches).map(row));
+  if (lines.length > 2000) {
+    for (const item of lines.splice(0,lines.length-2000)) if(matches(item)) box.firstChild?.remove();
+  }
   if (bottom) box.scrollTop = box.scrollHeight;
-  lines = lines.concat(fresh).slice(-12);
-  $("tail").replaceChildren(...lines.map(row));
+  tail.replaceChildren(...lines.slice(-12).map(row));
+  tail.scrollTop = tail.scrollHeight;
+  seen = c.count;
 }
-
-function connected(names, count) {
-  if (!count) { $("names").replaceChildren(el("div", {className: "empty", textContent: "Personne pour le moment"})); return; }
-  $("names").replaceChildren(...names.map(name => {
-    let hue = 0;
-    for (const c of name) hue = (hue * 31 + c.charCodeAt(0)) % 360;
-    const face = el("div", {className: "avatar", textContent: name.slice(0, 1).toUpperCase()});
-    face.style.background = "hsl(" + hue + " 70% 66%)";
-    const op = el("button", {className: "btn small", textContent: "Op", type: "button"});
-    op.onclick = async () => { if (await confirmed("Donner les droits d'administrateur à " + name + " ?")) send("op " + name); };
-    return el("div", {className: "player"}, face, el("span", {textContent: name}), op);
-  }));
+// Local, name-derived portraits. Never send player names to an avatar provider.
+function avatar(name) {
+  let n = 0;
+  for (const c of name) n = (n*31+c.charCodeAt(0)) >>> 0;
+  const face = el("canvas",{width:8,height:8});
+  face.setAttribute("aria-hidden","true");
+  const g = face.getContext("2d");
+  const pixel = (x,y,w,h,c) => { g.fillStyle=c; g.fillRect(x,y,w,h); };
+  const hair = ["#6e3c2b","#262b3e","#c67833","#432a27","#91412b","#edb74a"][n%6];
+  pixel(0,0,8,8,["#fdc59a","#d59268","#a96a50","#f8b285"][n%4]);
+  pixel(0,0,8,2,hair);
+  for (let x=0;x<8;x++) pixel(x,1,1,x===0 || x===7 ? 3 : 1+((n>>x)&1),hair);
+  pixel(0,0,8,1,"#ffffff24");
+  for (const x of [1,5]) {
+    pixel(x,4,2,1,"#fff");
+    pixel(x===1 ? 2 : 5,4,1,1,["#245681","#4b6332","#402e36"][n%3]);
+  }
+  pixel(3,6,2,1,"#7e4033");
+  pixel(0,7,8,1,"#43193330");
+  return face;
 }
-
+function player(name,full) {
+  const node = el("div",{className:"player"},avatar(name),el("span",{textContent:name,title:name}));
+  if (!full) node.append(el("i",{title:"Online"}));
+  if (!/^[a-zA-Z0-9_]{1,16}$/.test(name)) return node;
+  for (const op of full ? ["op","deop"] : ["op"]) {
+    const label = op === "op" ? "Grant operator" : "Revoke operator";
+    const question = (op === "op" ? "Grant operator rights to " : "Revoke operator rights from ")+name+"?";
+    const b = full ? el("button",{className:"btn small",textContent:label}) : tool("button","shield",question);
+    if (full) b.setAttribute("aria-label",label+" permissions for "+name);
+    b.onclick = () => attempt(async () => { if (await confirmed(question)) await send(op+" "+name); });
+    node.append(b);
+  }
+  return node;
+}
+function connected(s) {
+  const query = $("playerFilter").value.trim().toLowerCase();
+  const key = JSON.stringify([s.names,s.players,s.online,query]);
+  if (key === rosterKey) return;
+  rosterKey = key;
+  $("count").textContent = $("fullCount").textContent = s.online ? s.players : "–";
+  for (const full of [true,false]) {
+    const names = full ? s.names.filter(n => n.toLowerCase().includes(query)) : s.names;
+    const target = full ? $("roster") : $("names");
+    const text = !s.online ? "Server offline" : !s.players ? "No players online" :
+      !s.names.length ? "Waiting for player names…" : "No matching players";
+    target.replaceChildren(...(names.length ? names.map(name => player(name,full)) : [el("div",{className:"empty",textContent:text})]));
+  }
+}
+$("playerFilter").oninput = () => { if(snapshot) connected(snapshot); };
+const action = name => document.querySelector('[data-act="'+name+'"]');
+function controls() {
+  const s = snapshot, locked = busy || !s || s.updating;
+  action("start").hidden = !!s?.running;
+  action("restart").hidden = !s?.running;
+  action("start").disabled = !!locked;
+  for(const name of ["restart","stop","kill"]) action(name).disabled = locked || !s.running;
+  $("more").disabled = action("kill").disabled;
+  if ($("more").disabled) menu(false);
+  action("backup").disabled = !!locked;
+  action("update").disabled = locked || s.canUpdate === false;
+  $("manual").hidden = s?.canUpdate !== false;
+  $("automatic").hidden = s?.canUpdate === false;
+  $("restoreHint").hidden = !s?.running;
+  for(const b of all("#backups button")) b.disabled = locked || s.running;
+  for (const b of all(".send button,.chips button,.player button")) b.disabled = locked || !s.running;
+}
+function render(s) {
+  if (!snapshot || s.uptime < snapshot.uptime) for (const key in historyData) historyData[key] = [];
+  snapshot = s;
+  $("pill").className = "pill" + (s.updating ? " wait" : s.online ? " on" : s.running ? " wait" : "");
+  const state = s.updating ? "Updating" : s.online ? "Online" : s.running ? "Starting" : "Offline";
+  if ($("state").textContent !== state) $("state").textContent = state;
+  $("account").textContent = s.user || "Admin";
+  $("initial").textContent = $("account").textContent[0].toUpperCase();
+  $("motd").textContent = $("motd").title = (s.motd || "").replace(/§./g,"").trim() || "Rattlestone";
+  $("address").textContent = location.hostname + ":" + s.port;
+  $("copy").setAttribute("aria-label","Copy server address "+$("address").textContent);
+  $("copy").disabled = false;
+  for (const key in historyData) {
+    const series = historyData[key];
+    if (s.running && (key !== "players" || s.online)) series.push(s[key]);
+    if (series.length > 60) series.shift();
+  }
+  metric("players",s.online ? s.players : null,"/ "+s.max);
+  metric("cpu",s.running ? Number(s.cpu.toFixed(1)).toLocaleString("en-US") : null,"%");
+  metric("ram",s.running ? Math.round(s.ram) : null,"MB");
+  metric("uptime",...s.running ? duration(s.uptime) : [null]);
+  connected(s);
+  controls();
+}
 async function refresh() {
   clearTimeout(timer);
+  if ($("app").hidden) return;
+  if (polling) { again = true; return; }
+  const id = session;
+  polling = true;
   try {
     const s = await api("/api/status");
-    const state = s.updating ? "mise à jour" : s.online ? "en ligne" : s.running ? "démarrage" : "arrêté";
-    $("pill").className = "pill" + (s.online ? " on" : s.running || s.updating ? " wait" : "");
-    $("state").textContent = state;
-    $("motd").textContent = (s.motd || "Rattlestone").replace(/§./g, "");
-    $("summary").textContent = s.online ? (s.players ? s.players + (s.players > 1 ? " joueurs en train de jouer" : " joueur en train de jouer") : "Le serveur attend des joueurs") :
-      s.running ? "Le serveur démarre…" : "Le serveur est éteint";
-    $("players").textContent = s.online ? s.players + " / " + s.max : "–";
-    $("cpu").textContent = s.running ? Math.round(s.cpu) + " %" : "–";
-    $("ram").textContent = s.running ? Math.round(s.ram) + " Mo" : "–";
-    $("uptime").textContent = duration(s.uptime);
-    $("address").textContent = location.hostname + ":" + s.port;
-    connected(s.names, s.players);
-    for (const [key, value] of [["players", s.players], ["cpu", s.cpu], ["ram", s.ram]]) {
-      history[key].push(s.running ? value : 0);
-      if (history[key].length > 60) history[key].shift();
-    }
-    spark("s-players", history.players, 4, "#5ee6a8");
-    spark("s-cpu", history.cpu, 100, "#62a8ff");
-    spark("s-ram", history.ram, 64, "#a78bfa");
-    document.querySelector('[data-act="start"]').disabled = s.running || s.updating;
-    for (const act of ["restart", "stop", "kill"]) document.querySelector('[data-act="' + act + '"]').disabled = !s.running || s.updating;
-    const c = await api("/api/console?since=" + seen);
-    if (c.count < seen) { $("console").replaceChildren(); lines = []; }
-    if (c.lines.length) append(c.lines);
-    seen = c.count;
+    if (session !== id) return;
+    render(s);
+    const c = await api("/api/console?since="+seen);
+    if (session !== id) return;
+    if (c.lines.length || c.count !== seen) append(c);
+    $("sync").textContent = "Updated at "+clock.format(new Date());
+    $("sync").parentNode.classList.remove("off");
   } catch (e) {
-    if (e.message === "connexion") return;
+    if (id !== session) return;
+    $("sync").textContent = "Panel unavailable";
+    $("sync").parentNode.classList.add("off");
+    for (const key in historyData) metric(key,null);
+    connected({online:false,names:[],players:0});
+    $("names").textContent = $("roster").textContent = "Player list unavailable";
+    rosterKey = "";
     $("pill").className = "pill";
-    $("state").textContent = "panneau injoignable";
+    $("state").textContent = "Connection lost";
+    snapshot = null;
+    controls();
+  } finally {
+    polling = false;
+    if (!$("app").hidden) timer = setTimeout(refresh,again ? 0 : 1500);
+    again = false;
   }
-  timer = setTimeout(refresh, 1500);
 }
-
+$("refresh").onclick = refresh;
 async function send(command) {
-  await api("/api/command", {command});
+  if (!snapshot?.running || busy || snapshot.updating) return toast("Console unavailable",true);
+  if (command.trim().toLowerCase().split(/\s+/)[0] === "stop" &&
+      !await confirmed("Save the world and stop the server? All players will be disconnected.")) return;
+  const result = await api("/api/command",{command});
+  if (result.message !== "Sent" || current === "playersview") toast(result.message);
+  if (result.message !== "Sent") return false;
   refresh();
+  return true;
 }
 
 // ---- settings form: rewrites only the lines you changed ----
 // [key, name, kind, help or placeholder, choices or default]
 const GROUPS = [
-  ["Serveur", "sliders", [
-    ["motd", "Nom affiché dans la liste", "text", "Rattlestone"],
-    ["max-players", "Joueurs maximum", "number", "20"],
-    ["server-port", "Port", "number", "25566"],
-    ["server-ip", "Adresse d'écoute", "text", "toutes"],
+  ["Server", "sliders", [
+    ["motd", "Server list message", "text", "Rattlestone"],
+    ["max-players", "Max players", "number", "20"],
+    ["server-port", "Port", "number", "25565"],
+    ["server-ip", "Bind address", "text", "All interfaces"],
   ]],
-  ["Comptes", "users", [
-    ["premium", "Premium", "switch", "Seuls les comptes Minecraft achetés entrent, avec leur skin", false],
-    ["white-list", "Liste blanche", "switch", "Seuls les pseudos de whitelist.txt entrent", false],
-    ["op-permission-level", "Niveau donné par /op", "choice", "", [["", "4 (tout)"], ["1", "1"], ["2", "2"], ["3", "3"], ["4", "4"]]],
+  ["Accounts", "users", [
+    ["premium", "Premium", "switch", "Require a purchased account and load player skins", false],
+    ["white-list", "Allowlist", "choice", "", [["", "Controlled in game"], ["true", "Enabled"], ["false", "Disabled"]]],
+    ["op-permission-level", "Default operator level", "choice", "", [["", "4 (full access)"], ["1", "1"], ["2", "2"], ["3", "3"], ["4", "4"]]],
   ]],
-  ["Jeu", "shield", [
-    ["gamemode", "Mode de jeu des nouveaux", "choice", "", [["", "Par défaut (créatif)"], ["survival", "Survie"], ["creative", "Créatif"], ["adventure", "Aventure"], ["spectator", "Spectateur"]]],
-    ["difficulty", "Difficulté", "choice", "", [["", "Réglée en jeu"], ["peaceful", "Paisible"], ["easy", "Facile"], ["normal", "Normale"], ["hard", "Difficile"]]],
-    ["spawn-protection", "Protection du spawn (blocs)", "number", "0"],
-    ["player-idle-timeout", "Expulsion des inactifs (minutes)", "number", "0"],
-    ["force-gamemode", "Imposer le mode de jeu", "switch", "Il revient à chaque connexion", false],
-    ["pvp", "Combat entre joueurs", "switch", "PvP", true],
-    ["hardcore", "Hardcore", "switch", "Une seule vie", false],
-    ["allow-flight", "Vol autorisé", "switch", "Ne pas corriger un joueur qui flotte", false],
-    ["enable-command-block", "Blocs de commande", "switch", "Autoriser les command blocks", false],
+  ["Gameplay", "shield", [
+    ["gamemode", "Default game mode", "choice", "", [["", "Default (creative)"], ["survival", "Survival"], ["creative", "Creative"], ["adventure", "Adventure"], ["spectator", "Spectator"]]],
+    ["difficulty", "Difficulty", "choice", "", [["", "Controlled in game"], ["peaceful", "Peaceful"], ["easy", "Easy"], ["normal", "Normal"], ["hard", "Hard"]]],
+    ["spawn-protection", "Spawn protection (blocks)", "number", "0"],
+    ["player-idle-timeout", "Idle timeout (minutes)", "number", "0"],
+    ["force-gamemode", "Force game mode", "switch", "Reset game mode on every login", false],
+    ["pvp", "Player combat", "switch", "PvP", true],
+    ["hardcore", "Hardcore", "switch", "Switch to spectator mode on death", false],
+    ["allow-flight", "Allow flight", "switch", "Allow players to stay in the air", false],
+    ["enable-command-block", "Command blocks", "switch", "Enable command blocks", false],
   ]],
-  ["Monde", "home", [
-    ["level-seed", "Graine du monde", "number", "424242"],
-    ["level-type", "Type de monde", "choice", "", [["", "Normal"], ["FLAT", "Plat"], ["AMPLIFIED", "Amplifié"], ["LARGEBIOMES", "Grands biomes"]]],
-    ["view-distance", "Distance de vue (2 à 7)", "number", "2"],
-    ["spawn-monsters", "Monstres", "switch", "Apparition des monstres", true],
-    ["spawn-animals", "Animaux", "switch", "Apparition des animaux", true],
-    ["allow-nether", "Nether", "switch", "Portails vers le Nether", true],
+  ["World", "home", [
+    ["level-seed", "World seed", "number", "424242"],
+    ["level-type", "World type", "choice", "", [["", "Normal"], ["FLAT", "Flat"], ["AMPLIFIED", "Amplified"], ["LARGEBIOMES", "Large biomes"], ["CUSTOMIZED", "Customized"], ["DEFAULT", "Normal (DEFAULT)"]]],
+    ["view-distance", "View distance (2–7 chunks)", "number", "2"],
+    ["spawn-monsters", "Monsters", "switch", "Allow monsters to spawn", true],
+    ["spawn-animals", "Animals", "switch", "Allow animals to spawn", true],
+    ["allow-nether", "Nether", "switch", "Enable Nether portals", true],
   ]],
-  ["Pack de ressources", "download", [
-    ["resource-pack", "Adresse du pack", "text", "aucun"],
-    ["resource-pack-sha1", "Empreinte SHA-1", "text", ""],
+  ["Resource pack", "download", [
+    ["resource-pack", "Resource pack URL", "text", "None"],
+    ["resource-pack-sha1", "SHA-1 hash", "text", ""],
   ]],
 ];
 
@@ -530,7 +1028,9 @@ $("groups").replaceChildren(...GROUPS.map(([title, icon, settings]) => {
     }
     const input = type === "choice" ? el("select", {id: "f-" + key}, ...extra.map(([value, label]) => el("option", {value, textContent: label})))
       : el("input", {id: "f-" + key, type, placeholder: help});
-    if (type === "number") input.min = 0;
+    if (type === "number" && key !== "level-seed") input.min = 0;
+    if (key === "server-port") { input.min = 1; input.max = 65535; }
+    if (key === "view-distance") { input.min = 2; input.max = 7; }
     input.dataset.key = key;
     fields.append(el("div", {className: "field"}, el("label", {htmlFor: "f-" + key, textContent: name}), input));
   }
@@ -552,7 +1052,12 @@ function properties(text) {
 }
 const valueOf = input => input.type === "checkbox" ? String(input.checked) : input.value.trim();
 
+function changedSettings() {
+  return settingsReady && current === "settings" && all("[data-key]").some(i => valueOf(i) !== loaded[i.dataset.key]);
+}
 async function settings() {
+  settingsReady = false;
+  all("#form input,#form select,#form button").forEach(i => i.disabled = true);
   const values = properties((await api("/api/file?name=server.properties")).text);
   all("[data-key]").forEach(input => {
     const value = values[input.dataset.key];
@@ -560,12 +1065,18 @@ async function settings() {
     else input.value = value === undefined ? "" : value;
     loaded[input.dataset.key] = valueOf(input);
   });
+  settingsReady = true;
+  all("#form input,#form select,#form button").forEach(i => i.disabled = false);
 }
 
-$("form").onsubmit = async e => {
+$("form").onsubmit = e => {
   e.preventDefault();
+  if (!settingsReady) return;
+  attempt(saveSettings);
+};
+async function saveSettings() {
   const changed = all("[data-key]").filter(i => valueOf(i) !== loaded[i.dataset.key]);
-  if (!changed.length) return toast("Rien à enregistrer");
+  if (!changed.length) return toast("No changes to save");
   const out = (await api("/api/file?name=server.properties")).text.replace(/\n$/, "").split("\n");
   for (const input of changed) {
     // in place, so the file keeps its comments and order
@@ -574,20 +1085,20 @@ $("form").onsubmit = async e => {
     if (at < 0) out.push(line); else out[at] = line;
   }
   toast((await api("/api/file", {name: "server.properties", text: out.join("\n") + "\n"})).message);
-  settings();
-};
+  await settings();
+}
 
 // ---- file explorer: the server folder. Names are only ever textContent. ----
 let folder = "", opened = null, original = "", entries = [], sorting = {key: "name", down: false};
 const join = (dir, name) => dir ? dir + "/" + name : name;
 const parent = dir => dir.split("/").slice(0, -1).join("/");
-const size = n => n < 1024 ? n + " o" : n < 1048576 ? Math.round(n / 1024) + " Ko" : (n / 1048576).toFixed(1) + " Mo";
+const size = n => n < 1024 ? n + " B" : n < 1048576 ? Math.round(n / 1024) + " KB" : (n / 1048576).toFixed(1) + " MB";
 const KINDS = [["cfg", /\.(properties|ya?ml|toml|json|conf|ini)$/i], ["zip", /\.(zip|gz|tar|jar|7z)$/i],
   ["txt", /\.(txt|log|md|sh|bat|csv)$/i], ["bin", /^rattlestone(\.new)?$|\.(bin|exe|so|dat|mca)$/i]];
 
 async function attempt(action) {
   try { await action(); }
-  catch (e) { if (e.message !== "connexion") toast(e.message, true); }
+  catch (e) { if (e.message !== "Sign in required") toast(e.message, true); }
 }
 
 function asked(label, value) {
@@ -608,7 +1119,7 @@ async function browse(path) {
   if (list.path !== folder) $("search").value = "";
   folder = list.path;
   entries = list.entries;
-  const crumbs = [["serveur", ""]];
+  const crumbs = [["Server", ""]];
   folder.split("/").filter(Boolean).forEach(part => crumbs.push([part, join(crumbs[crumbs.length - 1][1], part)]));
   $("crumbs").replaceChildren(...crumbs.flatMap(([name, to], i) => {
     const b = el("button", {type: "button", textContent: name});
@@ -627,10 +1138,10 @@ function listed() {
     (b.dir - a.dir) || way * (by === "name" ? a.name.localeCompare(b.name, "fr", {numeric: true}) : a[by] - b[by]));
   const rows = found.map(row_of);
   if (folder) rows.unshift(up_row());
-  if (!found.length) rows.push(el("div", {className: "empty", textContent: wanted ? "Aucun nom ne contient « " + wanted + " »" : "Dossier vide : glisse des fichiers ici"}));
+  if (!found.length) rows.push(el("div", {className: "empty", textContent: wanted ? "No results for “" + wanted + "”" : "This folder is empty. Drop files here to upload."}));
   $("files").replaceChildren(...rows);
   const files = found.filter(e => !e.dir), folders = found.length - files.length;
-  $("totals").textContent = folders + " dossier" + (folders > 1 ? "s" : "") + " · " + files.length + " fichier" + (files.length > 1 ? "s" : "") +
+  $("totals").textContent = folders + " folder" + (folders > 1 ? "s" : "") + " · " + files.length + " file" + (files.length > 1 ? "s" : "") +
     " · " + size(files.reduce((sum, e) => sum + e.size, 0));
   all("[data-sort]").forEach(b => { if (b.dataset.sort === by) b.dataset.on = sorting.down ? "down" : "up"; else delete b.dataset.on; });
 }
@@ -659,40 +1170,43 @@ function row_of(entry) {
   const kind = entry.dir ? "dir" : (KINDS.find(k => k[1].test(entry.name)) || [""])[0];
   const open = el("button", {type: "button", className: "open", textContent: entry.name, title: entry.name});
   open.onclick = () => attempt(() => entry.dir ? browse(path) : edit(path));
-  const when = new Date(entry.time * 1000).toLocaleString("fr-FR", {dateStyle: "short", timeStyle: "short"});
+  const when = new Date(entry.time * 1000).toLocaleString("en-US", {dateStyle: "short", timeStyle: "short"});
   const tools = el("div", {className: "tools"});
-  tools.append(tool("a", "download", entry.dir ? "Télécharger en zip" : "Télécharger",
+  tools.append(tool("a", "download", entry.dir ? "Download as ZIP" : "Download",
     {href: (entry.dir ? "/api/zip?path=" : "/api/fetch?path=") + encodeURIComponent(path)}));
   const row = el("div", {className: "file grid"}, picture(kind, entry.dir ? "folder" : "file"), open,
     el("small", {textContent: entry.dir ? "–" : size(entry.size)}), el("small", {textContent: when}), tools);
-  if (entry.locked) { open.disabled = true; open.title = "Le programme du serveur ne se modifie pas d'ici"; return row; }
-  const rename = tool("button", "pencil", "Renommer", {type: "button"});
+  if (entry.locked) { open.disabled = true; open.title = "The server binary cannot be edited here"; return row; }
+  const rename = tool("button", "pencil", "Rename", {type: "button"});
   rename.onclick = () => attempt(async () => {
-    const name = await asked("Nouveau nom de " + entry.name, entry.name);
+    const name = await asked("New name for " + entry.name, entry.name);
     if (!name || name === entry.name) return;
     toast((await api("/api/rename", {path, to: join(folder, name)})).message);
-    browse(folder);
+    await browse(folder);
   });
-  const move = tool("button", "move", "Déplacer", {type: "button"});
+  const move = tool("button", "move", "Move", {type: "button"});
   move.onclick = () => attempt(async () => {
-    const to = await asked("Dossier où mettre " + entry.name + " (vide = racine du serveur)", folder);
+    const to = await asked("Destination folder for " + entry.name + " (leave blank for the server root)", folder);
     if (to === null) return;
     const clean = to.replace(/^\/+|\/+$/g, "");
     if (clean === folder) return;
     await api("/api/rename", {path, to: join(clean, entry.name)});
-    toast("Déplacé");
-    browse(folder);
+    toast("Moved");
+    await browse(folder);
   });
-  const remove = tool("button", "trash", "Supprimer", {type: "button", className: "tool danger"});
+  const remove = tool("button", "trash", "Delete", {type: "button", className: "tool danger"});
   remove.onclick = () => attempt(async () => {
-    if (!await confirmed("Supprimer " + (entry.dir ? "le dossier " + entry.name + " et tout son contenu" : entry.name) + " ? C'est définitif.")) return;
+    if (!await confirmed("Delete " + (entry.dir ? "the folder " + entry.name + " and all its contents" : entry.name) + "? This cannot be undone.")) return;
     toast((await api("/api/delete", {path})).message);
-    browse(folder);
+    await browse(folder);
   });
   tools.append(rename, move, remove);
   return row;
 }
 
+$("namevalue").onkeydown = event => {
+  if (event.key === "Enter") { event.preventDefault(); $("name").close("yes"); }
+};
 $("search").oninput = listed;
 all("[data-sort]").forEach(b => b.onclick = () => {
   sorting = {key: b.dataset.sort, down: sorting.key === b.dataset.sort ? !sorting.down : b.dataset.sort !== "name"};
@@ -707,12 +1221,13 @@ function post_file(into, file) {
     request.setRequestHeader("X-Panel", "1");
     request.upload.onprogress = e => { if (e.lengthComputable) $("bar").style.width = 100 * e.loaded / e.total + "%"; };
     request.onload = () => {
+      if (request.status === 401) { show(false); failed(new Error("Sign in required")); return; }
       let data = {};
       try { data = JSON.parse(request.responseText); } catch (e) {}
-      toast(data.message || data.error || "Envoi refusé", request.status !== 200);
+      toast(data.message || data.error || "Upload rejected", request.status !== 200);
       done();
     };
-    request.onerror = () => failed(new Error("Envoi interrompu : " + file.name));
+    request.onerror = () => failed(new Error("Upload interrupted for " + file.name));
     request.send(file);
   });
 }
@@ -723,11 +1238,12 @@ async function send_files(files) {
   try {
     for (let i = 0; i < files.length; i++) {
       const file = files[i];
-      if (there.has(file.name) && !await confirmed("Remplacer " + file.name + " ?")) continue;
+      if (there.has(file.name) && !await confirmed("Replace " + file.name + "?")) continue;
       $("progress").hidden = false;
       $("bar").style.width = "0";
-      $("sending").textContent = "Envoi de " + file.name + (files.length > 1 ? " (" + (i + 1) + " / " + files.length + ")" : "");
+      $("sending").textContent = "Uploading " + file.name + (files.length > 1 ? " (" + (i + 1) + " / " + files.length + ")" : "");
       await post_file(into, file);
+      there.add(file.name);
     }
   } finally {
     $("progress").hidden = true;
@@ -753,7 +1269,7 @@ $("browser").ondrop = e => {
   $("browser").classList.remove("drop");
   const files = [...e.dataTransfer.items].filter(i => !(i.webkitGetAsEntry && i.webkitGetAsEntry()?.isDirectory))
     .map(i => i.getAsFile()).filter(Boolean);
-  if (files.length < e.dataTransfer.items.length) toast("Les dossiers ne se glissent pas : envoie les fichiers", true);
+  if (files.length < e.dataTransfer.items.length) toast("Drop individual files instead of folders", true);
   if (files.length) attempt(() => send_files(files));
 };
 // a file dropped beside the list must not replace the page
@@ -777,7 +1293,7 @@ async function edit(path) {
   opened = path;
   $("text").value = found.text;
   original = $("text").value;
-  $("editing").textContent = path + (path.startsWith("save/") ? " — le serveur réécrit le monde tant qu'il tourne" : "");
+  $("editing").textContent = path + (path.startsWith("save/") ? " — the running server may overwrite world files" : "");
   $("browser").hidden = true;
   $("editor").hidden = false;
   $("text").setSelectionRange(0, 0);
@@ -793,23 +1309,25 @@ function closeEditor() {
 
 async function save() {
   if (opened === null) return;
-  toast((await api("/api/write", {path: opened, text: $("text").value})).message);
-  original = $("text").value;
+  const path = opened, text = $("text").value;
+  toast((await api("/api/write", {path, text})).message);
+  if (opened !== path) return;
+  original = text;
   typing();
 }
 
-const may_leave = async () => !dirty() || await confirmed("Fermer sans enregistrer les changements ?");
+const may_leave = async () => !(dirty() || changedSettings()) || await confirmed("Discard unsaved changes?");
 
 $("closefile").onclick = () => attempt(async () => {
   if (!await may_leave()) return;
   closeEditor();
-  browse(folder);
+  await browse(folder);
 });
 $("savefile").onclick = () => attempt(save);
 $("text").oninput = typing;
 $("text").onscroll = () => { $("numbers").scrollTop = $("text").scrollTop; };
 $("text").onkeydown = e => {
-  if (e.key !== "Tab" || e.shiftKey) return;
+  if (e.key !== "Tab" || e.shiftKey || e.ctrlKey || e.altKey || e.metaKey) return;
   e.preventDefault();
   $("text").setRangeText("    ", $("text").selectionStart, $("text").selectionEnd, "end");
   typing();
@@ -817,84 +1335,112 @@ $("text").onkeydown = e => {
 window.addEventListener("keydown", e => {
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s" && opened !== null) { e.preventDefault(); attempt(save); }
 });
-window.onbeforeunload = e => { if (dirty()) e.preventDefault(); };
+window.onbeforeunload = e => { if (!$("app").hidden && (dirty() || changedSettings())) { e.preventDefault(); e.returnValue = true; } };
 $("newfolder").onclick = () => attempt(async () => {
-  const name = await asked("Nom du nouveau dossier", "");
+  const name = await asked("New folder name", "");
   if (!name) return;
   toast((await api("/api/mkdir", {path: join(folder, name)})).message);
-  browse(folder);
+  await browse(folder);
 });
 $("newfile").onclick = () => attempt(async () => {
-  const name = await asked("Nom du nouveau fichier", "");
+  const name = await asked("New file name", "");
   if (!name) return;
   const path = join(folder, name);
-  if ((await api("/api/files?path=" + encodeURIComponent(folder))).entries.some(e => e.name === name)) return toast("Ce nom existe déjà", true);
+  if ((await api("/api/files?path=" + encodeURIComponent(folder))).entries.some(e => e.name === name)) return toast("This name is already in use", true);
   await api("/api/write", {path, text: ""});
   await browse(folder);
-  edit(path);
+  await edit(path);
 });
 
 async function backups() {
   const list = await api("/api/backups");
-  if (!list.length) { $("backups").replaceChildren(el("div", {className: "empty", textContent: "Aucune sauvegarde pour le moment"})); return; }
+  if (!list.length) { $("backups").replaceChildren(el("div", {className: "empty", textContent: "No backups yet"})); return; }
   $("backups").replaceChildren(...list.map(b => {
     const d = b.name.match(/(\d{4})(\d\d)(\d\d)-(\d\d)(\d\d)/);
-    const when = d ? d[3] + "/" + d[2] + "/" + d[1] + " à " + d[4] + ":" + d[5] : b.name;
-    const label = b.name.startsWith("avant-") ? "Avant une restauration" : "Sauvegarde";
+    const when = d ? d[1] + "-" + d[2] + "-" + d[3] + " at " + d[4] + ":" + d[5] : b.name;
+    const label = /^(avant-maj|before-update)/.test(b.name) ? "Before update" : /^(avant-|before-restore)/.test(b.name) ? "Before restore" : "Backup";
     const icon = el("div", {className: "ic"});
-    icon.innerHTML = '<svg class="icon" viewBox="0 0 24 24"><path d="' + ICONS.archive + '"/></svg>';
-    const get = el("a", {className: "btn small", textContent: "Télécharger", href: "/api/download?name=" + encodeURIComponent(b.name)});
-    const back = el("button", {className: "btn small", textContent: "Restaurer"});
-    back.onclick = async () => {
-      if (await confirmed("Remplacer le monde actuel par la sauvegarde du " + when + " ?")) {
+    icon.innerHTML = '<svg aria-hidden="true" class="icon" viewBox="0 0 24 24"><path d="' + ICONS.archive + '"/></svg>';
+    const get = el("a", {className: "btn small", textContent: "Download", href: "/api/download?name=" + encodeURIComponent(b.name)});
+    const back = el("button", {className: "btn small", textContent: "Restore"});
+    back.disabled = busy || !snapshot || snapshot.running || snapshot.updating;
+    back.onclick = () => attempt(async () => {
+      if (await confirmed("Replace the current world with the backup from " + when + "?")) {
         toast((await api("/api/restore", {name: b.name})).message);
-        backups();
+        await backups();
       }
-    };
+    });
     return el("div", {className: "backup"}, icon,
-      el("div", {className: "what", textContent: label + " du " + when}, el("small", {textContent: Math.ceil(b.size / 1024) + " Ko"})), get, back);
+      el("div", {className: "what", textContent: label + " · " + when}, el("small", {textContent: size(b.size)})), get, back);
   }));
 }
 
-all("[data-view]").forEach(b => b.onclick = async () => { if (!await may_leave()) return; closeEditor(); view(b.dataset.view); });
-all("[data-go]").forEach(b => b.onclick = () => view(b.dataset.go));
-all("[data-act]").forEach(button => button.onclick = async () => {
-  if (button.dataset.ask && !await confirmed(button.dataset.ask)) return;
-  try { toast((await api("/api/" + button.dataset.act, {})).message); }
-  catch (e) { if (e.message !== "connexion") toast(e.message, true); }
-  if (button.dataset.act === "backup") backups();
-  if (button.dataset.act === "update") view("consoleview");
-  refresh();
-});
+async function navigate(name) {
+  if (name === current || !await may_leave()) return;
+  closeEditor();
+  view(name);
+  $("title").focus({preventScroll:true});
+}
+all("[data-view]").forEach(b => b.onclick = () => navigate(b.dataset.view));
+all("[data-go]").forEach(b => b.onclick = () => navigate(b.dataset.go));
+all("[data-act]").forEach(button => button.onclick = () => attempt(async () => {
+  if (busy || (button.dataset.ask && !await confirmed(button.dataset.ask))) return;
+  if (button.disabled) return;
+  const act = button.dataset.act;
+  busy = true;
+  controls();
+  const label = button.lastChild, previous = label.textContent;
+  label.textContent = "Working…";
+  try {
+    toast((await api("/api/" + act, {})).message);
+    if (act === "backup") await backups();
+    if (act === "update") view("consoleview");
+  } finally {
+    label.textContent = previous;
+    busy = false;
+    controls();
+    refresh();
+  }
+}));
 all(".chips button").forEach(chip => chip.onclick = () => {
   if (chip.dataset.fill) { $("command").value = chip.dataset.fill; $("command").focus(); }
-  else send(chip.textContent);
+  else attempt(() => send(chip.textContent));
 });
-$("send").onsubmit = e => {
-  e.preventDefault();
-  const command = $("command").value.trim();
-  if (!command) return;
-  $("command").value = "";
-  typed.push(command);
-  at = typed.length;
-  send(command);
-};
-$("command").onkeydown = e => {
-  if (e.key !== "ArrowUp" && e.key !== "ArrowDown") return;
-  e.preventDefault();
-  at = Math.max(0, Math.min(typed.length, at + (e.key === "ArrowUp" ? -1 : 1)));
-  $("command").value = typed[at] || "";
-};
+for (const form of all(".send")) {
+  const input = form.querySelector("input");
+  form.onsubmit = e => {
+    e.preventDefault();
+    const command = input.value.trim();
+    if (!command || form.querySelector("button").disabled) return;
+    attempt(async () => {
+      if (!await send(command)) return;
+      if (input.value.trim() === command) input.value = "";
+      typed.push(command);
+      at = typed.length;
+    });
+  };
+  input.onkeydown = e => {
+    if (e.key !== "ArrowUp" && e.key !== "ArrowDown") return;
+    e.preventDefault();
+    at = Math.max(0, Math.min(typed.length, at + (e.key === "ArrowUp" ? -1 : 1)));
+    input.value = typed[at] || "";
+  };
+}
 $("copy").onclick = () => {
   // the clipboard API wants https, and this page is served over plain http
   const box = el("textarea", {value: $("address").textContent});
   document.body.append(box);
+  box.style.position = "fixed";
   box.select();
   const done = document.execCommand("copy");
   box.remove();
-  toast(done ? "Adresse copiée" : "Copie impossible", !done);
+  toast(done ? "Server address copied" : "Could not copy the address", !done);
 };
-$("logout").onclick = $("leavemobile").onclick = async () => { await api("/api/logout", {}); show(false); };
+$("logout").onclick = $("leavemobile").onclick = () => attempt(async () => {
+  if (!await may_leave()) return;
+  await api("/api/logout", {});
+  show(false);
+});
 $("loginform").onsubmit = async e => {
   e.preventDefault();
   try {
@@ -905,7 +1451,7 @@ $("loginform").onsubmit = async e => {
   } catch (error) { $("refused").textContent = error.message; }
 };
 
-api("/api/status").then(() => show(true)).catch(() => show(false));
+api("/api/status").then(() => show(true)).catch(() => { if ($("login").hidden) show(false); });
 </script>
 </body>
 </html>
